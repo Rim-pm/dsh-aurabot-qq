@@ -28,12 +28,18 @@
 - 已发生：本次 B 站观察者的 4 个文件（`duty/dynamics/judge/vision`）是旧副本，已手动同步仓库版本（备份在 `E:\scratch\tmp\opencode\bili-observer.bak-*`）。
 - 以后升级插件/扩展：副本不会自动更新，可能又退回旧逻辑。
 
-**待决策的解法**（三选一）：
-1. **文档约定 + 手动同步**：最简单，但每次升级要记得同步。
-2. **符号链接 / junction**：把 `modules/<id>` 指向仓库 `extensions/<id>`，一劳永逸；但要确认模块加载器（`importUser` 按 mtime 拍快照）对 junction 行为正常。
-3. **同步脚本**：加一个 `scripts/sync-ext.mjs`，把 `extensions/*` 覆盖到用户模块目录（跳过用户自定义），升级后跑一次。
+**解法**（已选方案 3，已实现）：
+1. 文档约定 + 手动同步：最简单，但每次升级要记得同步。
+2. 符号链接 / junction：把 `modules/<id>` 指向仓库 `extensions/<id>`，一劳永逸；但要确认模块加载器（`importUser` 按 mtime 拍快照）对 junction 行为正常。
+3. ✅ **同步脚本 `scripts/sync-ext.mjs`**（已实现）：把 `extensions/<id>` 覆盖到用户模块目录，只同步代码文件、跳过测试/scripts/快照，覆盖前整体备份到 `modules/.sync-backup/`（在 modules 内但以 `.` 开头，不被模块扫描器当成模块），只覆盖不删除用户自加文件。
 
-> 推荐先做 3（可控、可回滚），验证稳定后再考虑 2。
+```powershell
+npm run sync-ext                 # 同步所有已安装扩展
+node scripts/sync-ext.mjs --dry-run          # 只看会改什么，不写盘
+node scripts/sync-ext.mjs bili-observer      # 只同步一个
+```
+
+> 用法：以后改了仓库 `extensions/` 的代码、而运行中用的是用户副本时，跑一次 `npm run sync-ext`，靠 3 秒热重载生效。备份在 `~/.dsh/plugins-data/aurabot/modules/.sync-backup/`，可随时回滚。
 
 ## 三、测试补强
 
