@@ -340,6 +340,26 @@ test('auto 开着：光发链接就自己转存完，不惊动模型', async () 
   }
 })
 
+test('auto 转存「哪触发发哪」：投放群开着也仍发触发私聊，不改投群', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-auto-'))
+  const f = fakeService()
+  try {
+    // feed 开着（config 里有），但 douyin-save 是请求-响应工具：媒体回触发的那条私聊
+    const box = fakeApi({
+      settings: { auto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
+      config: { workspaceDir: dir, feed: { enabled: true, groupId: '1128591624' } },
+    })
+    const handled = await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' })
+    assert.equal(handled, true)
+    assert.ok(box.onebot.length, '媒体发出去了')
+    assert.ok(box.onebot.every((c) => c.action === 'send_private_msg'), '全部发回触发的私聊，不走投放群')
+    assert.ok(box.onebot.every((c) => Number(c.params.user_id) === 1), '发给触发消息的 userId')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('auto 转存完，模型再调 douyin_save 不会重复发；说「再发一遍」才放行', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dy-auto-'))
   const f = fakeService()
@@ -741,7 +761,7 @@ test('按需启停的默认值：自动启动开、空闲 30 分钟关', () => {
 // ---------- 挂载与设置 ----------
 
 function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null } = {}) {
-  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, routes: {} }
+  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, routes: {}, chatIds: [], onebot: [] }
   box.api = {
     id: mod.id,
     config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
@@ -754,16 +774,16 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
     rule: (fn) => { box.rule = fn },
     context: (fn) => { box.context = fn },
     log: { info() {}, warn() {}, error() {}, debug() {} },
-    sendText: async (chatId, text) => { sent.push(text) },
-    sendImage: async () => {},
-    sendFile: async (chatId, file, name) => { files.push({ file, name }) },
+    sendText: async (chatId, text) => { box.chatIds.push(chatId); sent.push(text) },
+    sendImage: async (chatId) => { box.chatIds.push(chatId) },
+    sendFile: async (chatId, file, name) => { box.chatIds.push(chatId); files.push({ file, name }) },
     dsh: {},
     lib: (key) => {
       if (key !== 'core/img.js') throw new Error('没有这个内部文件')
       return imageLib || { imageToolBlock: async () => null }
     },
     core: {
-      onebot: { call: async () => ({}) },
+      onebot: { call: async (action, params) => { box.onebot.push({ action, params }); return {} } },
       hub: { canSeeImages: async () => visual },
       http: { body: async (req) => req?.body || {} },
     },

@@ -10,16 +10,20 @@
 | 来源 | 当前行为 | 建议 |
 | --- | --- | --- |
 | B 站观察者（日报 / 分享 / 截图 / 订阅动态） | ✅ 已走 `feedChatId` | 完成 |
-| 抖音 `douyin-save`（分享/转存结果） | 发主人私聊 | 属内容投放，建议接入 |
-| 小黑盒 `heybox`（逛帖分享） | 发主人私聊 | 属内容投放，建议接入 |
+| 抖音 `douyin-save`（分享/转存结果） | ✅ 按「哪触发发哪」发回触发私聊，**不**改投群 | 不改（见下） |
+| 小黑盒 `heybox`（逛帖分享） | ✅ 已走 `feedChatId`（用户副本改动，未入仓库） | 完成 |
 | 天气 `weather`（早安问候） | 发主人私聊 | 属生活互动，**留在私聊** |
 | `real-life` / `little-notes` / `lovin` / `love-mode` 等 | 视模块而定 | 逐个人工判断：内容投放 → 群；陪伴互动 → 私聊 |
 
-### 迁移做法（以抖音为例）
+> **抖音 `douyin-save` 为什么不接投放群**：它是「主人私聊发链接 → 媒体转存回同一个聊天」的请求-响应工具，没有独立的「分享」通道，也没有 `shareTo` / 抖音站内私信——那些是「刷抖音」browse 模块（社区库，本机未装）的能力。按「哪触发发哪」原则，媒体始终发回触发它的私聊，不强行改投群。若以后装上 browse 模块，再在那边按 `shareTo` 接投放群。
+>
+> **小黑盒 `heybox` 的接入位置**：仓库 `extensions/` 没有 `heybox`（是社区库装的用户副本），改的是 `~/.dsh/plugins-data/aurabot/modules/heybox/lib/site.mjs` 的 `shareToOwner()`：先 `hub.feedChatId?.()`，回落 `private:<ownerQQ>`。因此 `npm run sync-ext` 覆盖不到它，改动只在本机生效、不在 PR 里；升级该模块时需重新打这个补丁。
+
+### 迁移做法（以小黑盒为例）
 1. 在模块里找到硬编码的 `private:${ownerQQ}` 发送点。
 2. 改成先取 `hub.feedChatId()`（没有该方法时回落 `private:${ownerQQ}`），照 B 站 `duty.js` / `dynamics.js` 的 `feedChat()` 写法。
 3. 注意：这些是**用户自装模块副本**（见第二节），改的是 `~/.dsh/plugins-data/aurabot/modules/<id>/` 下的文件，不是仓库 `extensions/`。
-4. 改完靠 3 秒热重载生效；补一条对应的单元/接线测试。
+4. 改完靠 3 秒热重载生效；补一条对应的单元/接线测试（仓库里没有源码的模块只能靠本机验证）。
 
 ## 二、用户模块副本的同步隐患（重要）
 
@@ -43,11 +47,13 @@ node scripts/sync-ext.mjs bili-observer      # 只同步一个
 
 ## 三、测试补强
 
-- 现有：`feed-target`（config+hub 解析）、`feed-panel`（面板）、`feed-save`（保存校验）、`feed-bili`（订阅动态接线）。
+- 现有：`feed-target`（config+hub 解析）、`feed-panel`（面板）、`feed-save`（保存校验）、`feed-bili`（订阅动态接线）、`feed-bili-duty`（日报摘要 + 刷视频分享/截图走投放群）。
+- 已补：
+  - B 站**日报摘要**（`maybeDigest`）发到投放群的集成断言（`test/feed-bili-duty.test.js`）。
+  - B 站**刷视频分享 + 顺手截图**走投放群的断言（同上）。
+  - 抖音 `douyin-save` 接线测试（`extensions/douyin-save/index.test.mjs`：「哪触发发哪」，投放群开着也不改投）。
 - 待补：
-  - B 站**日报摘要**（`maybeDigest`）发到投放群的集成断言（目前靠手工验证）。
-  - B 站**刷视频分享 + 顺手截图**走投放群的断言。
-  - 抖音/小黑盒迁移后的接线测试。
+  - 小黑盒迁移后的接线测试（改动只在用户副本，仓库无源码可测；如将来 vendor 进仓库再补）。
 
 ## 四、产品边界待确认
 
