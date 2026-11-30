@@ -147,6 +147,9 @@ export function createQzone({ getConfig, onebot, hub, log, onDiary, pickImage, c
   }
 
   function todayExcerpt(maxLines = 60) {
+    // 纵深防御：测试运行且没把数据目录重定向到临时目录时，绝不读真实聊天流水。
+    // 否则历史污染的流水会被写进空间动态（日志入口已拦新写入，这里再拦读取，双保险）。
+    if (process.env.NODE_TEST_CONTEXT && !process.env.AURABOT_DATA_DIR) return ''
     const lines = hub.chatLogOf(dayKey())
       .filter((l) => !l.forgottenAt && !String(l.chatId).startsWith('system:'))
       .slice(-maxLines)
