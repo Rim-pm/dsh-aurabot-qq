@@ -1521,6 +1521,13 @@ export function apply(ctx) {
         ok: false, code: 'invalid_group_ids', message: '群号请填 5～12 位数字，不要混入文字。本次没有保存。',
       })
     }
+    // 信息投放群：填了就必须是合法群号（空串 = 不设投放群）。别让手滑的群号静默存进去后往错群投放。
+    if (body?.feed && Object.hasOwn(body.feed, 'groupId')) {
+      const gid = String(body.feed.groupId ?? '').trim()
+      if (gid && !/^[1-9]\d{4,11}$/.test(gid)) return saveEnvelope({
+        ok: false, code: 'invalid_feed_group', message: '投放群号请填 5～12 位数字，不要混入文字。本次没有保存。',
+      })
+    }
     if (body && Object.hasOwn(body, 'memberFilter') && !validMemberFilter(body.memberFilter)) return saveEnvelope({
       ok: false, code: 'invalid_member_filter', message: '不回应名单未保存：请填有效的 QQ 号和群号（5～12 位数字），每人只添加一次，并明确选择所有群或指定群；最多 100 人、每人 100 个群。',
     })

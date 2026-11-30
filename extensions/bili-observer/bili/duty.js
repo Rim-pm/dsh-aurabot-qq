@@ -102,6 +102,12 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
   let login = { at: 0, key: '', value: { isLogin: false, uname: '' } }
 
   const owner = () => getConfig().ownerName || '主人'
+  // 信息投放目标：优先用宿主解析的投放群（config.feed），没配就回落主人私聊。
+  // 只用于日报 / 分享 / 顺手截图这类「内容搬运」，不碰聊天。
+  const feedChat = () => {
+    try { const id = hub?.feedChatId?.(); if (id) return id } catch (error) {}
+    return getConfig().ownerQQ ? `private:${getConfig().ownerQQ}` : ''
+  }
   // 登录态能写吗：Cookie 里要有 bili_jct，今天也没因为风控之类暂停（点赞和收藏同样会撞 -101）
   const canPost = (s) => Boolean(parseCookie(cfg().cookie).bili_jct) && s.pauseDay !== dayKey()
   const pauseIf = (s, error) => {
@@ -171,8 +177,8 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
     const md = readReport(dayKey())
     const items = parseReport(md)
     if (!items.length) return false
-    const ownerQQ = getConfig().ownerQQ
-    if (!ownerQQ) return false
+    const to = feedChat()
+    if (!to) return false
     const text = digestMessage({ items, skipped: s.skipped || 0, noSubtitle: lastNoSubtitle(md) || s.noSubtitle || 0 })
     s.digestDay = dayKey()
     if (getConfig().dryRun) {
@@ -181,7 +187,7 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
       return true
     }
     try {
-      await hub.sendText(`private:${ownerQQ}`, text)
+      await hub.sendText(to, text)
       record(s, { kind: 'digest', title: '日报摘要', text: `${countPicked(md)} 条` })
       log.info(`推了今天的 B 站日报摘要：${countPicked(md)} 条`)
       save(s)
@@ -447,8 +453,8 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
         }
         if (await favOne(v, tier, s)) { faved++; seenState = markSeen(seenState, v.bvid, 'faved') }
         const share = cleanOutboundText(d.share, { warn: (message) => log.warn(`B 站分享：${message}`) }).trim()
-        if (tier === 'worth' && share && !isSilence(share) && c.shareToOwner && getConfig().ownerQQ) {
-          await hub.sendText(`private:${getConfig().ownerQQ}`, `${share}\n${playerLink(v.bvid)}`)
+        if (tier === 'worth' && share && !isSilence(share) && c.shareToOwner && feedChat()) {
+          await hub.sendText(feedChat(), `${share}\n${playerLink(v.bvid)}`)
           shared++
           record(s, { kind: 'share', title: v.title, bvid: v.bvid, text: share })
         }
@@ -465,7 +471,7 @@ export function createBili({ getConfig, hub, memory, log, dsh, api: injected, vi
       s.noSubtitle = (s.noSubtitle || 0) + noSubtitle
       // 刷完按概率顺手甩一张截图给主人：默认概率和发一张表情包一样，0 = 从不
       let shotSent = 0
-      const shotTo = getConfig().ownerQQ ? `private:${getConfig().ownerQQ}` : ''
+      const shotTo = feedChat()
       if (shotTo && c.enabled && getConfig().enabled && !getConfig().dryRun && Number(c.shotChance) > 0) {
         const pool = looked.filter((x) => x.shotIds && x.shotIds.length)
         if (pool.length && Math.random() < Number(c.shotChance)) {
