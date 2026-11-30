@@ -163,4 +163,22 @@ test('手动试跑：引擎关着时明确拒绝；打开后能真跑一轮并�
   await call('/panel/purpose/config', { enabled: false, awakeFrom: 8, awakeTo: 23 })
 })
 
+// ---------- 面板源码契约（照 autotelic-panel-key.test.js 的读源码断言模式） ----------
+// 1.3.1 面板文案曾停留在 1.3.0 口径（「默认关」「两套别同时开」），与实际行为（默认开、
+// 主动搭话已并入）相反；追问总闸 speakUp.enabled 在 speakup 模块退场后一直没有面板入口。
+// 这里锁住：开关在「小闹钟与追问」卡里、两处文案对齐默认开口径，防止再退回旧口径。
+test('面板源码契约：追问总闸 speakUp.enabled 有面板入口（草稿 f.sw 模式）', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.match(src, /f\.sw\('speakUp\.enabled'\)/, '「小闹钟与追问」卡里要有追问总闸开关')
+  assert.match(src, /追问总闸（旧主动搭话开关）/, '开关 label 按用户可见口径命名')
+})
+
+test('面板源码契约：目的引擎卡文案对齐 1.3.1 实际行为（默认开、主动搭话已并入）', () => {
+  const src = readFileSync(new URL('../client/client.js', import.meta.url), 'utf8')
+  assert.match(src, /默认开（主动搭话已并入目的引擎）/, '启用行 hint 用默认开口径（与模块页 hint 一致）')
+  assert.match(src, /旧的「主动搭话」已并入目的引擎/, '卡 desc 说明已并入口径')
+  assert.doesNotMatch(src, /默认关：ta会自己从聊天和记忆里找/, '不得再出现「默认关」旧口径')
+  assert.doesNotMatch(src, /两套同时开会重复打扰/, '不得再暗示两套引擎并存')
+})
+
 // ---------- 桌宠（pet 模块与面板代理） ----------
