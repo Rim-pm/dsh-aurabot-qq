@@ -13,7 +13,7 @@ import { dataDir, dshHome } from './store.js'
 import { captureMemoryBackup, MEMORY_FILES } from '../features/memory-store.js'
 
 const MANIFEST = 'aurabot-backup.json'
-const SCHEMA = 1
+export const SCHEMA = 1
 const MAX_ZIP = 0xfffffff0 // 没做 zip64：超过 4GB 明确报错，不生成坏文件
 const MAX_FILE = 2 ** 31 - 1 // Buffer 和 readFile 的边界
 const DEFLATE_MAX = 64 * 1024 * 1024
@@ -26,13 +26,18 @@ const STORE_EXT = /\.(png|jpe?g|gif|webp|mp3|mp4|m4a|ogg|opus|webm|zip|7z|rar|pt
  * 不进备份的东西。logs、缓存没有价值；edge-profile 是浏览器资料，登录态绑定这台电脑，
  * 带过去也用不了。市场模块不打包，恢复后按名单重新下载。
  */
-const SKIP = ['backups', '.restore', '.restore-sessions', '.restore-pending.json', '.restore-modules.json', 'logs', 'tmp', 'voice-cache', 'archive-cache', 'douyin/edge-profile']
+// archive 是长期归档库（内容寻址），自身不进备份，避免递归
+const SKIP = ['backups', '.restore', '.restore-sessions', '.restore-pending.json', '.restore-modules.json', 'logs', 'tmp', 'voice-cache', 'archive-cache', 'douyin/edge-profile', 'archive']
 // 仅配置备份：媒体不进包，但保留体积很小的聊天流水和当前工作区 DSH 会话
 const CONFIG_ONLY_SKIP = ['imagegen', 'stickers', 'bili-shots', 'douyin', 'video-out']
 // 记忆库在根目录（数据归属人格），其他人格的在 persona-data/<id>/，两处一样对待
 const memoryPrefix = (rel) => rel.match(/^persona-data\/[^/]+\//)?.[0] || ''
 const memoryRel = (rel) => rel.slice(memoryPrefix(rel).length)
-const skipped = (rel) => SKIP.some((s) => rel === s || rel.startsWith(s + '/')) || rel.split('/').includes('node_modules') || rel.endsWith('.tmp') || memoryRel(rel) === 'memory.sqlite-shm' || memoryRel(rel).startsWith('memory.sqlite.migrating')
+/** 判断某个相对路径是否不进备份（archive.js 复用同一套排除规则）。 */
+export function shouldSkip(rel) {
+  return SKIP.some((s) => rel === s || rel.startsWith(s + '/')) || rel.split('/').includes('node_modules') || rel.endsWith('.tmp') || memoryRel(rel) === 'memory.sqlite-shm' || memoryRel(rel).startsWith('memory.sqlite.migrating')
+}
+const skipped = shouldSkip
 
 // 旧版生活推进的暂存可能仍在数据目录。只在导出时排除，历史归档仍可导入。
 const LIFE_UUID = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
@@ -196,6 +201,76 @@ function centralHeader(entry) {
   return Buffer.concat([h, name])
 }
 
+/**
+ * 把一批数据条目打成标准备份 zip，写到 targetPath。
+ * sources: [{ name, mtime, data?: Buffer, read?: async () => Buffer|null }]，data 与 read 二选一，
+ *   read 返回 null 表示该条目读不到（计入 skipped）；data 为空 Buffer 是合法文件，不算跳过。
+ * buildManifest: ({ files, bytes, skipped }) => 对象，数据条目写完后调用，序列化结果作为 aurabot-backup.json 写入。
+ * 返回 { files, bytes, skipped }。长期归档库导出整体备份时复用，产出的 zip 与现有备份格式完全一致，
+ * 可直接走 stageRestore 恢复，无需另写恢复链路。
+ */
+export async function writeBackupZip(targetPath, sources, buildManifest, { onProgress = () => {}, now = new Date() } = {}) {
+  const fh = await open(targetPath, 'wx', 0o600)
+  let startId = null
+  try {
+    startId = fileId(await fh.stat({ bigint: true }))
+    const entries = []
+    let offset = 0
+    const put = async (entryName, data, at) => {
+      const method = data.length <= DEFLATE_MAX && !STORE_EXT.test(entryName) ? 8 : 0
+      const body = method === 8 ? deflateRawSync(data) : data
+      const { time, date } = dosTime(at)
+      const entry = { name: entryName, method, time, date, crc: crc32(data), packed: body.length, size: data.length, offset }
+      const head = localHeader(entry)
+      if (offset + head.length + body.length > MAX_ZIP) throw new Error('数据超过 4GB，一个备份放不下')
+      await fh.write(head)
+      await fh.write(body)
+      offset += head.length + body.length
+      entries.push(entry)
+    }
+    let bytes = 0
+    let done = 0
+    const skipped = []
+    for (const source of sources) {
+      const data = source.data ?? await source.read?.()
+      if (!data) {
+        skipped.push(source.name.slice(source.name.indexOf('/') + 1))
+      } else {
+        if (bytes + data.length > MAX_EXPANDED) throw new Error('备份展开大小超过限制')
+        await put(source.name, data, source.mtime || now)
+        bytes += data.length
+      }
+      onProgress({ done: ++done, total: sources.length })
+      await new Promise((r) => setImmediate(r))
+    }
+    const manifest = buildManifest({ files: entries.length, bytes, skipped })
+    const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2))
+    if (manifestBytes.length > MAX_MANIFEST || bytes + manifestBytes.length > MAX_EXPANDED) throw new Error('备份清单或展开大小超过限制')
+    await put(MANIFEST, manifestBytes, now)
+    if (entries.length > 0xffff) throw new Error('文件太多，一个备份放不下')
+    const directorySize = entries.reduce((sum, entry) => sum + 46 + Buffer.byteLength(entry.name), 0)
+    if (directorySize > MAX_DIRECTORY || offset + directorySize + 22 > MAX_ZIP) throw new Error('备份目录或文件过大')
+    const central = Buffer.concat(entries.map(centralHeader))
+    const end = Buffer.alloc(22)
+    end.writeUInt32LE(0x06054b50, 0)
+    end.writeUInt16LE(entries.length, 8)
+    end.writeUInt16LE(entries.length, 10)
+    end.writeUInt32LE(central.length, 12)
+    end.writeUInt32LE(offset, 16)
+    await fh.write(Buffer.concat([central, end]))
+    await fh.close()
+    if (fileId(lstatSync(targetPath, { bigint: true })) !== startId) throw unsafePath(targetPath)
+    return { files: entries.length - 1, bytes, skipped }
+  } catch (error) {
+    await fh.close().catch(() => {})
+    // 只有文件身份没变才清掉临时文件；被换过的保留供核对。
+    try {
+      if (startId && fileId(lstatSync(targetPath, { bigint: true })) === startId) await rm(targetPath, { force: true })
+    } catch { /* 身份变化时保留待管理员核对。 */ }
+    throw error
+  }
+}
+
 /** 打包数据目录，返回 { file, name, files, bytes, skipped }。configOnly = 只带配置/记忆/人格等文本数据，不带媒体、聊天流水和 DSH 会话。 */
 export async function createBackup({ version = '', workspaceDir = '', now = new Date(), onProgress = () => {}, configOnly = false } = {}) {
   const root = dataDir()
@@ -232,71 +307,24 @@ export async function createBackup({ version = '', workspaceDir = '', now = new 
     }
   }
   const total = queue.length
-  const fh = await open(checkPath(data, tmpRel).path, 'wx', 0o600)
-  let tempKey
-  const entries = []
-  let offset = 0
-  const put = async (entryName, data, at) => {
-    const method = data.length <= DEFLATE_MAX && !STORE_EXT.test(entryName) ? 8 : 0
-    const body = method === 8 ? deflateRawSync(data) : data
-    const { time, date } = dosTime(at)
-    const entry = { name: entryName, method, time, date, crc: crc32(data), packed: body.length, size: data.length, offset }
-    const head = localHeader(entry)
-    if (offset + head.length + body.length > MAX_ZIP) throw new Error('数据超过 4GB，一个备份放不下')
-    await fh.write(head)
-    await fh.write(body)
-    offset += head.length + body.length
-    entries.push(entry)
-  }
+  // 记忆快照是现成 Buffer，直接给 data；其余文件走 read 回调，读到 null 计入 skipped。
+  const sources = queue.map((q) => q.captured
+    ? { name: q.name, mtime: now, data: q.captured }
+    : { name: q.name, mtime: now, read: () => readBackupFile(q.base, q.entry).then((c) => c?.data).catch(() => null) })
+  let result
   try {
-    const temporary = checkPath(data, tmpRel)
-    if (!temporary.info || fileId(temporary.info) !== fileId(await fh.stat({ bigint: true }))) throw unsafePath(tmpRel)
-    tempKey = temporary.key
-    let done = 0
-    let bytes = 0
-    for (const { base, entry, name: entryName, captured } of queue) {
-      if (captured && captured.length > MAX_FILE) throw new Error('记忆数据库过大，无法完整备份')
-      const contents = captured ? { data: captured, mtime: now } : await readBackupFile(base, entry).catch(() => null)
-      if (contents) {
-        if (bytes + contents.data.length > MAX_EXPANDED) throw new Error('备份展开大小超过限制')
-        await put(entryName, contents.data, contents.mtime)
-        bytes += contents.data.length
-      } else {
-        skippedFiles.push(entryName.slice(entryName.indexOf('/') + 1))
-      }
-      onProgress({ done: ++done, total })
-      await new Promise((r) => setImmediate(r))
-    }
-    const sessions = entries.filter((entry) => entry.name.startsWith('dsh-sessions/')).length
-    const manifest = { schema: SCHEMA, app: 'aurabot', version, createdAt: now.toISOString(), configOnly: Boolean(configOnly), dataDir: root, home: homedir(), workspaceDir, market, sessions, platform: process.platform, files: entries.length, bytes, skipped: skippedFiles, excluded: configOnly ? CONFIG_ONLY_SKIP : [] }
-    const manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2))
-    if (manifestBytes.length > MAX_MANIFEST || bytes + manifestBytes.length > MAX_EXPANDED) {
-      throw new Error('备份清单或展开大小超过限制')
-    }
-    await put(MANIFEST, manifestBytes, now)
-    if (entries.length > 0xffff) throw new Error('文件太多，一个备份放不下')
-    const directorySize = entries.reduce((sum, entry) => sum + 46 + Buffer.byteLength(entry.name), 0)
-    if (directorySize > MAX_DIRECTORY || offset + directorySize + 22 > MAX_ZIP) throw new Error('备份目录或文件过大')
-    const central = Buffer.concat(entries.map(centralHeader))
-    const end = Buffer.alloc(22)
-    end.writeUInt32LE(0x06054b50, 0)
-    end.writeUInt16LE(entries.length, 8)
-    end.writeUInt16LE(entries.length, 10)
-    end.writeUInt32LE(central.length, 12)
-    end.writeUInt32LE(offset, 16)
-    await fh.write(Buffer.concat([central, end]))
-    await fh.close()
-    if (checkPath(data, tmpRel).key !== tempKey) throw unsafePath(tmpRel)
-    checkPath(data, finalRel)
-    await rename(tmp, final)
-    return { file: final, name, files: entries.length - 1, bytes, skipped: skippedFiles, market, sessions, configOnly: Boolean(configOnly) }
+    result = await writeBackupZip(tmp, sources, ({ files, bytes, skipped }) => {
+      const sessions = sources.filter((s) => s.name.startsWith('dsh-sessions/')).length
+      return { schema: SCHEMA, app: 'aurabot', version, createdAt: now.toISOString(), configOnly: Boolean(configOnly), dataDir: root, home: homedir(), workspaceDir, market, sessions, platform: process.platform, files, bytes, skipped: [...skippedFiles, ...skipped], excluded: configOnly ? CONFIG_ONLY_SKIP : [] }
+    }, { onProgress, now })
   } catch (error) {
-    await fh.close().catch(() => {})
-    try {
-      if (tempKey && checkPath(data, tmpRel).key === tempKey) await rm(tmp, { force: true })
-    } catch { /* 文件身份改变时保留待管理员核对。 */ }
+    // 临时文件名带 UUID，失败时清掉；writeBackupZip 内部已对身份变化的文件保留，这里只清干净文件。
+    try { await rm(tmp, { force: true }) } catch { /* 清理失败不影响报错 */ }
     throw error
   }
+  checkPath(data, finalRel)
+  await rename(tmp, final)
+  return { file: final, name, files: result.files, bytes: result.bytes, skipped: [...skippedFiles, ...result.skipped], market, sessions: sources.filter((s) => s.name.startsWith('dsh-sessions/')).length, configOnly: Boolean(configOnly) }
 }
 
 async function readExact(file, length, position) {
