@@ -1,8 +1,19 @@
 // 群管：禁言某人 / 全体禁言 / 解除全体禁言，参数要发对（回归测试）。
+// 本 fork 已把群管搬到社区库，仓库里不再有 src/modules/group-admin；这里改用
+// test/helpers/group-admin.mjs（e2e 也拿它当「已安装的社区模块」）。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import * as tools from '../src/tools/tools.js'
 
-const groupAdmin = (await import('../src/modules/group-admin/index.js')).default
+globalThis.aurabot = {
+  lib: (key) => {
+    if (key === 'tools/tools.js') return tools
+    throw new Error(`没有 ${key} 这个内部文件`)
+  },
+  src: new URL('../src/', import.meta.url).href,
+}
+
+const groupAdmin = (await import('./helpers/group-admin.mjs')).default
 const { normalize } = await import('../src/core/config.js')
 
 const GROUP = '555'
