@@ -154,7 +154,11 @@ export function createSubs({ getConfig, setConfig, hub, memory, log, api: inject
 
   const cfg = () => getConfig().bili
   const subs = () => (Array.isArray(cfg().subs) ? cfg().subs : [])
-  const ownerChat = () => (getConfig().ownerQQ ? `private:${getConfig().ownerQQ}` : '')
+  // 信息投放目标：优先用宿主解析的投放群（config.feed），没配就回落主人私聊。
+  const ownerChat = () => {
+    try { const id = hub?.feedChatId?.(); if (id) return id } catch (error) {}
+    return getConfig().ownerQQ ? `private:${getConfig().ownerQQ}` : ''
+  }
   const intervalMs = () => Math.max(1, Number(cfg().subIntervalMin) || 15) * 60_000
 
   /**

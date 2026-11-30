@@ -1616,6 +1616,19 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     return kind === 'group' ? { kind: 'group', id } : kind === 'private' ? { kind: 'private', id } : null
   }
 
+  /**
+   * 信息投放目标：投放群开着且配了群号 → `group:<群号>`；否则回落主人私聊 `private:<ownerQQ>`。
+   * 只给「内容搬运」型来源用（B 站日报/分享、抖音/小黑盒分享这类只发不聊的推送），
+   * 主动搭话 / 目的引擎这类聊天行为不要用它——那是聊天，留在私聊。
+   * 配了投放群但主人号为空时，群里照发（投放不需要主人私聊存在）。
+   */
+  function feedChatId() {
+    const cfg = getConfig()
+    const gid = String(cfg?.feed?.groupId || '')
+    if (cfg?.feed?.enabled === true && /^\d{5,}$/.test(gid)) return `group:${gid}`
+    return cfg?.ownerQQ ? `private:${cfg.ownerQQ}` : ''
+  }
+
   function recordDeliveryTypes(chatId, message, queued = false) {
     const scope = outputScope.getStore()
     if (scope?.chatId !== chatId) return
@@ -4856,6 +4869,8 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     maybeReact,
     deliver,
     sendText,
+    // 信息投放目标（投放群 / 主人私聊）：内容搬运型来源用它取目标，和聊天白名单解耦
+    feedChatId,
     // 主动发言出站门闸的注入点（宿主装配时用；不注入则完全惰性）
     setOutboundGuard,
     // 引擎路径（deliver 的 opts.enginePolicy）策略源解析器注入点（不注入则 deliver 行为不变）

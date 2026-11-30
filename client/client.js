@@ -1054,7 +1054,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
     const navOrder = (g, t) => { const i = g.tabs.indexOf(t.id); return i >= 0 ? i : g.tabs.length - (g.tabs.includes('logs') ? 1.5 : 0) }
     const NAV_ALIAS = {
       overview: '首页 状态', manage: '管理功能 开关 启用 停用 可选功能', connect: 'qq 网关 snowluma onebot 登录 工作区', character: '人设 性格 设定 头像', access: '主人 白名单 权限 群管 改资料',
-      group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制', model: 'ai 大模型 视觉 思考强度', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
+      group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制 投放 投放群 信息投放', model: 'ai 大模型 视觉 思考强度', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
       imagegen: '画图 图片', video: '视频 生视频 拍视频', diary: '空间 说说 日记', speakup: '搭话 主动 目的引擎 目的 素材 立目标 小闹钟 追问', autotelic: '自驱 自主 后台 账本 审计 做梦 立项', mood: '心情', memory: '记忆 星图 联想 翻一翻 向量 重排 人物 画像 小档案 群印象 梗概 时间轴 相处经验 说话方式', song: '唱歌 翻唱 rvc 点歌',
       douyin: '抖音 短视频 私信', heybox: '小黑盒', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
     }
@@ -2628,6 +2628,39 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
+    /** 信息投放群：B 站日报 / 分享、抖音 / 小黑盒分享这类「只发不聊」的内容搬运投到这里，和聊天解耦。 */
+    function FeedTarget({ draft, setDraft }) {
+      const feed = draft.feed || { enabled: false, groupId: '' }
+      const gid = String(feed.groupId || '')
+      const groups = [...new Set([...(draft.allow.groups || []).map(String), ...(draft.group?.moduleOnlyGroups || []).map(String), gid].filter(Boolean))]
+      const validGroupId = /^[1-9]\d{4,11}$/.test(gid)
+      const setFeed = (patch) => setDraft(setPath(draft, 'feed', { ...feed, ...patch }))
+      // 把投放群设为「仅模块」：加进白名单 + moduleOnlyGroups，AI 不在这个群聊天，但模块照发。
+      const makeModuleOnly = () => {
+        if (!validGroupId) return
+        const n = clone(draft)
+        n.feed = { ...(n.feed || {}), enabled: true, groupId: gid }
+        n.allow.groups = [...new Set([...(n.allow.groups || []).map(String), gid])]
+        n.group.moduleOnlyGroups = [...new Set([...(n.group.moduleOnlyGroups || []).map(String), gid])]
+        setDraft(n)
+      }
+      const isModuleOnly = validGroupId && (draft.group?.moduleOnlyGroups || []).map(String).includes(gid)
+      const isChat = validGroupId && (draft.allow.groups || []).map(String).includes(gid) && !isModuleOnly
+      return h(Card, { title: '信息投放群', desc: 'B 站日报 / 分享、抖音 / 小黑盒分享这类「只发不聊」的内容投到这个群，和私聊聊天分开。留空或关闭就发到主人私聊。投放群建议设为「仅模块」：内容照发，但 AI 不在群里聊天。' },
+        h(Row, { label: '启用投放群' }, h(Switch, { on: feed.enabled === true, onChange: (v) => setFeed({ enabled: v }), title: '启用信息投放群' })),
+        h(Row, { label: '投放群号', hint: '5～12 位数字群号；建议选一个「仅模块」的群。' },
+          h('div', { className: 'ab-flex', style: { alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('input', { className: 'ab-input', 'aria-label': '信息投放群号', inputMode: 'numeric', placeholder: '例如 1128591624', value: gid, onChange: (e) => setFeed({ groupId: e.target.value }) }),
+            groups.length ? h(Select, { ariaLabel: '从已有群选择投放群', value: gid, width: 200, placeholder: '从已有群选择',
+              options: groups.map((id) => ({ value: id, label: id })), onChange: (v) => setFeed({ groupId: v }) }) : null)),
+        gid && !validGroupId ? h('p', { className: 'ab-note warn' }, '请填 5～12 位数字群号。') : null,
+        validGroupId ? h('div', { className: 'ab-muted ab-small', style: { marginTop: 6 } },
+          isModuleOnly ? '当前是「仅模块」：内容照发，AI 不在这个群聊天。'
+            : isChat ? '当前是「允许 AI 聊天」：这个群会同时收到投放并参与聊天，建议改成仅模块。'
+              : '这个群还不在群聊设置里；点下面的按钮自动设为「仅模块」。') : null,
+        validGroupId && !isModuleOnly ? h(Btn, { small: true, kind: 'primary', onClick: makeModuleOnly }, '设为仅模块群') : null)
+    }
+
     function Group({ draft, setDraft, st, go }) {
       const f = useField(draft, setDraft)
       // 两段：single = 单个群（沿用 GroupOverrides），all = 所有群默认
@@ -2648,6 +2681,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
 
         section === 'single' ? h(Fragment, null,
           h(GroupOverrides, { draft, setDraft, setSection: () => setSection('all') }),
+          h(FeedTarget, { draft, setDraft }),
           h(Card, { title: '相关设置' },
             h('p', { className: 'ab-desc' }, '群模式控制收到消息后是否回应。定时推送、表情制作等模块仍按各自开关和时段运行。'),
             h('div', { className: 'ab-flex', style: { flexWrap: 'wrap' } },
