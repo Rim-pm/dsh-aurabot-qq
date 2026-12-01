@@ -117,3 +117,20 @@ test('#6 语音不念 QQ 号和尖括号标签：@ 挪到单独发的文字里�
   assert.equal(splitSpeakable('今年 2026 年，价格 199 块').spoken, '今年 2026 年，价格 199 块')
   assert.equal(splitSpeakable('[咯咯笑][叹气]你好').spoken, '[咯咯笑][叹气]你好')
 })
+
+test('语音不念裸 @：@QQ号 / @群名片都不进口播，邮箱里的 @ 不动', () => {
+  // 号码会被长数字规则删掉，只剩一个 @ 时 TTS 仍会念「at」，所以要在删号码前连 @ 一起摘掉
+  assert.deepEqual(splitSpeakable('@1234567890 没消失没消失 刚才在深海里充电呢 一直都在喵~'), {
+    spoken: '没消失没消失 刚才在深海里充电呢 一直都在喵~',
+    extras: '',
+  })
+  assert.deepEqual(splitSpeakable('@2233445566 司凤版雨爱来了哦~ 做好心理准备'), {
+    spoken: '司凤版雨爱来了哦~ 做好心理准备',
+    extras: '',
+  })
+  assert.deepEqual(splitSpeakable('请@小明 看一下'), { spoken: '请看一下', extras: '' })
+  assert.deepEqual(splitSpeakable('@所有人 开会了'), { spoken: '开会了', extras: '' })
+  assert.deepEqual(splitSpeakable('@ 你好'), { spoken: '你好', extras: '' })
+  assert.deepEqual(splitSpeakable('联系 foo@example.com 就行'), { spoken: '联系 foo@example.com 就行', extras: '' }, '邮箱里的 @ 不能被误删')
+  assert.deepEqual(splitSpeakable('<at:1234567890> 你好'), { spoken: '你好', extras: '<at:1234567890>' }, '标准 <at:> 仍然单独补发')
+})
