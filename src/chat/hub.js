@@ -808,6 +808,13 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     // 模块「模拟测试」的 simulation 上下文：只回放给面板看，不能写真实聊天流水。
     // 否则 private:10001 这类模拟会话会进短时记忆和人物记忆，删掉又出现。
     if (simulationStore.getStore() || isBeforeMemoryReset(String(chatId), uid, at ?? Date.now())) return false
+    // 治理层测试保护：node --test 里若没把数据目录重定向到临时目录，绝不写真实聊天流水。
+    // 否则测试对话会落进 ~/.dsh/plugins-data 污染当天流水，进而被空间日记 todayExcerpt 取用写进动态。
+    // 已重定向 AURABOT_DATA_DIR 的测试照常写（写进临时目录，无害）；真实运行不带 NODE_TEST_CONTEXT，不受影响。
+    if (process.env.NODE_TEST_CONTEXT && !process.env.AURABOT_DATA_DIR) {
+      log.warn(`[测试保护] node --test 未重定向 AURABOT_DATA_DIR，跳过写聊天流水（${chatId}）：${String(text || '').slice(0, 60)}`)
+      return false
+    }
     // 调试模式：不写聊天流水，只进插件日志。流水是长期记忆的原料，写了就等于把调试对话记进记忆。
     if (getConfig().debug) {
       log.info(`[调试] ${who}${uid ? '（' + uid + '）' : ''} → ${chatId}：${String(text || '').slice(0, 300)}`)

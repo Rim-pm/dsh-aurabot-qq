@@ -80,3 +80,21 @@ test('不同天的流水分别缓存，互不串数据', (t) => {
   assert.equal(hub.chatLogOf(yesterday), a)
   assert.equal(hub.chatLogOf(today), b)
 })
+
+test('治理层：node --test 未重定向 AURABOT_DATA_DIR 时拒绝写真实聊天流水', (t) => {
+  const hub = setup(t)
+  const day = localDay()
+  // 先正常写入临时目录，确认基线可落盘
+  assert.equal(hub.logChat('private:1', '用户', '基线消息', '1'), true)
+  // 模拟测试忘了把数据目录重定向到临时目录：守卫必须在写盘前拦下，避免污染真实 ~/.dsh 流水。
+  const old = process.env.AURABOT_DATA_DIR
+  delete process.env.AURABOT_DATA_DIR
+  t.after(() => {
+    if (old === undefined) delete process.env.AURABOT_DATA_DIR
+    else process.env.AURABOT_DATA_DIR = old
+  })
+  assert.equal(hub.logChat('private:1', '用户', '测试消息不该落盘', '1'), false)
+  // 恢复数据目录后回读：被守卫拦下的那条不能进流水
+  process.env.AURABOT_DATA_DIR = old
+  assert.deepEqual(hub.chatLogOf(day).map((r) => r.text), ['基线消息'])
+})

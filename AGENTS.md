@@ -64,3 +64,4 @@ gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 - 不要把本机数据写进仓库：QQ 号、token、`~/.dsh/plugins-data/` 的内容、`TESTLOG.md` 都只在本地。
 - 不要为了让测试变绿而放宽断言或跳过用例；flake 就单独跑一遍确认。
 - 不要顺手 `git push --force` 到 `main`，也不要在没要求时改版本号。
+- **测试别污染真实聊天流水**：在真实运行的实例上发测试消息（命令、调试文本、面板手动触发 `/diary/run`），会落进当天 `chatlog/YYYY-MM-DD.jsonl`，被空间日记 `todayExcerpt`（`src/features/qzone.js`）取用写进动态。治理层已自动兜底——`node --test` 下未把 `AURABOT_DATA_DIR` 重定向到临时目录时，`hub.logChat`（`src/chat/hub.js`）拒绝写流水，`todayExcerpt` 也拒绝读真实流水。**写新测试务必先 `process.env.AURABOT_DATA_DIR = mkdtempSync(...)`**；手动在面板/QQ 上测日记，用 `/diary/preview` 而非 `/diary/run`。

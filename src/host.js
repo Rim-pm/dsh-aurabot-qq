@@ -55,6 +55,7 @@ import { createNoticeRelay, normalizeWorkspace } from './features/notice.js'
 import { captureSystemPrompt } from './security/leak-guard.js'
 import { applyPendingRestore, cancelRestore, createBackup, listBackups, pendingModules, pendingRestore, setPendingModules, stageReceivedBackup, stageRestore } from './core/backup.js'
 import { pushBackup, listWebdavBackups, downloadWebdavBackup } from './core/backup-push.js'
+import { archiveStatus, compactArchive, exportArchive, listSnapshots, runArchive } from './core/archive.js'
 import { cleanText } from './core/text.js'
 import { createBridge } from './core/bridge.js'
 import { createDangerGuard, safeOwnedSession } from './security/danger.js'
@@ -174,8 +175,11 @@ export function apply(ctx) {
   let bridge = null
   // 备份与云备份推送的任务状态声明在顶部：setConfig 里改云备份设置时要提前排定时器
   let backupJob = null // { running, done, total, error, result }
+
+  let archiveJob = null // { running, done, total, error, result }
   let pushJob = null // { running, ok, error, result, at }
   let pushTimer = null // 云备份每日定时
+  let archiveTimer = null // 长期归档每日定时
   // 主动发言出站策略服务（docs/OUTBOUND-POLICY-DESIGN.md），装配在模块之前
   let outbound = null
   // 已注册的策略源实例（name → policy），给 deliver 的 enginePolicy 解析用
@@ -204,6 +208,7 @@ export function apply(ctx) {
     if (mods && (JSON.stringify(before.modules) !== JSON.stringify(cfg.modules) || before.safeMode !== cfg.safeMode)) mods.sync().catch(() => {})
     mods?.emit('config', cfg, before)
     if (JSON.stringify(before.backup?.remote) !== JSON.stringify(cfg.backup?.remote)) scheduleRemoteBackup()
+    if (JSON.stringify(before.backup?.archive) !== JSON.stringify(cfg.backup?.archive)) scheduleArchiveBackup()
     return cfg
   }
   secrets()
@@ -1373,6 +1378,7 @@ export function apply(ctx) {
     unloaded = true
     clearTimeout(firstWatch)
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null } // 云备份的每日定时也要收尾，别留悬空回调
+    if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null } // 长期归档的每日定时同样收尾
     dangerGuard?.dispose()
     approvalRelay?.dispose()
     hub.dispose()
@@ -2694,6 +2700,61 @@ export function apply(ctx) {
     pushTimer = setTimeout(() => { pushTimer = null; if (alive()) doPush(true) }, next.getTime() - Date.now())
     pushTimer.unref?.()
   }
+  // ---------- 长期归档：内容寻址去重，从开始到现在持续保存，换电脑时合成无冗余整体 ----------
+  route('/archive/state', async () => ({ ok: true, job: archiveJob, status: archiveStatus(), snapshots: listSnapshots(), config: { autoRun: cfg.backup?.archive?.autoRun === true, time: cfg.backup?.archive?.time || '03:45' } }))
+  route('/archive/config', backupAction(async (req) => {
+    const patch = { ...(await readBody(req)) }
+    setConfig(mergeFromPanel(cfg, { backup: { archive: { autoRun: patch.autoRun === true, time: String(patch.time || '03:45') } } }))
+    log.info(`长期归档设置已更新｜${cfg.backup.archive.autoRun ? '每天 ' + cfg.backup.archive.time + ' 自动归档' : '关'}`)
+    return { ok: true, message: '存好了' }
+  }))
+  route('/archive/run', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    archiveJob = { running: true, done: 0, total: 0 }
+    runArchive({ version: VERSION, workspaceDir: workspaceDirOf(getConfig()), onProgress: (p) => { archiveJob = { ...archiveJob, ...p } } })
+      .then((result) => { archiveJob = { running: false, result }; log.info(`长期归档完成：${result.date}，${result.files} 个文件，新增 ${result.objects} 个对象，复用 ${result.reused}`) })
+      .catch((error) => { archiveJob = { running: false, error: error.message }; log.error('长期归档失败：', error.message) })
+    return { ok: true, message: '开始归档了' }
+  }))
+  route('/archive/compact', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    try {
+      const r = await compactArchive()
+      log.info(`归档合并完成：清掉 ${r.removed} 个孤儿对象，保留 ${r.kept} 个`)
+      return { ok: true, message: `合并完成：清掉 ${r.removed} 个无引用的孤儿对象，保留 ${r.kept} 个` }
+    } catch (error) { return { ok: false, message: error.message } }
+  }))
+  route('/archive/export', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    archiveJob = { running: true, done: 0, total: 0 }
+    try {
+      const r = await exportArchive({ version: VERSION, onProgress: (p) => { archiveJob = { ...archiveJob, ...p } } })
+      archiveJob = { running: false, result: r }
+      log.info(`整体导出完成：${r.name}，${r.files} 个文件`)
+      return { ok: true, message: `已导出 ${r.name}（${r.files} 个文件），到备份文件夹可导入恢复`, file: r.name }
+    } catch (error) {
+      archiveJob = { running: false, error: error.message }
+      return { ok: false, message: error.message }
+    }
+  }))
+  route('/archive/open', backupAction(async () => openFolder(dataDir('backups'))))
+  const scheduleArchiveBackup = () => {
+    if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null }
+    const a = cfg.backup?.archive
+    if (!a?.autoRun || !alive()) return
+    const [hh, mm] = String(a.time || '03:45').split(':').map(Number)
+    const next = new Date()
+    next.setHours(hh, mm, 0, 0)
+    if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1)
+    archiveTimer = setTimeout(() => {
+      archiveTimer = null
+      if (!alive() || archiveJob?.running) return
+      runArchive({ version: VERSION, workspaceDir: workspaceDirOf(getConfig()) })
+        .then((r) => log.info(`定时长期归档完成：${r.date}，新增 ${r.objects} 个对象，复用 ${r.reused}`))
+        .catch((error) => log.error('定时长期归档失败：', error.message))
+    }, next.getTime() - Date.now())
+    archiveTimer.unref?.()
+  }
   route('/local/status', async () => ({ ok: true, dir: local.dir(), list: local.status() }))
   route('/local/template', async (req) => {
     const slot = String((await readBody(req)).slot || '')
@@ -3130,6 +3191,7 @@ export function apply(ctx) {
   })
 
   scheduleRemoteBackup() // 云备份：到点自动打包推送（配置里关着就是空操作）
+  scheduleArchiveBackup() // 长期归档：到点自动归档（配置里关着就是空操作）
   log.info(`Aurabot v${VERSION} 已加载｜总开关 ${cfg.enabled ? '开' : '关'}｜试运行 ${cfg.dryRun ? '开' : '关'}｜工作区 ${workspaceDirOf(cfg)}`)
 
   return {
