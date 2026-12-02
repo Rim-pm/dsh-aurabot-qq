@@ -1,7 +1,7 @@
 // QQ 系统表情（小黄脸）：<face:名字> 换成消息段、认不出的去掉；网关目录只要数字编号、同名优先普通表情；收到的按名字给她看；提示词按开关教她。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { textToSegments, stripFaceTags, buildFaceIndex, createFaces, COMMON_FACES, splitSpeakable, speakableText } from '../src/chat/faces.js'
+import { textToSegments, stripFaceTags, buildFaceIndex, createFaces, COMMON_FACES, splitSpeakable, speakableText, extrasHasContent } from '../src/chat/faces.js'
 import { parseMessageEvent } from '../src/chat/inbound.js'
 import { rulesText } from '../src/persona/personas.js'
 import { normalize } from '../src/core/config.js'
@@ -133,4 +133,8 @@ test('语音不念裸 @：@QQ号 / @群名片都不进口播，邮箱里的 @ �
   assert.deepEqual(splitSpeakable('@ 你好'), { spoken: '你好', extras: '' })
   assert.deepEqual(splitSpeakable('联系 foo@example.com 就行'), { spoken: '联系 foo@example.com 就行', extras: '' }, '邮箱里的 @ 不能被误删')
   assert.deepEqual(splitSpeakable('<at:1234567890> 你好'), { spoken: '你好', extras: '<at:1234567890>' }, '标准 <at:> 仍然单独补发')
+  assert.equal(extrasHasContent('<at:1234567890>'), false, '只剩 @ 的 extras 不再补发空消息')
+  assert.equal(extrasHasContent('<at:1234567890> 😁'), true, '带表情的 extras 仍然补发')
+  assert.equal(extrasHasContent('<face:呲牙>'), true)
+  assert.equal(extrasHasContent(''), false)
 })

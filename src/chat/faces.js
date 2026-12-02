@@ -163,6 +163,11 @@ export function splitSpeakable (text) {
   return { spoken: tidySpeech(stripUnspeakable(spoken)), extras: tidySpeech(extras) }
 }
 
+/** 语音后补发的 extras 里是否还有 @ 之外的内容；只剩 <at:...> 时不补发，避免一条空 @ 消息。 */
+export function extrasHasContent (extras) {
+  return String(extras ?? '').replace(/<at:\d{5,12}>/g, '').trim() !== ''
+}
+
 /** 系统表情对照：先用常用的，第一次用到时再去网关拉完整目录（一天刷新一次）。 */
 export function createFaces({ onebot, log } = {}) {
   let index = COMMON_INDEX

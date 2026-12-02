@@ -31,7 +31,7 @@ import { redact } from '../core/redact.js'
 import { defaultModel, pickReasoningEffort, canSeeImages, modelVision, visionModelOf } from '../core/llm.js'
 import { resolveChatModel } from './chat-model.js'
 import { chatEffortFor } from './effort-command.js'
-import { createFaces, textToSegments, stripFaceTags, splitSpeakable } from './faces.js'
+import { createFaces, textToSegments, stripFaceTags, splitSpeakable, extrasHasContent } from './faces.js'
 import { expandMentions, hasMention } from './mentions.js'
 import { cleanContent, cleanText } from '../core/text.js'
 import { createRecentMedia } from './recent-media.js'
@@ -1566,7 +1566,10 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       if (r || getConfig().dryRun || !getConfig().enabled) {
         bump('voice')
         // 表情不念出来，但要补上：语音条发完再单独发一条文字里的表情（用户反馈：希望表情和语音分开发）
-        if (extras && getConfig().voice.emojiSeparate !== false) {
+        // 只有 @ 的 extras 不补发：sendText 会发成一条只有 @ 的空消息（QQ 里显示 [空消息]）。
+        const sendExtras = Boolean(extras && extrasHasContent(extras))
+        if (extras && !sendExtras) log.debug(`语音后面只有 @，不再补发空消息：${chatId}`)
+        if (sendExtras && getConfig().voice.emojiSeparate !== false) {
           // 补发是额外的一条：失败只记日志，不算这一轮发失败（不然语音明明发出去了也会被当成没发）
           try {
             if (getConfig().enabled && !getConfig().dryRun && !opts.simulate) await pause(1200)
