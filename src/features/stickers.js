@@ -8,6 +8,7 @@ import { dataDir, readJson, writeJson } from '../core/store.js'
 import { imageSize, mimeOf, stickerSizeOk } from '../chat/inbound.js'
 import { segmentBytes, fetchImage } from '../core/net.js'
 import { askModel, canSeeImages, visionModelOf } from '../core/llm.js'
+import { thumbWithSharp, thumbWithFfmpeg } from '../core/img.js'
 
 const dir = () => dataDir('stickers')
 const indexFile = () => join(dir(), 'index.json')
@@ -40,6 +41,33 @@ function saveLibrary(lib) {
 
 export function stickerPath(item) {
   return join(dir(), item.file)
+}
+
+/** 缩略图只开放这三档宽度：任意尺寸会让磁盘上的缓存文件失控。 */
+export const THUMB_WIDTHS = [160, 320, 480]
+
+const thumbDir = () => join(dir(), 'thumbs')
+
+/** 已落盘的缩略图（WebP 优先，ffmpeg 兜底时是 PNG）；没有返回 null。 */
+export function thumbCachePath(md5, w) {
+  for (const ext of ['webp', 'png']) {
+    const file = join(thumbDir(), `${md5}-${w}.${ext}`)
+    if (existsSync(file)) return { path: file, type: ext === 'webp' ? 'image/webp' : 'image/png' }
+  }
+  return null
+}
+
+export function thumbCacheFile(md5, w, ext) {
+  return join(thumbDir(), `${md5}-${w}.${ext}`)
+}
+
+/** 生成缩略图：sharp（WebP）优先，ffmpeg（PNG）兜底；都不可用返回 null。 */
+export async function buildStickerThumb(buf, w, { sharp = null, ffmpeg = '' } = {}) {
+  const webp = await thumbWithSharp(sharp, buf, w)
+  if (webp) return { buf: webp, type: 'image/webp', ext: 'webp' }
+  const png = await thumbWithFfmpeg(buf, w, ffmpeg)
+  if (png) return { buf: png, type: 'image/png', ext: 'png' }
+  return null
 }
 
 /** 模糊匹配：备注 / 标签里包含关键词得分高；完全找不到返回 null。 */

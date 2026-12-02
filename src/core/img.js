@@ -64,6 +64,55 @@ export async function shrinkWithSharp(sharp, buf, maxSide) {
   }
 }
 
+/**
+ * 表情缩略图：输出 WebP（保留透明通道），GIF 只取首帧。
+ * 不能复用 shrinkWithSharp——它输出 JPEG，透明区域会变黑，表情包大量是透明 PNG。
+ */
+export async function thumbWithSharp(sharp, buf, maxSide) {
+  if (typeof sharp !== 'function') return null
+  try {
+    const out = await sharp(buf, { animated: false })
+      .rotate()
+      .resize({ width: maxSide, height: maxSide, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 78 })
+      .toBuffer()
+    return Buffer.isBuffer(out) && out.length ? out : null
+  } catch (error) {
+    return null
+  }
+}
+
+/**
+ * 表情缩略图的 ffmpeg 兜底：输出 PNG（保留透明），GIF 只取首帧。
+ * sharp 在宿主里不一定拿得到，这时用 ffmpeg；两者都没有就只能回退原图。
+ */
+export function thumbWithFfmpeg(buf, maxSide, ffmpeg, { timeoutMs = 30000 } = {}) {
+  if (!ffmpeg) return Promise.resolve(null)
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (v) => { if (!settled) { settled = true; resolve(v) } }
+    let proc
+    try {
+      proc = spawn(ffmpeg, [
+        '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-i', 'pipe:0',
+        '-vf', `scale='min(${maxSide},iw)':-2`,
+        '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+      ], { windowsHide: true })
+    } catch (error) {
+      return finish(null)
+    }
+    const out = []
+    const timer = setTimeout(() => { try { proc.kill() } catch (error) {} ; finish(null) }, timeoutMs)
+    proc.stdout.on('data', (d) => out.push(d))
+    proc.stderr.on('data', () => {})
+    proc.stdin.on('error', () => { clearTimeout(timer); try { proc.kill() } catch (error) {} ; finish(null) })
+    proc.on('error', () => { clearTimeout(timer); finish(null) })
+    proc.on('close', () => { clearTimeout(timer); const b = Buffer.concat(out); finish(b.length ? b : null) })
+    try { proc.stdin.end(buf) } catch (error) { finish(null) }
+  })
+}
+
 export function shrinkImage(buf, maxSide, ffmpeg, { timeoutMs = 30000 } = {}) {
   if (!ffmpeg) return Promise.resolve(null)
   return new Promise((resolve) => {
