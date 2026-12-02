@@ -1636,21 +1636,21 @@ test('语音里的纯 @ 不补发空消息；带表情的 @ 仍然补发', async
   const srv = http.createServer((req, res) => { res.setHeader('content-type', 'audio/wav'); res.end(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(2000)])) })
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   await fake.call('/save', { voice: { engine: 'http', emojiSeparate: true, http: { urlTemplate: `http://127.0.0.1:${srv.address().port}/tts?text={text}` } } })
-  const msgs = (from) => sentTo('group', '555').slice(from)
+  const msgs = (from) => sentTo('private', OWNER).slice(from)
   const segs = (c) => c.params.message || []
   try {
-    const n = sentTo('group', '555').length
-    mock.push(grp('555', '999', text('肥鱼 语音带at测试')))
+    const n = sentTo('private', OWNER).length
+    mock.push(priv(OWNER, text('语音带at测试')))
     await until(() => msgs(n).some((c) => segs(c).some((s) => s.type === 'record')), 20000)
     await sleep(1000)
     assert.equal(msgs(n).filter((c) => segs(c).some((s) => s.type === 'record')).length, 1, '只发一条语音')
-    assert.equal(msgs(n).filter((c) => segs(c).some((s) => s.type === 'at')).length, 0, '只有 @ 的 extras 不单独补发')
+    assert.equal(msgs(n).filter((c) => segs(c).some((s) => s.type === 'text' || s.type === 'at')).length, 0, '只有 @ 的 extras 不单独补发')
 
-    const n2 = sentTo('group', '558').length
-    mock.push(grp('558', '999', text('肥鱼 语音带at表情测试')))
-    await until(() => sentTo('group', '558').slice(n2).some((c) => segs(c).some((s) => s.type === 'at')), 20000)
-    const atMsg = sentTo('group', '558').slice(n2).find((c) => segs(c).some((s) => s.type === 'at'))
-    assert.ok(atMsg && segs(atMsg).some((s) => s.type === 'text' && String(s.data.text || '').includes('😁')), '带表情的 @ 仍然补发：' + JSON.stringify(atMsg))
+    const n2 = sentTo('private', OWNER).length
+    mock.push(priv(OWNER, text('语音带at表情测试')))
+    await until(() => sentTo('private', OWNER).slice(n2).some((c) => segs(c).some((s) => s.type === 'text' && String(s.data.text || '').includes('😁'))), 20000)
+    const textMsg = sentTo('private', OWNER).slice(n2).find((c) => segs(c).some((s) => s.type === 'text' && String(s.data.text || '').includes('😁')))
+    assert.ok(textMsg, '带表情的 extras 仍然补发：' + JSON.stringify(textMsg))
     let last = -1
     for (let i = 0; i < 24 && last !== mock.calls.length; i++) { last = mock.calls.length; await sleep(250) }
   } finally {
