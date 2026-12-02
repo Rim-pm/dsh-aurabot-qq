@@ -209,19 +209,42 @@ export default {
       return tools
     })
 
-    api.route('/stickers', async (req) => {
+    // 面板与手机 App 共用同一份取数逻辑，避免两处口径不一致。
+    const stickerPage = (req) => {
       const q = http.query(req)
       const limit = Math.min(200, Math.max(1, Math.trunc(Number(q.limit) || 40)))
       const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
       const all = store.library().items.slice().reverse()
       return { ok: true, items: all.slice(offset, offset + limit), total: all.length, hasMore: offset + limit < all.length }
-    })
-    api.route('/sticker/image', async (req, res) => {
+    }
+    const stickerImage = (req, res, cache = false) => {
       const it = store.library().items.find((i) => i.md5 === http.query(req).md5)
       if (!it || !existsSync(stickerPath(it))) return http.send(res, 404, '')
       const ext = it.file.split('.').pop()
-      http.send(res, 200, readFileSync(stickerPath(it)), ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg')
-    })
+      const type = ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg'
+      if (!cache) return http.send(res, 200, readFileSync(stickerPath(it)), type)
+      // 跨机拉表情一次要几十张图，http.send 会统一加 no-store；这里单独写一份带缓存的响应。
+      res.statusCode = 200
+      res.setHeader?.('content-type', type)
+      res.setHeader?.('cache-control', 'public, max-age=86400')
+      res.end?.(readFileSync(stickerPath(it)))
+    }
+    api.route('/stickers', async (req) => stickerPage(req))
+    api.route('/sticker/image', async (req, res) => stickerImage(req, res))
+
+    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
+    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
+    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
+    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
+    api.route('/open/app/stickers', async (req) => {
+      if (!appAuthed(req)) return APP_401
+      return stickerPage(req)
+    }, { access: 'open' })
+    api.route('/open/app/sticker/image', async (req, res) => {
+      // 图片失败 App 只表现为图裂；这里用 HTTP 401 空体，与 JSON 的 {ok:false,code:401} 语义一致。
+      if (!appAuthed(req)) return http.send(res, 401, '')
+      return stickerImage(req, res, true)
+    }, { access: 'open' })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)
       return store.rename(b.md5, b.name, Array.isArray(b.tags) ? b.tags : undefined)
