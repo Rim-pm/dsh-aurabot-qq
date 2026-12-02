@@ -170,7 +170,8 @@ export default {
       ]
     })
 
-    api.route('/memories', async (req) => {
+    // 面板与手机 App 共用同一份取数逻辑，避免两处口径不一致。
+    const memoriesPage = async (req) => {
       const q = http.query(req)
       // 面板「翻一翻」也带向量检索：只按字面找的话，搜「最近老是睡不好」是找不到「主人经常熬夜」的
       let vec = []
@@ -182,7 +183,17 @@ export default {
       const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
       const page = memory.page(q.q || '', { limit, offset }, vec)
       return { ok: true, items: page.items, total: page.total, hasMore: page.hasMore, stats: memory.stats() }
-    })
+    }
+    api.route('/memories', async (req) => memoriesPage(req))
+
+    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
+    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
+    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
+    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
+    api.route('/open/app/memories', async (req) => {
+      if (!appAuthed(req)) return APP_401
+      return memoriesPage(req)
+    }, { access: 'open' })
     // 面板「联想预览」：走真正的 recall 路径，能看见 A→B→C 到底带出了什么、第几跳、打了几折。
     // /memories 用的是 list()，不经过联想扩散，所以那边看不到跳数。
     api.route('/memory/assoc/preview', async (req) => {
@@ -452,7 +463,7 @@ export default {
       })
       // /state 是**只读**统计接口：不能调 buildGraph，那会顺带把布局写盘（副作用）。
       // 这里直接拿原始数据算，开销也小得多（buildGraph 要建边 + 跑布局，约 79ms）。
-      api.route('/memory/graph/state', async () => {
+      const graphState = () => {
         const now = Date.now()
         const meta = new Map((memory.metaAll() || []).map((x) => [x.id, x]))
         const live = (memory.list('') || []).filter((m) => !m.invalidAt)
@@ -485,7 +496,13 @@ export default {
             lastSync: cached.at || 0,
           },
         }
-      })
+      }
+      api.route('/memory/graph/state', async () => graphState())
+      // 手机 App 远端只读：路径按 App 契约用 graph-state（旧面板路由 /memory/graph/state 不动）。
+      api.route('/open/app/memory/graph-state', async (req) => {
+        if (!appAuthed(req)) return APP_401
+        return graphState()
+      }, { access: 'open' })
       api.route('/memory/graph/autorecall', async (req) => {
         let body = {}
         try { body = (await http.body(req)) || {} } catch {}
@@ -493,6 +510,11 @@ export default {
       })
     }
     api.route('/persona/overview', async () => ({ ok: true, list: memory.personaOverview() }))
+    // 手机 App 远端只读：复用同一份 personaOverview，只新增不改旧路径。
+    api.route('/open/app/persona/overview', async (req) => {
+      if (!appAuthed(req)) return APP_401
+      return { ok: true, list: memory.personaOverview() }
+    }, { access: 'open' })
     api.route('/persona/graph', async () => ({ ok: true, ...memory.personaGraph() }))
     api.route('/memory/platforms', async () => ({ ok: true, list: memory.platformStats() }))
     api.route('/memory/related', async (req) => {

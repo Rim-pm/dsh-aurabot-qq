@@ -97,17 +97,40 @@ export default {
     }))
 
     // 她的画作：面板底下的图库（直接读存图目录，可以单张删、开文件夹）
-    api.route('/image/gallery', async (req) => {
+    // 面板与手机 App 共用同一份取数逻辑；App 版不返回本机绝对路径 dir。
+    const galleryPage = (req) => {
       const q = api.core.http.query(req)
       const limit = q && q.limit ? Number(q.limit) : api.config().imageGen.galleryShown
-      return { ok: true, ...listPaintings({ limit }), dir: dataDir('imagegen') }
-    })
-    api.route('/image/gallery/image', async (req, res) => {
+      return { ok: true, ...listPaintings({ limit }) }
+    }
+    const galleryImage = (req, res, cache = false) => {
       const p = paintingPath(api.core.http.query(req).file)
       if (!p) return api.core.http.send(res, 404, '')
       const buf = readFileSync(p)
-      api.core.http.send(res, 200, buf, String(mimeOf(buf) || 'image/png'))
-    })
+      const type = String(mimeOf(buf) || 'image/png')
+      if (!cache) return api.core.http.send(res, 200, buf, type)
+      // 跨机看图不重复往返：http.send 统一加 no-store，这里单独写一份带缓存的响应。
+      res.statusCode = 200
+      res.setHeader?.('content-type', type)
+      res.setHeader?.('cache-control', 'public, max-age=86400')
+      res.end?.(buf)
+    }
+    api.route('/image/gallery', async (req) => ({ ...galleryPage(req), dir: dataDir('imagegen') }))
+    api.route('/image/gallery/image', async (req, res) => galleryImage(req, res))
+
+    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
+    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
+    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
+    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
+    api.route('/open/app/gallery', async (req) => {
+      if (!appAuthed(req)) return APP_401
+      return galleryPage(req)
+    }, { access: 'open' })
+    api.route('/open/app/gallery/image', async (req, res) => {
+      // 图片失败 App 只表现为图裂；这里用 HTTP 401 空体，与 JSON 的 {ok:false,code:401} 语义一致。
+      if (!appAuthed(req)) return api.core.http.send(res, 401, '')
+      return galleryImage(req, res, true)
+    }, { access: 'open' })
     api.route('/image/gallery/delete', async (req) => {
       const b = await api.core.http.body(req).catch(() => ({}))
       return removePainting(String((b && b.file) || ''))
