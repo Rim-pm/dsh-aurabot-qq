@@ -3,7 +3,7 @@
 
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { createStickerStore, stickerPath, MAX_STICKER_BYTES, PANEL_UPLOAD_MAX_BYTES, THUMB_WIDTHS, thumbCachePath, thumbCacheFile, buildStickerThumb } from '../../features/stickers.js'
+import { createStickerStore, stickerPath, MAX_STICKER_BYTES, PANEL_UPLOAD_MAX_BYTES, THUMB_WIDTHS, thumbCachePath, thumbCacheFile, buildStickerThumb, libraryRev } from '../../features/stickers.js'
 import { defineTool, int, str } from '../../tools/tools.js'
 import { fetchImage, segmentBytes, formatBytes } from '../../core/net.js'
 import { findSharp, findFfmpeg } from '../../core/img.js'
@@ -216,8 +216,12 @@ export default {
       const q = http.query(req)
       const limit = Math.min(200, Math.max(1, Math.trunc(Number(q.limit) || 40)))
       const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
-      const all = store.library().items.slice().reverse()
-      return { ok: true, items: all.slice(offset, offset + limit), total: all.length, hasMore: offset + limit < all.length }
+      const lib = store.library()
+      const rev = libraryRev(lib)
+      const all = lib.items.slice().reverse()
+      // 每条都带上库级 rev：App 写回时原样带回，服务端据此判断有没有被面板改过。
+      const items = all.slice(offset, offset + limit).map((it) => ({ ...it, rev }))
+      return { ok: true, items, total: all.length, hasMore: offset + limit < all.length, rev }
     }
     const stickerType = (it) => {
       const ext = it.file.split('.').pop()
@@ -254,6 +258,9 @@ export default {
     const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
     const APP_RATE = { ok: false, code: 429, message: '操作太频繁，请稍后再试' }
     const APP_UPLOAD_MAX_BYTES = 8 * 1024 * 1024
+    // rev 缺失 = 不校验（兼容旧客户端）；传了就必须是数字，非法值按冲突处理。
+    const revOf = (b) => (b && b.rev !== undefined && b.rev !== null && b.rev !== '' ? Number(b.rev) : undefined)
+    const APP_CONFLICT = (r) => ({ ok: false, code: 409, message: '表情已被别处修改', item: r.item, conflicts: r.conflicts, rev: r.rev })
 
     // 写接口限流按 IP 滑窗：改名/删除 30 次/分，上传单独 5 次/分。
     const appHits = new Map()
@@ -349,10 +356,11 @@ export default {
       if (b.name !== undefined && typeof b.name !== 'string') return { ok: false, code: 400, message: 'name 要是字符串' }
       if (b.tags !== undefined && !Array.isArray(b.tags)) return { ok: false, code: 400, message: 'tags 要是数组' }
       if (b.name === undefined && b.tags === undefined) return { ok: false, code: 400, message: '要说改成什么' }
-      const r = store.rename(md5, b.name, b.tags)
+      const r = store.rename(md5, b.name, b.tags, { rev: revOf(b) })
+      if (r.conflict) return APP_CONFLICT(r)
       if (!r.ok) return { ok: false, code: 404, message: '表情不存在' }
       api.log.info('手机端改名 %s → %s', md5.slice(0, 8), r.item.name || '')
-      return { ok: true, item: r.item }
+      return { ok: true, item: r.item, rev: r.rev }
     })
     appWrite('/open/app/sticker/delete', async (req) => {
       const b = await http.body(req)
@@ -360,20 +368,22 @@ export default {
       if (!md5) return { ok: false, code: 400, message: '缺少 md5' }
       // 默认只删本地库；只有 App 二次确认后才允许连机器人号 QQ 收藏一起删。
       const fromQQ = b.fromQQ === true
-      const r = await store.remove(md5, { fromQQ })
+      const r = await store.remove(md5, { fromQQ, rev: revOf(b) })
+      if (r.conflict) return APP_CONFLICT(r)
       if (r.ok) api.log.info('手机端删除表情 %s（QQ 收藏%s）', md5.slice(0, 8), fromQQ ? '一起删' : '保留')
       // 对不存在的 md5 也回 ok：客户端重试安全。
-      return { ok: true }
+      return { ok: true, rev: r.rev }
     })
     appWrite('/open/app/sticker/delete-batch', async (req) => {
       const b = await http.body(req)
       const list = Array.isArray(b?.md5s) ? b.md5s.map((x) => String(x || '').trim()).filter(Boolean) : []
       if (!list.length) return { ok: false, code: 400, message: '没选表情' }
       const fromQQ = b.fromQQ === true
-      const r = await store.removeMany(list, { fromQQ })
+      const r = await store.removeMany(list, { fromQQ, rev: revOf(b) })
+      if (r.conflict) return APP_CONFLICT(r)
       if (!r.ok) return { ok: true, removed: 0, message: r.message }
       api.log.info('手机端批量删除表情 %s 张（QQ 收藏%s）', r.removed, fromQQ ? '一起删' : '保留')
-      return { ok: true, removed: r.removed }
+      return { ok: true, removed: r.removed, rev: r.rev }
     })
     appWrite('/open/app/sticker/upload', async (req) => {
       const b = await http.body(req)
@@ -390,7 +400,7 @@ export default {
       })
       if (!r.ok) return { ok: false, code: 400, message: r.reason || '没存成' }
       api.log.info('手机端上传表情 %s%s', r.item.md5.slice(0, 8), r.existed ? '（已有）' : '')
-      return { ok: true, existed: Boolean(r.existed), item: r.item }
+      return { ok: true, existed: Boolean(r.existed), item: r.item, rev: r.rev }
     }, { upload: true })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)

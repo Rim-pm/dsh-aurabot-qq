@@ -7,8 +7,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import { createFakeDsh } from './helpers/fake-dsh.js'
 import { buildStickerThumb } from '../src/features/stickers.js'
+import { ffmpegSupportsWebp, thumbWithFfmpeg } from '../src/core/img.js'
 
 const OWNER = '10000001'
 const BOT = '20000002'
@@ -143,6 +145,58 @@ test('buildStickerThumb：sharp 输出 WebP，两者都没有返回 null', async
   assert.equal(await buildStickerThumb(PNG, 160, { sharp: null, ffmpeg: '' }), null)
 })
 
+function fakeFfmpeg({ stdout = '', onSpawn } = {}) {
+  const proc = new EventEmitter()
+  proc.stdout = new EventEmitter()
+  proc.stderr = new EventEmitter()
+  proc.kill = () => {}
+  proc.stdin = { on() {}, end() { proc.stdout.emit('data', Buffer.from(stdout)); proc.emit('close', 0) } }
+  if (onSpawn) onSpawn(proc)
+  return proc
+}
+
+test('ffmpegSupportsWebp：探测 libwebp 编码器', async () => {
+  const withWebp = (cmd, args) => {
+    const p = fakeFfmpeg()
+    p.args = args
+    setImmediate(() => { p.stdout.emit('data', Buffer.from(' V....D libwebp             libwebp WebP image')); p.emit('close', 0) })
+    return p
+  }
+  assert.equal(await ffmpegSupportsWebp('ffmpeg-webp-probe', { spawnImpl: withWebp }), true)
+
+  const noWebp = () => {
+    const p = fakeFfmpeg()
+    setImmediate(() => { p.stdout.emit('data', Buffer.from(' V..... png                PNG image')); p.emit('close', 0) })
+    return p
+  }
+  assert.equal(await ffmpegSupportsWebp('ffmpeg-png-probe', { spawnImpl: noWebp }), false)
+})
+
+test('thumbWithFfmpeg：webp 用 libwebp，png 用 image2pipe', async () => {
+  let seen
+  const out = await thumbWithFfmpeg(PNG, 160, 'ffmpeg.exe', {
+    codec: 'webp',
+    spawnImpl: (cmd, args) => {
+      seen = args
+      return fakeFfmpeg({ stdout: 'fake-webp' })
+    },
+  })
+  assert.equal(out.toString(), 'fake-webp')
+  assert.ok(seen.includes('libwebp'), '要带 libwebp 编码器')
+  assert.ok(seen.includes('webp'), '要输出 webp 容器')
+
+  const png = await thumbWithFfmpeg(PNG, 160, 'ffmpeg.exe', {
+    codec: 'png',
+    spawnImpl: (cmd, args) => {
+      seen = args
+      return fakeFfmpeg({ stdout: 'fake-png' })
+    },
+  })
+  assert.equal(png.toString(), 'fake-png')
+  assert.ok(seen.includes('image2pipe'))
+  assert.ok(!seen.includes('libwebp'))
+})
+
 test('写接口：不带 Bearer 一律 code=401', async () => {
   const calls = [
     ['/open/app/sticker/rename', { md5: stickerMd5, name: 'x' }],
@@ -253,4 +307,51 @@ test('upload：同一 IP 每分钟最多 5 次', async () => {
   const r = await fake.call('/open/app/sticker/upload', { data }, auth(), '198.51.100.20')
   assert.equal(r.json().ok, false)
   assert.equal(r.json().code, 429)
+})
+
+test('列表带库级 rev；rename 带旧 rev 回 409 + 当前 item，带新 rev 成功且 rev 递增', async () => {
+  const list = (await fake.call('/open/app/stickers?limit=200', null, auth())).json()
+  assert.equal(typeof list.rev, 'number')
+  assert.ok(list.items.length > 0)
+  assert.equal(list.items[0].rev, list.rev, '列表项要带上库级 rev')
+
+  const md5 = list.items[0].md5
+  const stale = list.rev
+  // 先做一次写入，让库级 rev 前进
+  let r = await fake.call('/open/app/sticker/rename', { md5: stickerMd5, name: '推进版本' }, auth(), '203.0.113.21')
+  assert.equal(r.json().ok, true)
+  const bumped = r.json().rev
+  assert.ok(bumped > stale)
+
+  r = await fake.call('/open/app/sticker/rename', { md5, name: '旧版本', rev: stale }, auth(), '203.0.113.21')
+  assert.equal(r.json().ok, false)
+  assert.equal(r.json().code, 409)
+  assert.equal(r.json().rev, bumped, '冲突要回当前 rev')
+  assert.ok(r.json().item, '冲突要回当前 item')
+
+  r = await fake.call('/open/app/sticker/rename', { md5, name: '新版本', rev: bumped }, auth(), '203.0.113.21')
+  assert.equal(r.json().ok, true)
+  assert.equal(r.json().rev, bumped + 1)
+})
+
+test('delete / delete-batch 带旧 rev 回 409；不带 rev 仍兼容成功', async () => {
+  const list = (await fake.call('/open/app/stickers?limit=200', null, auth())).json()
+  const md5 = list.items[0].md5
+  const stale = list.rev
+  let r = await fake.call('/open/app/sticker/rename', { md5: stickerMd5, name: '再推进版本' }, auth(), '203.0.113.22')
+  assert.equal(r.json().ok, true)
+  const now = r.json().rev
+
+  r = await fake.call('/open/app/sticker/delete', { md5, rev: stale }, auth(), '203.0.113.22')
+  assert.equal(r.json().ok, false)
+  assert.equal(r.json().code, 409)
+  assert.equal(r.json().rev, now)
+
+  r = await fake.call('/open/app/sticker/delete-batch', { md5s: [md5], rev: stale }, auth(), '203.0.113.22')
+  assert.equal(r.json().ok, false)
+  assert.equal(r.json().code, 409)
+  assert.deepEqual(r.json().conflicts, [md5])
+
+  r = await fake.call('/open/app/sticker/delete', { md5 }, auth(), '203.0.113.22')
+  assert.equal(r.json().ok, true, '不带 rev 要照常成功')
 })

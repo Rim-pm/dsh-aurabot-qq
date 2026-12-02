@@ -82,22 +82,53 @@ export async function thumbWithSharp(sharp, buf, maxSide) {
   }
 }
 
+// 同一个 ffmpeg 只探测一次：每次生成缩略图都跑 `-encoders` 太浪费。
+const webpSupport = new Map()
+
+/** 这个 ffmpeg 带不带 libwebp 编码器。探测不到就当不支持，让调用方退回 PNG。 */
+export function ffmpegSupportsWebp(ffmpeg, { spawnImpl = spawn, timeoutMs = 5000 } = {}) {
+  if (!ffmpeg) return Promise.resolve(false)
+  const cached = webpSupport.get(ffmpeg)
+  if (cached) return cached
+  const job = new Promise((resolve) => {
+    let settled = false
+    const finish = (v) => { if (!settled) { settled = true; resolve(v) } }
+    let proc
+    try {
+      proc = spawnImpl(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-encoders'], { windowsHide: true })
+    } catch (error) {
+      return finish(false)
+    }
+    const out = []
+    const timer = setTimeout(() => { try { proc.kill() } catch (error) {} ; finish(false) }, timeoutMs)
+    proc.stdout?.on('data', (d) => out.push(d))
+    proc.stderr?.on('data', () => {})
+    proc.on('error', () => { clearTimeout(timer); finish(false) })
+    proc.on('close', () => { clearTimeout(timer); finish(Buffer.concat(out).toString().includes('libwebp')) })
+  })
+  webpSupport.set(ffmpeg, job)
+  return job
+}
+
 /**
- * 表情缩略图的 ffmpeg 兜底：输出 PNG（保留透明），GIF 只取首帧。
+ * 表情缩略图的 ffmpeg 兜底：默认 PNG（保留透明），ffmpeg 带 libwebp 时出 WebP，GIF 只取首帧。
  * sharp 在宿主里不一定拿得到，这时用 ffmpeg；两者都没有就只能回退原图。
  */
-export function thumbWithFfmpeg(buf, maxSide, ffmpeg, { timeoutMs = 30000 } = {}) {
+export function thumbWithFfmpeg(buf, maxSide, ffmpeg, { timeoutMs = 30000, codec = 'png', spawnImpl = spawn } = {}) {
   if (!ffmpeg) return Promise.resolve(null)
+  const args = codec === 'webp'
+    ? ['-c:v', 'libwebp', '-quality', '78', '-f', 'webp']
+    : ['-f', 'image2pipe', '-c:v', 'png']
   return new Promise((resolve) => {
     let settled = false
     const finish = (v) => { if (!settled) { settled = true; resolve(v) } }
     let proc
     try {
-      proc = spawn(ffmpeg, [
+      proc = spawnImpl(ffmpeg, [
         '-hide_banner', '-loglevel', 'error', '-nostdin',
         '-i', 'pipe:0',
         '-vf', `scale='min(${maxSide},iw)':-2`,
-        '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', 'pipe:1',
+        '-frames:v', '1', ...args, 'pipe:1',
       ], { windowsHide: true })
     } catch (error) {
       return finish(null)
