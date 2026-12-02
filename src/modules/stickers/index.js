@@ -1,12 +1,12 @@
 // 内置模块：表情包。偷表情、回复时按情绪配一张、她自己整理表情库。
 // 导出的就是表情库（createStickerStore 的返回值），聊天中枢发表情、偷表情都找它。
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { readFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { createStickerStore, stickerPath, MAX_STICKER_BYTES, PANEL_UPLOAD_MAX_BYTES, THUMB_WIDTHS, thumbCachePath, thumbCacheFile, buildStickerThumb, libraryRev } from '../../features/stickers.js'
 import { defineTool, int, str } from '../../tools/tools.js'
 import { fetchImage, segmentBytes, formatBytes } from '../../core/net.js'
-import { findSharp, findFfmpeg } from '../../core/img.js'
+import { findSharp, findFfmpeg, ffmpegSupportsWebp } from '../../core/img.js'
 import { resolvePainting } from '../../features/paintings.js'
 import { imageSize } from '../../chat/inbound.js'
 
@@ -280,7 +280,11 @@ export default {
     const thumbInflight = new Map()
     const loadThumb = async (it, w) => {
       const cached = thumbCachePath(it.md5, w)
-      if (cached) {
+      const sharp = await getSharp()
+      const ffmpeg = sharp ? '' : findFfmpeg(api.config().bili?.ffmpegPath || '')
+      const canWebp = Boolean(sharp) || (ffmpeg ? await ffmpegSupportsWebp(ffmpeg) : false)
+      // 旧版本留下的 PNG 缓存：宿主现在能出 WebP 就重新生成一次，否则会永远命中旧 PNG。
+      if (cached && !(cached.type === 'image/png' && canWebp)) {
         try { return { buf: readFileSync(cached.path), type: cached.type } } catch (error) {}
       }
       const key = `${it.md5}-${w}`
@@ -288,15 +292,20 @@ export default {
       const job = (async () => {
         let src
         try { src = readFileSync(stickerPath(it)) } catch (error) { return null }
-        const sharp = await getSharp()
-        const ffmpeg = sharp ? '' : findFfmpeg(api.config().bili?.ffmpegPath || '')
-        const out = await buildStickerThumb(src, w, { sharp, ffmpeg })
+        const out = await buildStickerThumb(src, w, { sharp, ffmpeg, webp: canWebp })
         // 宿主既没有 sharp 也没有 ffmpeg：只能回退原图，且绝不能按缩略图 URL 缓存大原图。
-        if (!out) return { buf: src, type: stickerType(it), fallback: true }
+        if (!out) {
+          // 升级重生成失败时，旧的 PNG 还能用，别退成原图。
+          if (cached) {
+            try { return { buf: readFileSync(cached.path), type: cached.type } } catch (error) {}
+          }
+          return { buf: src, type: stickerType(it), fallback: true }
+        }
         const file = thumbCacheFile(it.md5, w, out.ext)
         try {
           mkdirSync(dirname(file), { recursive: true })
           writeFileSync(file, out.buf)
+          if (out.ext === 'webp' && cached?.type === 'image/png') unlinkSync(cached.path)
         } catch (error) { api.log.warn('缩略图落盘失败：', error.message) }
         return { buf: out.buf, type: out.type }
       })().finally(() => thumbInflight.delete(key))
