@@ -97,8 +97,13 @@ const KAOMOJI_CHAR = /[￣▽△▲･´｀＾﹏Ωﾟω()（）و✧☆★]/gu
 // SYMBOL_RUN 会把 ][ / ]， 当成「连着堆的符号」擦成空格，标签就变成 [咯咯笑 叹气] 这种无效写法，
 // 引擎识别不了只好照字念（用户反馈的「咯咯笑变成念哥哥」）。所以先按标签切开，只清洗标签外的文字。
 const AUDIO_TAG = /\[[^\[\]\r\n]{1,30}\]/gu
+// 裸 @（@QQ号 / @群名片）：语音条里挂不了真 @，只摘掉 @ 符号本身，后面的名字/正文保留。
+// 7 位以上号码由下面的长数字规则删掉；邮箱里的 @ 前面是 ASCII 本地部分，保留。
+const BARE_MENTION = /(?<![A-Za-z0-9_.%+-])[@＠]/gu
 function cleanSpeechPart (s) {
   return String(s)
+    // 只摘裸 @ 符号：不吞掉后面的名字；长号码交给下一条规则
+    .replace(BARE_MENTION, '')
     // 7 位以上的连续数字不念：正常说话里没有这么长的数，基本都是 QQ 号、手机号这类号码（#6：语音把群友 QQ 号念出来）
     .replace(/\d{7,}/g, ' ')
     // 括号里成段的东西整块摘掉：只擦括号符号的话，TTS 会把「鳍耳竖起来」这类动作描写照念出来。
@@ -156,6 +161,11 @@ export function splitSpeakable (text) {
   }
   spoken += raw.slice(last)
   return { spoken: tidySpeech(stripUnspeakable(spoken)), extras: tidySpeech(extras) }
+}
+
+/** 语音后补发的 extras 里是否还有 @ 之外的内容；只剩 <at:...> 时不补发，避免一条空 @ 消息。 */
+export function extrasHasContent (extras) {
+  return String(extras ?? '').replace(/<at:\d{5,12}>/g, '').trim() !== ''
 }
 
 /** 系统表情对照：先用常用的，第一次用到时再去网关拉完整目录（一天刷新一次）。 */

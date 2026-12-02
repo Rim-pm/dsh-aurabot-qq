@@ -91,6 +91,8 @@ async function brain({ preset, text, images, callTool }) {
   if (text.includes('语音说你好')) return '你好呀'
   if (text.includes('表情语音测试') || text.includes('表情补发失败测试')) return '<voice>晚安<face:呲牙>😁</voice>'
   if (text.includes('语音带引用')) return '<voice>晚安啦 做个好梦</voice>'
+  if (text.includes('语音带at测试')) return '<voice><at:1234567890> 你好</voice>'
+  if (text.includes('语音带at表情测试')) return '<voice><at:1234567890> 晚安😁</voice>'
   if (text.includes('晚安')) return '<voice>晚安啦 做个好梦</voice>'
   if (text.includes('没人叫你')) return '[沉默]'
   if (images.length) return '这表情好可爱|||哪来的'
@@ -1621,6 +1623,34 @@ test('语音里的表情和语音分开发：表情单独补一条文字气泡�
     await sleep(800)
     assert.equal(sentTo('private', OWNER).slice(m2).filter((c) => (c.params.message || []).some((s) => s.type === 'face')).length, 0, '关掉补发后不该多出表情消息')
     // 等这一轮的发消息彻底安静下来，别让残留的发送算进后面用例的统计
+    let last = -1
+    for (let i = 0; i < 24 && last !== mock.calls.length; i++) { last = mock.calls.length; await sleep(250) }
+  } finally {
+    srv.close()
+    await fake.call('/save', { voice: { engine: 'windows', emojiSeparate: true } })
+  }
+})
+
+test('语音里的纯 @ 不补发空消息；带表情的 @ 仍然补发', async () => {
+  const http = await import('node:http')
+  const srv = http.createServer((req, res) => { res.setHeader('content-type', 'audio/wav'); res.end(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(2000)])) })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  await fake.call('/save', { voice: { engine: 'http', emojiSeparate: true, http: { urlTemplate: `http://127.0.0.1:${srv.address().port}/tts?text={text}` } } })
+  const msgs = (from) => sentTo('private', OWNER).slice(from)
+  const segs = (c) => c.params.message || []
+  try {
+    const n = sentTo('private', OWNER).length
+    mock.push(priv(OWNER, text('语音带at测试')))
+    await until(() => msgs(n).some((c) => segs(c).some((s) => s.type === 'record')), 20000)
+    await sleep(1000)
+    assert.equal(msgs(n).filter((c) => segs(c).some((s) => s.type === 'record')).length, 1, '只发一条语音')
+    assert.equal(msgs(n).filter((c) => segs(c).some((s) => s.type === 'text' || s.type === 'at')).length, 0, '只有 @ 的 extras 不单独补发')
+
+    const n2 = sentTo('private', OWNER).length
+    mock.push(priv(OWNER, text('语音带at表情测试')))
+    await until(() => sentTo('private', OWNER).slice(n2).some((c) => segs(c).some((s) => s.type === 'text' && String(s.data.text || '').includes('😁'))), 20000)
+    const textMsg = sentTo('private', OWNER).slice(n2).find((c) => segs(c).some((s) => s.type === 'text' && String(s.data.text || '').includes('😁')))
+    assert.ok(textMsg, '带表情的 extras 仍然补发：' + JSON.stringify(textMsg))
     let last = -1
     for (let i = 0; i < 24 && last !== mock.calls.length; i++) { last = mock.calls.length; await sleep(250) }
   } finally {
