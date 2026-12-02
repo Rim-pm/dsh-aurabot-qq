@@ -128,9 +128,12 @@ test('语音不念裸 @：@QQ号 / @群名片都不进口播，邮箱里的 @ �
     spoken: '司凤版雨爱来了哦~ 做好心理准备',
     extras: '',
   })
-  assert.deepEqual(splitSpeakable('请@小明 看一下'), { spoken: '请看一下', extras: '' })
-  assert.deepEqual(splitSpeakable('@所有人 开会了'), { spoken: '开会了', extras: '' })
+  assert.deepEqual(splitSpeakable('请@小明 看一下'), { spoken: '请小明 看一下', extras: '' })
+  assert.deepEqual(splitSpeakable('@所有人 开会了'), { spoken: '所有人 开会了', extras: '' })
   assert.deepEqual(splitSpeakable('@ 你好'), { spoken: '你好', extras: '' })
+  assert.deepEqual(splitSpeakable('刚才@小林说的那个方案我同意，明天再聊'), { spoken: '刚才小林说的那个方案我同意，明天再聊', extras: '' }, '@ 后面的正文不能被吞')
+  assert.deepEqual(splitSpeakable('谢谢你@小明明天见，路上小心'), { spoken: '谢谢你小明明天见，路上小心', extras: '' })
+  assert.deepEqual(splitSpeakable('价格@20 块'), { spoken: '价格20 块', extras: '' })
   assert.deepEqual(splitSpeakable('联系 foo@example.com 就行'), { spoken: '联系 foo@example.com 就行', extras: '' }, '邮箱里的 @ 不能被误删')
   assert.deepEqual(splitSpeakable('<at:1234567890> 你好'), { spoken: '你好', extras: '<at:1234567890>' }, '标准 <at:> 仍然单独补发')
   assert.equal(extrasHasContent('<at:1234567890>'), false, '只剩 @ 的 extras 不再补发空消息')
