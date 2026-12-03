@@ -15,8 +15,9 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.js\" \"extensions/**/*.test.mjs\"",
     "lint": "node --experimental-vm-modules --no-warnings scripts/lint.js",
-    "check": "npm run lint && npm test",
-    "sync-ext": "node scripts/sync-ext.mjs"
+    "check": "npm run lint && npm run sync-ext:check && npm test",
+    "sync-ext": "node scripts/sync-ext.mjs",
+    "sync-ext:check": "node scripts/sync-ext.mjs --check"
   },
   "dsh": {
     "bundle": {

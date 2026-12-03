@@ -14,6 +14,7 @@
 //   node scripts/sync-ext.mjs                # 同步所有已安装的扩展
 //   node scripts/sync-ext.mjs bili-observer  # 只同步一个
 //   node scripts/sync-ext.mjs --dry-run      # 只打印会做什么，不写盘
+//   node scripts/sync-ext.mjs --check        # 只比较、不写盘；有漂移就非零退出（没装的扩展跳过）
 //
 // 环境变量同扩展自己的 install.mjs：AURABOT_DATA_DIR / DSH_HOME，或用第二个参数显式指定目标根。
 
@@ -30,6 +31,7 @@ const isTest = (name) => /\.test\.mjs$/.test(name) || /\.test\.js$/.test(name)
 
 const args = process.argv.slice(2)
 const dryRun = args.includes('--dry-run')
+const check = args.includes('--check')
 const only = args.filter((a) => !a.startsWith('--'))
 
 function dataRoot() {
@@ -86,6 +88,8 @@ function syncOne(id) {
   if (!files.length) return { id, ok: false, message: '没有可同步的代码文件' }
 
   if (!existsSync(target)) {
+    // 没装这个扩展就不算漂移：CI / 别人的机器上没有用户模块目录，不能让检查误报。
+    if (check) return { id, ok: true, skipped: true, message: '未安装，跳过' }
     return { id, ok: false, message: `用户模块目录不存在（${target}）——先在面板「模块市场/扩展」里安装一次这个扩展，再同步` }
   }
 
@@ -95,8 +99,10 @@ function syncOne(id) {
     if (!existsSync(t)) return true
     try { return readFileSync(join(src, rel), 'utf8') !== readFileSync(t, 'utf8') } catch { return true }
   })
-  if (!changed.length) return { id, ok: true, message: '已是最新，无需同步', changed: [] }
+  if (!changed.length) return { id, ok: true, message: '已是最新', changed: [] }
 
+  // --check 只报告漂移，绝不写盘：让 npm run check 能发现「改了仓库、运行副本还是旧的」。
+  if (check) return { id, ok: false, check: true, message: `运行副本落后仓库：${changed.length} 个文件有差异`, changed }
   if (dryRun) return { id, ok: true, dryRun: true, message: `将同步 ${changed.length} 个文件`, changed }
 
   const bak = backup(target, id)
@@ -117,11 +123,15 @@ if (!targets.length) { console.log('没有要同步的扩展'); process.exit(0) 
 let failed = 0
 for (const id of targets) {
   const r = syncOne(id)
-  const mark = r.ok ? (r.dryRun ? '·' : '✓') : '✗'
+  const mark = r.ok ? (r.skipped ? '-' : r.dryRun ? '·' : '✓') : '✗'
   console.log(`${mark} ${id}: ${r.message}`)
   if (r.changed && r.changed.length) for (const f of r.changed) console.log(`    ${f}`)
   if (r.backup) console.log(`    备份 -> ${r.backup}`)
   if (!r.ok) failed++
 }
+if (check) console.log('\n（--check：只比较，没有写任何文件）')
 if (dryRun) console.log('\n（--dry-run：没有写任何文件）')
-if (failed) process.exit(1)
+if (failed) {
+  if (check) console.log('运行副本和仓库不一致：先跑 npm run sync-ext 再继续。')
+  process.exit(1)
+}

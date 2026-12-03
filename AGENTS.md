@@ -10,16 +10,21 @@
 - 模块在 `src/modules/*`，内置模块清单在 `src/modules/index.js` 的 `BUILTINS`。
 - 扩展在 `extensions/*`（自带 `panel.js`，路由挂 `/ext/<name>/*`）。
 - 测试在 `test/*.test.js` 与 `extensions/**/*.test.mjs`，用 Node 内置 `node --test`。
+- **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，机器人实际加载的是 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。改完仓库扩展必须跑 `npm run sync-ext -- <id>`，否则运行中的还是旧副本（重启也一样）。
 
 ## 命令
 
 ```powershell
 npm test          # 全量测试（约 3~4 分钟）
 npm run lint      # 行尾 / 缩进 / 语法检查（秒级）
-npm run check     # lint + test
+npm run sync-ext  # 把仓库扩展同步到用户模块副本（改过 extensions/* 后必跑）
+npm run sync-ext:check  # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
+npm run check     # lint + sync-ext:check + test
 ```
 
 提交前至少跑 `npm run lint`；改到逻辑就跑对应测试文件，收尾跑全量。
+改过 `extensions/*` 还要跑 `npm run sync-ext -- <id>`（或全量 `npm run sync-ext`），
+否则 `npm run check` 里的 `sync-ext:check` 会拦下「仓库改了、运行副本没改」的漂移。
 `test/e2e.test.js` 在本机并发跑全量时偶发 flaky，单独跑全绿即可。
 
 ## 代码风格
