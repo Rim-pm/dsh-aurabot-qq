@@ -9,7 +9,7 @@ import { defineTool } from '../../src/tools/tools.js'
 import mod, {
   pickLink, platformOf, apiKeyOf, parseMcpResponse, mcpCall, settleTask,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
-  serviceBase, serviceUp, cutText, lookResultBlocks,
+  serviceBase, serviceUp, cutText, lookResultBlocks, parseBlacklist, inBlacklist,
 } from './index.mjs'
 
 test('pickLink：从分享文案里挑出链接', () => {
@@ -358,6 +358,117 @@ test('auto 转存「哪触发发哪」：投放群开着也仍发触发私聊，
     f.restore()
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+// ---------- 群聊：先发链接，再 @ 它说下载 ----------
+
+const groupMsg = (over = {}) => ({ chatId: 'group:9', kind: 'group', groupId: '9', userId: '5', mentioned: false, text: '', ...over })
+
+test('parseBlacklist：空格 / 逗号 / 顿号都能分，去空', () => {
+  assert.deepEqual(parseBlacklist(' 9, 5，6、7 '), ['9', '5', '6', '7'])
+  assert.deepEqual(parseBlacklist(''), [])
+})
+
+test('inBlacklist：群号或 QQ 任一命中就拦', () => {
+  assert.equal(inBlacklist(['9'], groupMsg()), true)
+  assert.equal(inBlacklist(['5'], groupMsg()), true)
+  assert.equal(inBlacklist(['6'], groupMsg()), false)
+  assert.equal(inBlacklist([], groupMsg()), false)
+})
+
+test('群聊开关关着：@它说下载也不接管', async () => {
+  const box = fakeApi({ settings: { groupAuto: false } })
+  assert.equal(await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' })), false)
+  assert.equal(await box.onMessage(groupMsg({ text: '下载', mentioned: true })), false)
+})
+
+test('群聊：只发链接不接管，同一个人 @它说下载才发到群里', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    assert.equal(await box.onMessage(groupMsg({ text: '看看 https://v.douyin.com/abc/' })), false, '只发链接不接管')
+    assert.equal(await box.onMessage(groupMsg({ text: '下载', mentioned: true })), true, '@ + 下载才接管')
+    assert.ok(f.calls.includes('parse_url'))
+    assert.ok(box.onebot.length, '视频发到群里')
+    assert.ok(box.onebot.every((c) => c.action === 'send_group_msg'), '群消息走 send_group_msg')
+    assert.ok(box.onebot.every((c) => Number(c.params.group_id) === 9), '发到触发的群')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('群聊：不是同一个人，@它说下载调不动别人发的链接', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    await box.onMessage(groupMsg({ userId: '5', text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await box.onMessage(groupMsg({ userId: '6', text: '下载', mentioned: true })), false)
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0, '没有解析别人发的链接')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('群聊：只 @ 不说下载，不接管', async () => {
+  const box = fakeApi({ settings: { groupAuto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+  await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+  assert.equal(await box.onMessage(groupMsg({ text: '你看看', mentioned: true })), false)
+})
+
+test('群聊黑名单：群号或发信人命中都不触发', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-'))
+  const f = fakeService()
+  try {
+    const byGroup = fakeApi({ settings: { groupAuto: true, groupBlacklist: '9', mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    await byGroup.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await byGroup.onMessage(groupMsg({ text: '下载', mentioned: true })), false)
+    const byUser = fakeApi({ settings: { groupAuto: true, groupBlacklist: '5', mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    await byUser.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await byUser.onMessage(groupMsg({ text: '下载', mentioned: true })), false)
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('群聊图集：多张图塞进同一条消息（sendSegments 一次）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-'))
+  const f = fakeService({ kind: 'image_album', images: 3 })
+  try {
+    const box = fakeApi({ settings: { groupAuto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await box.onMessage(groupMsg({ text: '存一下', mentioned: true })), true)
+    assert.equal(box.segments.length, 1, '一次发完')
+    assert.equal(box.segments[0].length, 3)
+    assert.ok(box.segments[0].every((s) => s.type === 'image'))
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('群聊下载失败要回一句，不悄悄吞掉', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
+  try {
+    const box = fakeApi({ settings: { groupAuto: true, autoStart: false, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await box.onMessage(groupMsg({ text: '下载', mentioned: true })), true)
+    assert.equal(box.sent.length, 1)
+    assert.match(box.sent[0], /没转成/)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('群聊开关不影响私聊：groupAuto 开着、auto 关着，主人私聊发链接仍不接管', async () => {
+  const box = fakeApi({ settings: { groupAuto: true, auto: false } })
+  assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), false)
 })
 
 test('auto 转存完，模型再调 douyin_save 不会重复发；说「再发一遍」才放行', async () => {
@@ -761,7 +872,7 @@ test('按需启停的默认值：自动启动开、空闲 30 分钟关', () => {
 // ---------- 挂载与设置 ----------
 
 function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null } = {}) {
-  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, routes: {}, chatIds: [], onebot: [] }
+  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, segments: [], routes: {}, chatIds: [], onebot: [] }
   box.api = {
     id: mod.id,
     config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
@@ -776,6 +887,7 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
     log: { info() {}, warn() {}, error() {}, debug() {} },
     sendText: async (chatId, text) => { box.chatIds.push(chatId); sent.push(text) },
     sendImage: async (chatId) => { box.chatIds.push(chatId) },
+    sendSegments: async (chatId, segs) => { box.chatIds.push(chatId); box.segments.push(segs) },
     sendFile: async (chatId, file, name) => { box.chatIds.push(chatId); files.push({ file, name }) },
     dsh: {},
     lib: (key) => {

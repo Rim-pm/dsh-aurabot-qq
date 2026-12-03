@@ -11,6 +11,7 @@
 
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -32,6 +33,8 @@ const RECENT_MS = 30 * 60 * 1000
 const DEDUPE_MS = 2 * 60 * 1000
 /** 主人明说要再发一遍时，上面的去重让路。 */
 const RESEND_RE = /再发|重发|重新发|再来一遍|再发一次|再发一遍/
+/** 群里 @ 它说这些词，才算「要把刚才那条链接下载发出来」；只发链接 / 只 @ 都不算。 */
+const GROUP_DOWNLOAD_RE = /下载|下一下|发我|发给我|存一下|存下来|转存|保存|取下来|取一下|来一份|要一份|帮我下/i
 /** quiet 模式（不往聊天里发）一次给模型多少字：多了白烧 token，后面省略。 */
 const QUIET_CHARS = 3000
 /** douyin_look 一次给模型看多少：文字稿最多这么多字（后面省略）。 */
@@ -53,6 +56,18 @@ export function pickLink(text) {
 /** 这个链接属于哪个平台（下载时决定 Referer；作品数据里另有 platform 字段为准）。 */
 export function platformOf(url) {
   return /bilibili\.com|b23\.tv|bili2233\.cn/i.test(String(url || '')) ? 'bilibili' : 'douyin'
+}
+
+/** 群聊黑名单：群号或 QQ，空格 / 逗号 / 顿号 / 分号分隔；默认全放行，手动往里加才拦。 */
+export function parseBlacklist(text) {
+  return String(text || '').split(/[\s,，、;；]+/).map((s) => s.trim()).filter(Boolean)
+}
+
+/** 这条消息的群号或发信人在黑名单里吗？两边任一命中就跳过。 */
+export function inBlacklist(list, msg) {
+  if (!Array.isArray(list) || !list.length || !msg) return false
+  const ids = new Set(list)
+  return ids.has(String(msg.groupId || '')) || ids.has(String(msg.userId || ''))
 }
 
 /** MCP 地址（…/mcp/）→ 控制台根地址（/readyz、/api/v1/… 都挂在它下面）。 */
@@ -386,6 +401,7 @@ async function deliver(api, chat, data, settings) {
   try {
     if (kind === 'image_album' || (Array.isArray(media.images) && media.images.length)) {
       const images = (media.images || []).slice(0, Math.max(1, Number(settings.maxImages) || 9))
+      const files = []
       for (const [i, img] of images.entries()) {
         const url = (img.urls && img.urls[0]) || img.url
         if (!url) continue
@@ -398,10 +414,22 @@ async function deliver(api, chat, data, settings) {
           const jpg = raw.replace(/\.webp$/, '.jpg')
           if (await toJpeg(raw, jpg, settings.ffmpeg)) file = jpg
         }
-        await api.sendImage(chat.chatId, file)
-        sent += 1
+        files.push(file)
       }
-      if (!sent) return { ok: false, message: '这个图集没取到图片' }
+      if (!files.length) return { ok: false, message: '这个图集没取到图片' }
+      sent = files.length
+      // 群里尽量把多张图塞进同一条消息；私聊保持一张一条，行为不变。
+      if (chat.kind === 'group' && files.length > 1 && typeof api.sendSegments === 'function') {
+        const segs = files.map((f) => ({ type: 'image', data: { file: pathToFileURL(f).href } }))
+        try {
+          await api.sendSegments(chat.chatId, segs)
+        } catch (error) {
+          api.log.warn('多张图合并发送失败，改逐张发：', error.message)
+          for (const f of files) await api.sendImage(chat.chatId, f)
+        }
+      } else {
+        for (const f of files) await api.sendImage(chat.chatId, f)
+      }
       return { ok: true, message: `发了 ${sent} 张图${title ? `：《${title}》` : ''}` }
     }
 
@@ -497,6 +525,8 @@ export default {
     apiKey: '',
     accountFile: '',
     auto: false,
+    groupAuto: false,
+    groupBlacklist: '',
     videoMode: 'video',
     maxImages: 9,
     maxMB: 200,
@@ -516,6 +546,8 @@ export default {
     { key: 'apiKey', label: 'API Key', type: 'password', hint: '留空 = 从下面的账号文件里读' },
     { key: 'accountFile', label: '账号文件', type: 'text', hint: '留空 = 自动用 dtk 项目目录里的 console-account.txt' },
     { key: 'auto', label: '收到链接就自动发', type: 'switch', hint: '关着时只有主人明确让她「下载发我」才会做' },
+    { key: 'groupAuto', label: '群聊里 @我 下载链接', type: 'switch', hint: '开着时：群里先有人发了链接，再由同一个人 @她 说「下载 / 发我 / 存一下」，才把媒体发到那个群；只发链接或只 @ 都不动。默认关' },
+    { key: 'groupBlacklist', label: '群聊下载黑名单', type: 'text', hint: '群号或 QQ，空格 / 逗号分隔；命中的群或人不触发。默认全放行，手动往这里加才拦' },
     { key: 'videoMode', label: '视频怎么发', type: 'select', options: [{ value: 'video', label: '视频消息（发不了自动改文件）' }, { value: 'file', label: '当文件发' }] },
     { key: 'maxImages', label: '图集最多发几张', type: 'number', min: 1, max: 30, step: 1 },
     { key: 'maxMB', label: '视频大小上限（MB）', type: 'number', min: 1, max: 500, step: 1 },
@@ -555,6 +587,21 @@ export default {
       if (!r) return null
       if (Date.now() - r.at > RECENT_MS) { recent.delete(String(chatId)); return null }
       return r
+    }
+
+    // 群里的「最近一条链接」按「群 + 发信人」记：同一个人先发链接、再 @ 它说下载才算数，
+    // 别人 @ 也调不动这条链接（避免拿别人发的链接乱刷）。30 分钟有效，跟私聊的 recent 同一个窗口。
+    const groupRecent = new Map()
+    const groupKey = (msg) => `${msg.chatId}|${msg.userId}`
+    const rememberGroupLink = (msg, link) => {
+      groupRecent.set(groupKey(msg), { link, at: Date.now() })
+      if (groupRecent.size > 500) groupRecent.delete(groupRecent.keys().next().value)
+    }
+    const groupLinkOf = (msg) => {
+      const r = groupRecent.get(groupKey(msg))
+      if (!r) return ''
+      if (Date.now() - r.at > RECENT_MS) { groupRecent.delete(groupKey(msg)); return '' }
+      return r.link
     }
 
     const idleMs = () => Math.max(0, Number(settings().idleMinutes) || 0) * 60000
@@ -1040,10 +1087,38 @@ export default {
       },
     })
 
-    // 主人发链接就自动发（默认关；只发媒体，不读稿不读评论）
+    // 私聊：主人发链接就自动发（默认关；只发媒体，不读稿不读评论）
+    // 群聊：先发链接、再由同一个人 @它 说「下载 / 发我 / 存一下」，才发到那个群（默认关，带黑名单）
     api.on('message', async (msg) => {
-      if (!settings().auto) return false
-      if (!msg || msg.chatId !== 'private:' + String(api.config().ownerQQ || '')) return false
+      if (!msg) return false
+      const s = settings()
+
+      if (msg.kind === 'group') {
+        if (!s.groupAuto) return false
+        if (inBlacklist(parseBlacklist(s.groupBlacklist), msg)) return false
+        // 群里看到链接就先记着（不管 @ 没 @），供下一条「@它下载」用
+        const here = pickLink(msg.text)
+        if (here) rememberGroupLink(msg, here)
+        // 只 @ 不说下载、或者只发链接不 @，都不接管
+        if (!msg.mentioned || !GROUP_DOWNLOAD_RE.test(String(msg.text || ''))) return false
+        const link = here || groupLinkOf(msg)
+        if (!link) return false
+        try {
+          const r = await save(msg, link)
+          if (r.ok) api.log.info('群链接已转存：' + r.message)
+          else {
+            api.log.info('群链接没转成：' + r.message)
+            await api.sendText(msg.chatId, `这个链接没转成：${r.message}`).catch(() => {})
+          }
+        } catch (error) {
+          api.log.warn('群链接自动转存失败：', error.message)
+          return false
+        }
+        return true
+      }
+
+      if (!s.auto) return false
+      if (msg.chatId !== 'private:' + String(api.config().ownerQQ || '')) return false
       const link = pickLink(msg.text)
       if (!link) return false
       // 这条是在要文字稿 / 评论：别接管，交给她自己按工具描述去做
