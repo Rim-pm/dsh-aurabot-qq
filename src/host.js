@@ -939,7 +939,7 @@ export function apply(ctx) {
     const q = query(req)
     return { ok: true, status: await replyStatus.read(q.sessionId, q.startSeq, q.endSeq) }
   })
-  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, overview: () => overview() })
+  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, startedAt: STARTED_AT, overview: () => overview() })
   core.bridge = bridge
   core.modules = mods
 

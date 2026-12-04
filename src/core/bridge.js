@@ -13,7 +13,7 @@ import { selfName } from '../persona/personas.js'
 
 const RING = 300
 
-export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, version, apiVersion, overview }) {
+export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, version, apiVersion, startedAt, overview }) {
   const events = [] // 最近发生的事（收到的消息、她发出去的话、模块发的事件），别的程序轮询用
   let seq = 0
   let disposed = false
@@ -41,7 +41,7 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
     info: async () => {
       const o = await overview()
       return {
-        ok: true, version, apiVersion,
+        ok: true, version, apiVersion, startedAt,
         online: o.onebot.state === 'connected', login: o.onebot.login,
         enabled: o.config.enabled, dryRun: o.config.dryRun, mood: o.mood?.label || '',
         modules: mods.status().map((m) => ({ id: m.id, name: m.name, running: m.running })),
