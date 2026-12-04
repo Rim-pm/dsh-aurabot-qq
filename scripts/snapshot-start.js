@@ -4,13 +4,14 @@
 // 未知参数会直接报错退出；包装脚本还能保证备份发生在 DSH 读配置和插件初始化之前。
 // 备份失败时不启动，避免测试在没有保护的情况下跑起来。
 
-import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createSnapshot, snapshotDir } from '../src/core/backup.js'
 import { loadConfig } from '../src/core/config.js'
 import { workspaceDirOf } from '../src/chat/hub.js'
 import { dataDir } from '../src/core/store.js'
+import { resolveHost, hasHostArg } from './lib/host.js'
+import { spawnDsh } from './lib/dsh.js'
 
 function version() {
   try { return JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version } catch { return '' }
@@ -23,21 +24,10 @@ function formatBytes(bytes) {
   return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB'
 }
 
-function dshCommand() {
-  return process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
-}
-
-// Windows 的 .cmd 不能直接 spawn，走 shell；这里给带空格的参数补引号，避免路径被拆开。
-function quoteArg(arg) {
-  const text = String(arg)
-  if (process.platform === 'win32') return /[\s"&|<>^]/u.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
-  return /[^A-Za-z0-9_./:=@%+-]/u.test(text) ? "'" + text.replace(/'/g, "'\\''") + "'" : text
-}
-
 async function main() {
   const args = process.argv.slice(2)
   const rest = args[0] === 'web' ? args.slice(1) : args
-  const dshArgs = ['web', ...rest]
+  const dshArgs = ['web', ...(hasHostArg(rest) ? [] : ['--host', resolveHost()]), ...rest]
   console.log(`[snapshot] 数据目录：${dataDir()}`)
   console.log(`[snapshot] 快照目录：${snapshotDir()}`)
   let last = 0
@@ -63,15 +53,7 @@ async function main() {
   console.log(`[snapshot] 完成：${result.file}`)
   console.log(`[snapshot] ${result.files} 个文件，${formatBytes(result.bytes)}`)
   console.log('[snapshot] 测试结束后比对：npm run snapshot:diff')
-  const command = [dshCommand(), ...dshArgs].map(quoteArg).join(' ')
-  const child = spawn(command, { stdio: 'inherit', env: process.env, shell: true })
-  child.on('error', (error) => {
-    console.error(`[snapshot] 启动 dsh 失败：${error.message}`)
-    process.exitCode = 1
-  })
-  child.on('exit', (code, signal) => {
-    process.exit(code ?? (signal ? 1 : 0))
-  })
+  spawnDsh(dshArgs)
 }
 
 main().catch((error) => {

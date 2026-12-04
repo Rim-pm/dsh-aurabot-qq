@@ -20,7 +20,9 @@ npm run lint      # 行尾 / 缩进 / 语法检查（秒级）
 npm run sync-ext  # 把仓库扩展同步到用户模块副本（改过 extensions/* 后必跑）
 npm run sync-ext:check  # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
 npm run check     # lint + sync-ext:check + test
-npm run snapshot:start -- --host <ip>  # 启动前一次性快照（写到数据目录之外），成功后才启动 dsh web
+npm run start     # 正常启动 dsh web；--host 取 .local/rimbot.json（gitignore）或 RIMBOT_HOST
+npm run test:start  # 一次性快照 + 启动 dsh web（旧名 snapshot:start 仍可用）
+npm run snapshot:start -- --host <ip>  # 同 test:start，显式指定监听地址
 npm run snapshot:diff  # 测试后与最新快照比对；--extract <dir> 解出变化文件
 npm run snapshot:list / snapshot:prune  # 查看 / 手动清理快照
 ```
@@ -32,7 +34,7 @@ npm run snapshot:list / snapshot:prune  # 查看 / 手动清理快照
 
 ## 一次性快照（外部接口测试兜底）
 
-给别的程序调接口、可能改坏真实数据时，用 `snapshot:start` 先备份再启动：
+给别的程序调接口、可能改坏真实数据时，用 `npm run test:start`（或 `snapshot:start`）先备份再启动：
 
 - 快照写到数据目录之外（默认 `~/.dsh/aurabot-snapshots/`，可用 `AURABOT_SNAPSHOT_DIR` 改），测试删掉整个 `plugins-data/aurabot` 也不会丢。
 - 备份失败不会启动 DSH；`latest.json` 指向最近一次，`snapshot:diff` 默认用它。

@@ -271,8 +271,10 @@ QQ 指令中的「窗口」对应面板的「聊起来后继续回应」，现�
 如果准备让别的程序调 Aurabot 接口、可能改坏数据，启动前先做一次快照：
 
 ```powershell
-npm run snapshot:start -- --host 100.82.99.68
+npm run test:start
 ```
+
+日常启动不用带地址：`npm run start` 会读取 `.local/rimbot.json` 里保存的监听地址（该文件不进仓库）；需要临时换地址时用 `npm run start -- --host <ip>` 或环境变量 `RIMBOT_HOST`。
 
 它会在启动 `dsh web` 之前，把数据目录完整备份到 `%USERPROFILE%\.dsh\aurabot-snapshots\`，成功后才启动。备份失败就不会启动，避免测试在没有保护的情况下跑。快照默认不自动删除，确认不需要后可以手动清：
 
