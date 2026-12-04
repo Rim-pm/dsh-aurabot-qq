@@ -265,13 +265,21 @@ const MEMO_HEADER = /[【\[]\s*(?:目的|需求|情绪|感受|类型|状态|待�
 // 出站只剩半截 <draft>，再被 anti-ai 之类按「有 draft 没完整 say」拦掉，主动回合直接静默。
 const MEMO_STOP = /<\s*\/\s*draft\s*>|<\s*say\b/gi
 
+// 备忘块的标题行：模型常在正文之后空一行写「内部备忘」当标题，再空一行接【目的】们。
+// 标题在第一个备忘头之前，从【】头开切就会把它留在对方可见的最后一行
+// （2026-12-04 实测：四条私聊消息末尾各挂一行「内部备忘」，1.3.2 的判据接不住）。
+// 只认独占一行（行首到行尾只有这四个字，允许行尾冒号），正文中间顺口提到的不碰。
+const MEMO_TITLE_TAIL = /(^|\n)[ \t]*内部备忘[ \t]*[：:]?[ \t\n]*$/
+
 /** 收集目的引擎备忘块的删除区间：≥2 个备忘头时，从第一个头删到草稿结束或文末；不足 2 个不动。 */
 function memoLeakRanges(raw) {
   const text = String(raw || '')
   const hits = []
   for (const m of text.matchAll(MEMO_HEADER)) hits.push({ start: m.index, end: m.index + m[0].length })
   if (hits.length < 2) return []
-  const from = hits[0].start
+  let from = hits[0].start
+  const title = MEMO_TITLE_TAIL.exec(text.slice(0, from))
+  if (title) from = title.index + title[1].length
   let end = text.length
   for (const m of text.matchAll(new RegExp(MEMO_STOP.source, 'gi'))) {
     if (m.index > from) { end = m.index; break }
