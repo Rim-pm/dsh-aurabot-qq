@@ -136,6 +136,10 @@ test('结构契约：字段齐、类型对', async () => {
   assert.equal(typeof ex.song.enabled, 'boolean')
   assert.equal(typeof ex.song.ready, 'boolean')
   assert.ok(Array.isArray(ex.song.queue))
+  assert.equal(typeof ex.image.enabled, 'boolean')
+  assert.equal(typeof ex.image.reason, 'string')
+  assert.equal(ex.image.enabled, false, '默认配置下生图是关的')
+  assert.ok(ex.image.reason.length > 0, '生图关着时 reason 要能给人看')
   assert.equal(typeof ex.voice.edgeInstalled, 'boolean')
 
   const plat = (await fake.call('/open/app/platforms', null, auth())).json()
@@ -164,6 +168,9 @@ test('结构契约：字段齐、类型对', async () => {
   assert.equal(typeof sys.settings.dangerConfirm, 'boolean')
   assert.equal(sys.backup.last, null, '没有备份文件时 last 为 null')
   assert.equal(typeof sys.backup.count, 'number')
+  assert.equal(typeof sys.backup.running, 'boolean')
+  assert.equal(typeof sys.backup.done, 'number')
+  assert.equal(typeof sys.backup.total, 'number')
 
   const logs = (await fake.call('/open/app/logs?limit=5', null, auth())).json()
   assert.ok(Array.isArray(logs.entries))
@@ -341,6 +348,10 @@ test('open 生图：配好服务后画一张，存进图库并回文件名（不
   globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ data: [{ b64_json: PNG.toString('base64') }] }) })
   try {
     api.setConfig({ ...prev, imageGen: { ...prev.imageGen, enabled: true, provider: 'openai', baseUrl: 'https://x.test/v1', model: 'gpt-image-1', apiKey: 'k' } })
+    // 生图状态读的是实时配置，不走 overviewOnce 的 2s 缓存。
+    const ex = (await fake.call('/open/app/expression', null, auth())).json()
+    assert.equal(ex.image.enabled, true, '配好生图服务后 expression 要反映出来')
+    assert.equal(ex.image.reason, '')
     const h = { 'content-type': 'application/json', ...auth() }
     const r = (await fake.call('/open/app/image/draw', { prompt: '一只猫' }, h, '198.51.100.11')).json()
     assert.equal(r.ok, true)

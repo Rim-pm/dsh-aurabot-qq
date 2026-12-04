@@ -3131,6 +3131,16 @@ export function apply(ctx) {
   open('/app/expression', async () => {
     const o = await overviewOnce()
     const sg = o.song
+    // 生图状态只回答「现在能不能画」，不泄漏服务地址/密钥；enabled=false 时 reason 是面板同款人话。
+    const img = use('imagegen')
+    let imageEnabled = false
+    let imageReason = '生图模块没开'
+    if (img) {
+      try {
+        imageEnabled = Boolean(img.enabled?.())
+        imageReason = imageEnabled ? '' : String(img.notReadyReason?.() || '')
+      } catch (error) { imageReason = '' }
+    }
     // 「模块没装/没启用」与「装了但 song.enabled=false」归一成同一个空态
     return {
       ok: true,
@@ -3141,6 +3151,7 @@ export function apply(ctx) {
         current: sg?.current ?? null,
         queue: Array.isArray(sg?.queue) ? sg.queue : [],
       },
+      image: { enabled: imageEnabled, reason: imageReason },
       voice: { edgeInstalled: Boolean(o.voice?.edgeInstalled) },
     }
   })
@@ -3196,7 +3207,14 @@ export function apply(ctx) {
       // 只用 overview 里已剥掉 httpToken/wsToken 的两个键，再按面板口径脱敏
       endpoint: redactTokens({ httpUrl: ep.httpUrl || '', wsUrl: ep.wsUrl || '' }),
       modules: { total: list.length, running: list.filter((m) => m.running !== null).length },
-      backup: { last: backups[0] ?? null, count: backups.length },
+      backup: {
+        last: backups[0] ?? null,
+        count: backups.length,
+        // App 需要知道「现在在不在打包」；只回进度数字，不回文件名/路径/错误详情。
+        running: Boolean(backupJob?.running),
+        done: Number(backupJob?.done || 0),
+        total: Number(backupJob?.total || 0),
+      },
       settings: {
         privateWhitelist: (c.allow?.private || []).map(String),
         groups: groupIds.map((id) => ({ id, mode: groupResponseMode(c, id) })),
