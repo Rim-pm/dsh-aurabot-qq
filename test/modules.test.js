@@ -257,6 +257,7 @@ test('联动：开放接口要密钥，只能发给白名单，能调模块', as
   assert.equal((await fake.call('/open/send', { target: 'private:123', text: 'x' }, h)).json().ok, false)
   const r = (await fake.call('/open/send', { text: '联动发的' }, h)).json()
   assert.equal(r.ok, true)
+  assert.equal(r.status, 'sent', '真发出去了要给结构化 status')
   await until(() => sentTo(OWNER).includes('联动发的'))
   assert.equal((await fake.call('/open/call', { module: 'echo', method: 'shout', args: ['hi'] }, h)).json().result, 'HI')
   assert.equal((await fake.call('/open/call', { module: 'nope', method: 'x' }, h)).json().ok, false)

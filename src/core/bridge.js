@@ -55,7 +55,10 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
       if (!String(text || '').trim()) return { ok: false, message: '要说点什么' }
       await hub.deliver(t, String(text))
       const cfg = getConfig()
-      return { ok: true, message: !cfg.enabled ? '总开关关着，没真发' : cfg.dryRun ? '试运行，只进了日志' : '发出去了' }
+      // status 是给程序判断的稳定字段：ok:true 只代表请求被接受，发没发出去看这里。
+      const status = !cfg.enabled ? 'disabled' : cfg.dryRun ? 'dryrun' : 'sent'
+      const message = status === 'disabled' ? '总开关关着，没真发' : status === 'dryrun' ? '试运行，只进了日志' : '发出去了'
+      return { ok: true, status, message }
     },
     /** 让她自己想一想再说（走她的人格和记忆）。to 填了就把她的回答发过去。 */
     think: async ({ prompt, to } = {}) => {
