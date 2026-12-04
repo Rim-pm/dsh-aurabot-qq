@@ -1200,7 +1200,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           h('div', { className: 'ab-flex' }, h('b', null, '已更新到 v' + st.version), h('div', { className: 'ab-spacer' }), h(Btn, { small: true, kind: 'ghost', onClick: dismiss }, '知道了')),
           h('div', { style: { whiteSpace: 'pre-wrap', marginTop: 6 } }, notes)) : null,
         upd && upd.newer ? h('div', { className: 'ab-note warn' },
-          h('div', null, h('b', null, '有新版本 v' + upd.latest), '（现在是 v' + upd.current + '）。', envText ? '当前环境：' + envText + '。' : '', '更新后重启 DSH，设置、人格、记忆都会保留。'),
+          h('div', null, h('b', null, '有新版本 v' + upd.latest), '（现在是 v' + upd.current + '）。', envText ? '当前环境：' + envText + '。' : '', upd.mirrorLabel ? '下载镜像：' + upd.mirrorLabel + '（下载失败会自动回退直连）。' : '', '更新后重启 DSH，设置、人格、记忆都会保留。'),
           h('div', { className: 'ab-flex', style: { marginTop: 6 } },
             h('code', { style: { flex: '1 1 240px', fontSize: 11.5, wordBreak: 'break-all' } }, upd.command),
             h(Btn, { small: true, onClick: () => copy(upd.command) }, '复制'),
@@ -2899,6 +2899,30 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
+    /** 会话压缩线：DSH 的 compaction-basic 只在加载 patch 时读一次阈值，所以这里改的是插件自己的 patch，
+     *  存完要重启 DSH 才生效。服务端 /compaction 报告「刚写进去没 / 有没有写失败」。 */
+    function CompactionCard({ draft, setDraft }) {
+      const f = useField(draft, setDraft)
+      const [state, setState] = useState(null)
+      useEffect(() => { get('/compaction').then((r) => setState(r && r.ok === false ? { ok: false, error: r.message || r.error || '' } : r)).catch(() => setState({ ok: false, error: '没查到压缩配置状态' })) }, [])
+      const threshold = getPath(draft, 'model.compactionThresholdRatio')
+      const retain = getPath(draft, 'model.compactionRetainRatio')
+      const bad = Number(retain) >= Number(threshold)
+      const changed = state && state.ok !== false && state.changed
+      return h(Card, {
+        title: '会话压缩（长聊天自动摘要）',
+        desc: '上下文涨到窗口的这个比例，DSH 就把最旧的历史压成摘要、留下最近的原文，免得越聊越慢越贵。DSH 默认 80%，Aurabot 默认 25%：100 万窗口的模型约 26 万 token 压一次。改完要重启 DSH 才生效。',
+      },
+        h(Row, { label: '压缩线', hint: '到上下文窗口的这个比例就压缩一次；调低更省 token，但历史切得更勤' }, f.percent('model.compactionThresholdRatio')),
+        h(Row, { label: '保留原文', hint: bad ? '要小于压缩线，否则 DSH 会拒绝这份配置' : '压缩后最近这部分原文原样留着，其余变摘要' }, f.percent('model.compactionRetainRatio')),
+        state === null ? null : state.ok === false
+          ? h(Row, { label: '写入情况', hint: state.error || '写不进插件的 patch 文件' }, h('span', { className: 'ab-small', style: { color: 'var(--ab-warn)' } }, '没法自动写入，得手动改 cordis.patch.yml'))
+          : h(Row, { label: '写入情况', hint: 'patch 在 DSH 启动时读一次，改完存下来、下次启动才生效' },
+            h('span', { className: 'ab-small', style: { color: changed ? 'var(--ab-warn)' : 'var(--ab-ok)' } },
+              changed ? '已写进 patch，重启 DSH 后生效' : 'patch 里已是这个值')),
+      )
+    }
+
     function Model({ draft, setDraft, toast }) {
       const [list, setList] = useState(null)
       const [ping, setPing] = useState({})
@@ -2969,6 +2993,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         ),
         h(ChatModels, { draft, setDraft, list }),
         h(CostCard, { draft, setDraft }),
+        h(CompactionCard, { draft, setDraft }),
         h(Card, { title: '可用的模型', desc: '点「测速」会真的问一次模型（花一点点额度），看它回一句话要多久。' },
           list === null ? h(Empty, { icon: '⏳', text: '加载中…' }) : list.length === 0 ? h(Empty, { text: 'DSH 没有列出模型' }) :
             h('table', { className: 'ab-table' }, h('tbody', null, list.map((m) => h('tr', { key: key(m) },
@@ -9562,6 +9587,39 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
+    /** 更新下载镜像：默认直连 GitHub；国内可选 gh-proxy / ghfast，也能填自己的前缀（空 = 直连）。 */
+    function UpdateMirrorRow({ draft, setDraft }) {
+      const [presets, setPresets] = useState([])
+      const [customMode, setCustomMode] = useState(false)
+      useEffect(() => { get('/update/mirror').then((r) => { if (r && r.ok && Array.isArray(r.presets) && r.presets.length) setPresets(r.presets) }).catch(() => {}) }, [])
+      // 后端拿不到预设时用内置的同名兜底，输入框仍然能填自定义前缀
+      const list = presets.length ? presets : [
+        { id: 'gh-proxy', label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
+        { id: 'ghfast', label: 'ghfast.top', prefix: 'https://ghfast.top/' },
+      ]
+      const raw = String((draft.update && draft.update.mirror) || '').trim()
+      const clean = raw.replace(/\/+$/, '')
+      const matched = list.find((p) => p.prefix.replace(/\/+$/, '') === clean || p.id === clean || p.label === clean)
+      const mode = matched ? matched.id : customMode || clean ? 'custom' : 'direct'
+      const pick = (id) => {
+        if (id === 'direct') { setCustomMode(false); return setDraft(setPath(draft, 'update.mirror', '')) }
+        if (id === 'custom') { setCustomMode(true); return setDraft(setPath(draft, 'update.mirror', matched ? '' : raw)) }
+        setCustomMode(false)
+        const p = list.find((x) => x.id === id)
+        setDraft(setPath(draft, 'update.mirror', p ? p.prefix : ''))
+      }
+      const bad = mode === 'custom' && raw && !/^https?:\/\/[^\s]+$/i.test(raw)
+      return h(Fragment, null,
+        h(Row, { label: '下载镜像', hint: '默认直连 GitHub。国内连不上时可选 gh-proxy.com / ghfast.top，或填自己的镜像前缀；下载失败会自动回退直连' },
+          h('div', { className: 'ab-flex', style: { gap: 8, flexWrap: 'wrap', width: '100%' } },
+            h('select', { className: 'ab-select', 'aria-label': '更新下载镜像', value: mode, onChange: (e) => pick(e.target.value) },
+              h('option', { value: 'direct' }, '直连 GitHub（默认）'),
+              list.map((p) => h('option', { key: p.id, value: p.id }, p.label)),
+              h('option', { value: 'custom' }, '自定义镜像')),
+            mode === 'custom' ? h('input', { className: 'ab-input', style: { flex: '1 1 300px' }, value: raw, placeholder: 'https://gh-proxy.com/', onChange: (e) => { setCustomMode(true); setDraft(setPath(draft, 'update.mirror', e.target.value)) } }) : null)),
+        bad ? h('div', { className: 'ab-note warn', style: { marginTop: 6 } }, '地址要以 http(s):// 开头；格式不对时更新会按直连处理。') : null)
+    }
+
     /** 安全防护：SSRF 这类内置防护的强度。 */
     function Security({ st, draft, setDraft }) {
       const f = useField(draft, setDraft)
@@ -9570,7 +9628,8 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const unstable = typeof picked === 'boolean' ? picked : String(st.version).includes('-')
       return h('div', { className: 'ab-grid' },
         h(Card, { title: '更新推送', desc: '插件有新版本时，面板会提示并给出更新命令。' },
-          h(Row, { label: '订阅不稳定版本', hint: '打开后也会收到 beta 和 rc 测试版，能早点用上新功能，但可能有问题；关掉只收正式版' }, h(Switch, { on: unstable, onChange: (v) => setDraft(setPath(draft, 'update.unstable', v)) }))),
+          h(Row, { label: '订阅不稳定版本', hint: '打开后也会收到 beta 和 rc 测试版，能早点用上新功能，但可能有问题；关掉只收正式版' }, h(Switch, { on: unstable, onChange: (v) => setDraft(setPath(draft, 'update.unstable', v)) })),
+          h(UpdateMirrorRow, { draft, setDraft })),
         h(Card, { title: '危险命令确认', right: f.sw('security.dangerConfirm'), desc: '打开后，ta在私聊里要执行终端危险命令（删根目录、格式化、关机、下载后直接执行等）之前，会先发 QQ 私聊问你；你回复「确认」才执行，回复「取消」或 60 秒没回就拦下。默认开；只拦真正致命的命令，普通删除/构建/改文件不受影响。' }),
         h(Card, { title: 'SSRF 防护', desc: '限制 ta 下载图片、语音时能访问哪些地址 —— 防止有人用一条链接诱导 ta 去访问你电脑或内网里的服务（路由器管理页、云服务器的 169.254.169.254、本机端口之类）。' },
           h(Row, { label: '防护强度', hint: '部署在服务器上、或者群里有陌生人时，用「严格」' },

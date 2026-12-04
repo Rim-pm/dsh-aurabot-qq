@@ -1,4 +1,5 @@
 import { normalizePools, maskPools, restorePoolKeys } from '../voice/key-pool.mjs'
+import { normalizeRatios } from './compaction-tune.js'
 import { normalizeMemberFilter } from '../chat/member-filter.js'
 // 插件配置：默认值 + 归一化 + 读写。配置文件 ~/.dsh/plugins-data/aurabot/config.json
 
@@ -67,7 +68,7 @@ export const DEFAULTS = {
   // DeepSeek 峰谷省钱模式（默认关，现有行为不变）：打开后只把「不着急的后台模型调用」尽量挪到谷时，
   // 聊天回复/工具/审批/定时任务本身不变。offPeakHolidays 是中国法定节假日（北京时间日期 'YYYY-MM-DD'）。
   cost: { offPeak: false, offPeakHolidays: [] },
-  update: { unstable: null }, // 订阅不稳定版本（beta、rc）；null = 没选过，按正在用的版本定
+  update: { unstable: null, mirror: '' }, // 订阅不稳定版本（beta、rc）；mirror = 下载镜像前缀（空 = 直连 GitHub）
   snowluma: {
     dir: 'C:\\Aurabot\\snowluma', // 主人自己下载解压到这里（EULA 不允许自动部署）
     autoStart: true, // 随 DSH 启动它（只启动主人已安装并同意过协议的副本）
@@ -82,7 +83,7 @@ export const DEFAULTS = {
   },
   // 留空 = 跟随 DSH 默认；vision: auto/on/off（聊天模型自己能不能收图片）；
   // visionModel: 单独选的识图模型 —— 配了它以后图片先交给它看，聊天模型只收文字描述
-  model: { provider: '', model: '', reasoningEffort: 'low', vision: 'auto', visionModel: { provider: '', model: '' }, visionReasoningEffort: 'low' },
+  model: { provider: '', model: '', reasoningEffort: 'low', vision: 'auto', visionModel: { provider: '', model: '' }, visionReasoningEffort: 'low', compactionThresholdRatio: 0.25, compactionRetainRatio: 0.05 },
   // 按聊天选模型（主人在面板「模型」页设）：私聊 QQ 号 > 群号 > 所有私聊 / 所有群默认 > 上面的全局模型；没写的一级退到下一级
   chatEfforts: {}, // QQ 聊天单独选择的思考档位
   chatModels: { privateDefault: { provider: '', model: '', reasoningEffort: '' }, groupDefault: { provider: '', model: '', reasoningEffort: '' }, privates: {}, groups: {} },
@@ -613,6 +614,12 @@ export function normalize(raw) {
   c.model.visionModel = vmProvider && vmModel ? { provider: vmProvider, model: vmModel } : { provider: '', model: '' }
   // 识图模型的思考强度和聊天模型分开设：只认「低 / 高 / 最高」三档，坏数据一律回到默认「低」
   c.model.visionReasoningEffort = VISION_EFFORTS.includes(c.model.visionReasoningEffort) ? c.model.visionReasoningEffort : 'low'
+  // 会话压缩线（面板「模型」页可调）：写进插件自己的 cordis.patch.yml，重启 DSH 生效。坏数据回默认，保留比例夹到压缩线以下
+  {
+    const ratios = normalizeRatios(c.model)
+    c.model.compactionThresholdRatio = ratios.thresholdRatio
+    c.model.compactionRetainRatio = ratios.retainRatio
+  }
   c.setupDone = bool(c.setupDone, false)
   c.ownerLevel = LEVELS.includes(c.ownerLevel) ? c.ownerLevel : 'full'
   c.longTasks = bool(c.longTasks, true)
@@ -653,7 +660,7 @@ export function normalize(raw) {
   c.cost.offPeak = bool(c.cost.offPeak, false)
   const rawHolidays = Array.isArray(c.cost.offPeakHolidays) ? c.cost.offPeakHolidays : String(c.cost.offPeakHolidays || '').split(/[\n,，;；\s]+/)
   c.cost.offPeakHolidays = [...new Set(rawHolidays.map(dateKey).filter(Boolean))].sort().slice(0, 60)
-  c.update = { unstable: typeof c.update?.unstable === 'boolean' ? c.update.unstable : null }
+  c.update = { unstable: typeof c.update?.unstable === 'boolean' ? c.update.unstable : null, mirror: String(c.update?.mirror || '').trim().slice(0, 300) }
   c.files.enabled = bool(c.files.enabled, true)
   c.files.maxMB = num(c.files.maxMB, 50, 1, BIG)
   c.files.imageByPath = bool(c.files.imageByPath, true)

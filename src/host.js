@@ -19,6 +19,7 @@ import { networkInterfaces } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { loadConfig, saveConfig, commitConfig, configRevision, publicConfig, mergeFromPanel, ownerAuthorizationRevision } from './core/config.js'
+import { applyCompactionConfig, normalizeRatios } from './core/compaction-tune.js'
 import { quietWindowOf } from './core/time-window.js'
 import { createLogger } from './core/logger.js'
 import { encodeResponse } from './core/http-compress.js'
@@ -41,7 +42,7 @@ import { FACE_TABLE } from './chat/face-table.js'
 import { dataDir, ensureDir } from './core/store.js'
 import { createUsageFx } from './core/usage-fx.js'
 import { initUsage, usageReport, closeUsage } from './core/usage.js'
-import { createUpdateChecker, changelogSection, hostEnv, updatePlan, repoOf } from './core/update.js'
+import { createUpdateChecker, changelogSection, hostEnv, updatePlan, updateAttempts, runUpdateAttempts, linkInstallOf, resolveMirror, mirrorLabel, MIRROR_PRESETS, repoOf } from './core/update.js'
 import { parseCommand, runCommand, createMutes, commandList } from './chat/commands.js'
 import { isOwner, groupResponseMode } from './chat/access.js'
 import { changePermissions, changePrivateWhitelist, privatePermissionCatalog } from './chat/permission-policy.js'
@@ -162,6 +163,16 @@ export function apply(ctx) {
     if (restored) log.info(`已恢复备份：${restored} 个文件，原来的文件在 backups/ 里留了底`)
   } catch (error) { log.error('恢复备份失败：', error.message) }
   let cfg = loadConfig()
+  // 会话压缩线的落地状态：patch 在 DSH 启动时读一次，改完要重启才生效，面板据此提示
+  let compactionState = { ok: true, changed: false, error: '' }
+  const syncCompaction = () => {
+    const result = applyCompactionConfig(cfg.model)
+    compactionState = { ok: result.ok !== false, changed: Boolean(result.changed), error: result.error || '', ...normalizeRatios(cfg.model) }
+    if (result.error) log.warn('会话压缩阈值没写进 patch：' + result.error)
+    else if (result.changed) log.info(`会话压缩阈值已写进 patch（${compactionState.thresholdRatio} / 保留 ${compactionState.retainRatio}），重启 DSH 后生效`)
+    return compactionState
+  }
+  try { syncCompaction() } catch (error) { log.warn('会话压缩阈值校正失败：' + error.message) }
   if (cfg.ownerQQ && !ownerAuthorizationRevision(cfg)) {
     try { cfg = commitConfig(cfg, cfg) }
     catch { log.warn('初始化主人授权记录失败，本次启动使用会话授权') }
@@ -198,6 +209,7 @@ export function apply(ctx) {
     // 统一提交函数（方案 §2.2）：落盘 + 发布 + configRevision 递增都收敛在 commitConfig 里；
     // 值与已发布配置完全一致时不落盘不递增（面板「只提交没变化字段」回执取接纳时版本）。
     cfg = commitConfig(next, before)
+    try { syncCompaction() } catch (error) { log.warn('会话压缩阈值校正失败：' + error.message) }
     // 改机器人号后旧连接的核对结果立刻失效，必须重新核对才能处理消息或完成向导。
     if (before.botQQ !== cfg.botQQ) {
       wrongAccount = ''
@@ -1490,6 +1502,8 @@ export function apply(ctx) {
   }
   const petStatus = () => redactTokens(use('pet')?.status?.() ?? null)
 
+  // 会话压缩线：面板「模型」页读这个，看值有没有写进 patch、要不要重启 DSH
+  route('/compaction', async () => ({ ok: compactionState.ok !== false, ...compactionState }))
   route('/state', async () => overview())
   // token 用量与花费：今日 / 昨日 / 近 7 天 / 近 30 天，各带模块明细
   // ?range=today|yesterday|7|30|all —— 面板点哪张指标卡就按哪个区间出明细
@@ -2247,10 +2261,10 @@ export function apply(ctx) {
     }
   })
   // 更新：检查 GitHub 上有没有新版本；这次更新了什么
-  const checkUpdate = createUpdateChecker({ pkg: PKG, log, unstable: () => getConfig().update.unstable })
+  const checkUpdate = createUpdateChecker({ pkg: PKG, log, unstable: () => getConfig().update.unstable, mirror: () => getConfig().update.mirror })
   // 宿主环境（Windows/macOS/Linux + 桌面版/网页版）决定更新命令怎么写、发布页指向哪
   const updateEnv = hostEnv()
-  const updatePlanOf = (result) => updatePlan({ repo: result.repo || repoOf(PKG), channel: result.channel || 'main', latest: result.latest || '', tag: result.tag || '', env: updateEnv })
+  const updatePlanOf = (result) => updatePlan({ repo: result.repo || repoOf(PKG), channel: result.channel || 'main', latest: result.latest || '', tag: result.tag || '', env: updateEnv, mirror: getConfig().update.mirror })
   route('/update/check', async (req) => {
     const r = await checkUpdate({ force: query(req).force === '1' })
     if (!r || !r.ok) return { ...r, env: updateEnv }
@@ -2266,25 +2280,44 @@ export function apply(ctx) {
     if (!checked || !checked.ok || !checked.tag) return { ok: false, message: checked?.message || '还没有发布过可安装的版本，等作者发 Release 后再试' }
     if (!checked.newer) return { ok: false, message: '当前没有比已安装版本更新的 Release' }
     const channel = checked.channel === 'beta' ? 'beta' : 'main'
-    const plan = updatePlan({ repo, channel, latest: checked.latest, tag: checked.tag, env: updateEnv })
+    const mirror = getConfig().update.mirror
+    const plan = updatePlan({ repo, channel, latest: checked.latest, tag: checked.tag, env: updateEnv, mirror })
     // 本地 link 安装（开发模式）不能被 CLI 覆盖，否则会把链接换成仓库副本
-    try {
-      const pkgFile = join(process.env.DSH_PROFILE_DIR || '', 'package.json')
-      const dep = JSON.parse(readFileSync(pkgFile, 'utf8'))?.dependencies?.[String(PKG.name)]
-      if (dep && String(dep).startsWith('link:')) {
-        return { ok: false, message: '当前是本地链接安装（开发模式），自动更新会把它换成仓库副本；请用 git 更新，或手动执行下面这条命令。', command: plan.command }
-      }
-    } catch (error) {}
+    const linkDep = linkInstallOf({ profileDir: process.env.DSH_PROFILE_DIR || '', packageName: String(PKG.name) })
+    if (linkDep) {
+      return { ok: false, message: '当前是本地链接安装（开发模式），自动更新会把它换成仓库副本；请用 git 更新，或手动执行下面这条命令。', command: plan.command }
+    }
     applyingUpdate = true
     try {
-      const arg = `github:${repo}#${checked.tag}`
-      const args = ['plugin', '--profile', updateEnv.profile, 'add', arg]
-      const exec = updateExec(updateEnv, args)
-      const r = await runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell)
-      return { ...r, command: plan.command, env: updateEnv }
+      // 配了镜像先走镜像 tarball；失败自动回退到原来的 github: 直连，默认（没配镜像）只有直连一条。
+      const attempts = updateAttempts({ repo, channel, ref: checked.tag, profile: updateEnv.profile, mirror })
+      return await runUpdateAttempts({
+        attempts,
+        plan,
+        env: updateEnv,
+        log,
+        runAttempt: (attempt) => {
+          const exec = updateExec(updateEnv, attempt.args)
+          return runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell)
+        },
+      })
     } finally {
       applyingUpdate = false
     }
+  })
+  // 更新下载镜像：面板设置里读预设；POST 可直接保存（空 = 直连 GitHub）。
+  route('/update/mirror', async (req) => {
+    if (String(req?.method || 'GET').toUpperCase() === 'POST') {
+      const body = await readBody(req)
+      const raw = String(body?.mirror ?? '').trim().slice(0, 300)
+      const resolved = resolveMirror(raw)
+      if (raw && !resolved) return { ok: false, message: '镜像要填 http(s):// 开头的完整前缀，或选 gh-proxy / ghfast 预设' }
+      setConfig(mergeFromPanel(cfg, { update: { mirror: resolved } }))
+      log.info(`更新下载镜像已保存｜${resolved || '（直连 GitHub）'}`)
+      return { ok: true, mirror: resolved, resolved, mirrorLabel: mirrorLabel(resolved), message: resolved ? `已启用下载镜像 ${mirrorLabel(resolved)}` : '已恢复直连 GitHub' }
+    }
+    const current = resolveMirror(getConfig().update.mirror)
+    return { ok: true, mirror: current, resolved: current, mirrorLabel: mirrorLabel(current), presets: MIRROR_PRESETS }
   })
   route('/changelog', async () => {
     let text = ''
