@@ -566,6 +566,48 @@ export default {
   setup(api) {
     const settings = () => api.settings()
 
+    // ---------- 给手机 App 的只读计数（/open/app/platforms 聚合，不新增路由） ----------
+    const statsFile = () => api.dataDir('douyin-saved.json')
+    const todayKey = () => {
+      const d = new Date()
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+    const readSaved = () => { try { return JSON.parse(readFileSync(statsFile(), 'utf8')) } catch (error) { return null } }
+    const savedToday = () => {
+      const cur = readSaved()
+      return cur && cur.day === todayKey() ? Math.max(0, Number(cur.saved) || 0) : 0
+    }
+    const bumpSaved = () => {
+      const day = todayKey()
+      const cur = readSaved()
+      const saved = (cur && cur.day === day ? Number(cur.saved) || 0 : 0) + 1
+      try { writeFileSync(statsFile(), JSON.stringify({ day, saved })) } catch (error) { api.log.debug('今日保存计数没写下来：', error.message) }
+    }
+    // 队列数来自 dtk 的下载状态接口；连不上就是 null（不是 0），App 才能区分「没在跑」和「服务没开」。
+    let queueCache = { at: 0, value: null }
+    const queueSnapshot = async () => {
+      const now = Date.now()
+      if (now - queueCache.at < 5000) return queueCache.value
+      const s = settings()
+      const base = serviceBase(s?.mcpUrl)
+      const key = apiKeyOf(s)
+      let value = null
+      if (base && key) {
+        try {
+          const res = await fetch(base + '/api/v1/downloads/storage', { headers: { 'x-api-key': key }, signal: AbortSignal.timeout(2500) })
+          if (res.ok) {
+            const json = await res.json().catch(() => null)
+            const d = json?.data || {}
+            const dl = d.downloader || {}
+            const n = Number(d.in_flight || 0) + Number(dl.queued || 0) + Number(dl.running || 0)
+            value = { queue: Number.isFinite(n) ? Math.max(0, n) : 0, queueAt: now }
+          }
+        } catch (error) {}
+      }
+      queueCache = { at: now, value }
+      return value
+    }
+
     // ---------- 按需启停：不用的时候 WSL + 6 个容器一直占着 2~3 GB，太亏 ----------
     let starting = null // 正在启动时共用一个 Promise，别并发拉两次 dtk start
     let idleTimer = null
@@ -704,7 +746,7 @@ export default {
         return { ok: false, message: data?.sec_uid ? '这是作者主页，不是单个作品' : '没解析出这个作品（可能是主页、直播或合集）' }
       }
       const out = await deliver(api, chat, data, settings())
-      if (out.ok) remember(chat.chatId, data, link)
+      if (out.ok) { remember(chat.chatId, data, link); bumpSaved() }
       return { ...out, link, title: oneLine(data.title, 60), platform: String(data.platform || ''), kind: String(data.kind || '') }
     }
 
@@ -1170,5 +1212,13 @@ export default {
         + '跟主人说话时别提工具名，也别汇报「这是图集 / 没声音 / 没取到」这类过程，直接说你看到了什么、怎么想。'
         + '主人只发链接时，不要主动读稿、不要主动读评论。'
       : ''))
+
+    // 给宿主 /open/app/platforms 聚合用：只读，不触发下载、不改设置。
+    return {
+      stats: async () => {
+        const q = await queueSnapshot()
+        return { todaySaved: savedToday(), queue: q ? q.queue : null, queueAt: q ? q.queueAt : null }
+      },
+    }
   },
 }

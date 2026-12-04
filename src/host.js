@@ -2989,9 +2989,50 @@ export function apply(ctx) {
   open('/call', async (req) => bridge.ops.call(await readBody(req)))
   open('/events', async (req) => bridge.ops.events(query(req)))
 
+  // 写接口统一要求 POST（默认 JSON）+ 按 IP 滑窗限流；Bearer 已由 open() 校验。
+  const openHits = new Map()
+  const openAllow = (bucket, req, max) => {
+    const key = bucket + ':' + String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
+    const now = Date.now()
+    const list = (openHits.get(key) || []).filter((t) => now - t < 60_000)
+    if (list.length >= max) { openHits.set(key, list); return false }
+    list.push(now)
+    openHits.set(key, list)
+    return true
+  }
+  const openWrite = (path, fn, { max = 10, json = true } = {}) => open(path, async (req) => {
+    if (req.method !== 'POST') return { ok: false, code: 400, message: '需要 POST 请求' }
+    if (json && !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) {
+      return { ok: false, code: 400, message: '需要 POST JSON 请求' }
+    }
+    if (!openAllow(path, req, max)) return { ok: false, code: 429, message: '操作太频繁，请稍后再试' }
+    return fn(req)
+  })
+
+  // 切换人设（写）：与面板 /persona/use 同口径——人格不存在、或她正忙时不切。
+  openWrite('/app/persona/use', async (req) => {
+    const b = await readBody(req)
+    const id = safeId(b.id)
+    if (!readPersona(id)) return { ok: false, message: '没有这个人格' }
+    if (id !== safeId(cfg.persona.current) && hub.busy()) return { ok: false, message: '她正在回复或在忙后台的事，等这一轮结束再切' }
+    setConfig({ ...cfg, persona: { ...cfg.persona, current: id } })
+    log.info(`手机端切换人格 → ${id}`)
+    return { ok: true, current: id, message: '切换好了，下一轮回复起生效' }
+  }, { max: 6 })
+
+  // 创建备份（写）：异步打包，立刻返回；进度/结果用 /open/app/system 的 backup.last 看。
+  openWrite('/app/backup/create', async () => {
+    if (backupJob?.running) return { ok: false, message: '上一个备份还在打包' }
+    backupJob = { running: true, done: 0, total: 0 }
+    createBackup({ version: VERSION, workspaceDir: workspaceDirOf(getConfig()), onProgress: (p) => { backupJob = { ...backupJob, ...p } } })
+      .then((result) => { backupJob = { running: false, result }; log.info(`备份完成：${result.name}，${result.files} 个文件`) })
+      .catch((error) => { backupJob = { running: false, error: error.message }; log.error('备份失败：', error.message) })
+    return { ok: true, message: '开始打包了' }
+  }, { max: 3, json: false })
+
   // ---------- 手机端 App：七个只读聚合接口 ----------
   // 全部走 open()：自动带 Bearer 鉴权与 skipHostCheck，鉴权失败是 HTTP 200 + {ok:false, code:401}。
-  // 只读，不写配置、不发消息；写操作仍只有 /open/send。
+  // 这些是只读聚合；写操作只有 /open/send 和上面显式注册的 persona/backup 两个 openWrite。
   //
   // overview() 很贵（内部 await snowluma.running()，已连接时还会 get_login_info 5s 超时），
   // 六个接口都要用它——App 首屏并发拉六个接口不能把 get_login_info 打六遍，所以加 2s TTL 缓存。
@@ -3076,10 +3117,18 @@ export function apply(ctx) {
     const perms = o.config?.profilePerms || {}
     const hb = o.config?.heybox || {}
     const q = o.qzoneSocial
+    // 抖音保存数 / 队列在扩展里：没装或没启用就都是 null，不拿 0 冒充。
+    let dy = null
+    try { dy = await use('douyin-save')?.stats?.() } catch (error) { log.debug('读抖音统计失败：', error.message) }
     return {
       ok: true,
-      qzone: { count: q?.count ?? 0, lastRun: q?.lastRun ?? 0, history: Array.isArray(q?.history) ? q.history : [] },
-      douyin: { perms: appPerms(perms, DOUYIN_APP_PERMS) },
+      qzone: { count: q?.count ?? 0, lastRun: q?.lastRun ?? 0, history: Array.isArray(q?.history) ? q.history : [], report: q?.report ?? null },
+      douyin: {
+        perms: appPerms(perms, DOUYIN_APP_PERMS),
+        todaySaved: dy?.todaySaved ?? null,
+        queue: dy?.queue ?? null,
+        queueAt: dy?.queueAt ?? null,
+      },
       // 白名单取键：heybox 配置里有 cookie/cookieSet，展开会泄「cookie」字样
       heybox: {
         perms: appPerms(perms, HEYBOX_APP_PERMS),

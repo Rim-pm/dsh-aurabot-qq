@@ -55,7 +55,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
   // 空间里看到的东西记进流水（chatId = qzone），每次整理记忆时从里面提炼关于好友的事
   const remember = (who, uin, text) => { try { hub.logChat?.('qzone', who, text, uin) } catch (error) {} }
   const file = () => dataDir('qzone-social.json')
-  const load = () => readJson(file(), () => ({ day: '', count: 0, lastRun: 0, replied: {}, seen: [], history: [] }))
+  const load = () => readJson(file(), () => ({ day: '', count: 0, lastRun: 0, replied: {}, seen: [], history: [], report: null }))
   const save = (s) => writeJson(file(), s)
   let busy = false
 
@@ -67,10 +67,24 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
     return cleanComment(out, 60, { warn: (message) => log.warn(`空间评论：${message}`) })
   }
 
+  /** 今日日报按 kind 分开计数；跨天直接换新的一天，不把昨天的数带到今天。 */
+  function ensureReport(s) {
+    const day = dayKey()
+    if (!s.report || s.report.date !== day) s.report = { date: day, reply: 0, like: 0, post: 0, runs: 0, lastAt: 0 }
+    return s.report
+  }
+
   function record(s, item, counts = true) {
-    s.history.unshift({ at: Date.now(), ...item })
+    const at = Date.now()
+    s.history.unshift({ at, ...item })
     s.history = s.history.slice(0, 30)
     if (counts) s.count++ // 只有评论算进每天的上限，点赞不算
+    const r = ensureReport(s)
+    // post = 评论好友说说（record 的 kind 是 'comment'）；与 history 条目里的 post 摘录字段无关。
+    if (item.kind === 'reply') r.reply++
+    else if (item.kind === 'like') r.like++
+    else if (item.kind === 'comment') r.post++
+    r.lastAt = at
   }
 
   async function sendComment(tid, content, targetUin) {
@@ -174,6 +188,7 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
     busy = true
     const s = load()
     if (s.day !== dayKey()) Object.assign(s, { day: dayKey(), count: 0 })
+    ensureReport(s).runs++
     s.lastRun = Date.now()
     try {
       const left = Math.max(0, c.maxPerDay - s.count)
@@ -200,5 +215,14 @@ export function createQzoneSocial({ getConfig, onebot, hub, log, memory }) {
     await run()
   }
 
-  return { run, tick, state: () => { const s = load(); return { count: s.day === dayKey() ? s.count : 0, lastRun: s.lastRun, history: s.history.slice(0, 15) } } }
+  return {
+    run,
+    tick,
+    state: () => {
+      const s = load()
+      // 今天没跑过 / 昨天的 report 一律给 null，App 才能区分「没跑」和「跑了但结果是 0」。
+      const report = s.report && s.report.date === dayKey() ? s.report : null
+      return { count: s.day === dayKey() ? s.count : 0, lastRun: s.lastRun, history: s.history.slice(0, 15), report }
+    },
+  }
 }

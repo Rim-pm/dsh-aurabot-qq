@@ -402,14 +402,19 @@ export default {
       if (buf.length > APP_UPLOAD_MAX_BYTES) {
         return { ok: false, code: 413, message: `图片太大：${formatBytes(buf.length)}，手机上传最多 ${formatBytes(APP_UPLOAD_MAX_BYTES)}` }
       }
+      // 手机上传默认只落本地库、不写机器人号 QQ 收藏：删除默认 fromQQ:false，
+      // 两者不对称会留下「App 里删了、QQ 收藏里还在」的不可见残留（第四轮交接）。
+      // 显式传 toQQ:true 才同步收藏；面板手动上传仍走旧路由、默认 true。
+      const toQQ = b.toQQ === true
       const r = await store.addFromBuffer(buf, {
         name: typeof b.name === 'string' ? b.name : '',
         tags: Array.isArray(b.tags) ? b.tags : [],
         from: 'panel',
+        toQQ,
       })
       if (!r.ok) return { ok: false, code: 400, message: r.reason || '没存成' }
       api.log.info('手机端上传表情 %s%s', r.item.md5.slice(0, 8), r.existed ? '（已有）' : '')
-      return { ok: true, existed: Boolean(r.existed), item: r.item, rev: r.rev }
+      return { ok: true, existed: Boolean(r.existed), item: r.item, rev: r.rev, toQQ }
     }, { upload: true })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)

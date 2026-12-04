@@ -1,6 +1,7 @@
 // 内置模块：生图。她能画图发到聊天里（OpenAI 兼容的生图服务，或「本地接口」里接的 SD WebUI / ComfyUI）。
 
 import { readFileSync } from 'node:fs'
+import { basename } from 'node:path'
 import { privateCapabilityAllowed } from '../../chat/access.js'
 import { createImageGen, drawResultBlocks, drawToolMessage, imageToolBlock, resolveDrawImages, isUnsupportedReference, isSingleReferenceOnly, fetchOpenAIModels } from '../../features/imagegen.js'
 import { listPaintings, openPaintFolder, paintingPath, rememberPainting, removePainting, savePainting } from '../../features/paintings.js'
@@ -136,6 +137,61 @@ export default {
       return removePainting(String((b && b.file) || ''))
     })
     api.route('/image/open-folder', async () => openPaintFolder())
+
+    // 手机 App 生图 / 重画（写）：画完只存进图库并回文件名，不往 QQ 发（远端误发的代价太大）。
+    // 重画 = 带一张参考图（base64 / data URL），与工具里的 image 参数同一路。
+    const drawHits = new Map()
+    const drawAllow = (req, max = 3) => {
+      const key = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
+      const now = Date.now()
+      const list = (drawHits.get(key) || []).filter((t) => now - t < 60_000)
+      if (list.length >= max) { drawHits.set(key, list); return false }
+      list.push(now)
+      drawHits.set(key, list)
+      return true
+    }
+    api.route('/open/app/image/draw', async (req) => {
+      if (!appAuthed(req)) return APP_401
+      if (req.method !== 'POST' || !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) {
+        return { ok: false, code: 400, message: '需要 POST JSON 请求' }
+      }
+      if (!drawAllow(req)) return { ok: false, code: 429, message: '画得太频繁，请稍后再试' }
+      const b = await api.core.http.body(req).catch(() => ({}))
+      const prompt = String(b?.prompt || '').trim()
+      if (!prompt) return { ok: false, code: 400, message: '要画什么？' }
+      if (!gen.enabled()) return { ok: false, message: gen.notReadyReason() || '画图服务还没配好' }
+      const format = b?.format === 'gif' ? 'gif' : 'static'
+      if (format === 'gif' && !api.config().imageGen.allowGif) return { ok: false, message: 'GIF 动图还没开启' }
+      const shape = ['square', 'portrait', 'landscape', 'wide'].includes(b?.shape) ? b.shape : undefined
+      const size = typeof b?.size === 'string' ? b.size : undefined
+      const count = Math.max(1, Math.min(4, Number(b?.count) || 1))
+      let image = null
+      if (typeof b?.image === 'string' && b.image) {
+        const buf = Buffer.from(b.image.replace(/^data:[^,]+,/, ''), 'base64')
+        if (!buf.length) return { ok: false, code: 400, message: '参考图是空的' }
+        if (buf.length > 8 * 1024 * 1024) return { ok: false, code: 413, message: '参考图太大（最多 8MB）' }
+        image = buf
+      }
+      let out
+      try {
+        out = await gen.generate(prompt, { format, shape, size, count, image })
+      } catch (error) {
+        return { ok: false, message: `生图失败：${reason(error)}` }
+      }
+      const bufs = (Array.isArray(out) ? out : [out]).filter((x) => Buffer.isBuffer(x) && x.length)
+      if (!bufs.length) return { ok: false, message: '生图接口没有返回图片' }
+      const at = Date.now()
+      // 一次画多张时错开一秒，免得同秒同提示词撞成同一个文件名。
+      const files = bufs.map((buf, i) => savePainting(buf, prompt, { now: new Date(at + i * 1000) })).filter(Boolean).map((p) => basename(p))
+      if (!files.length) return { ok: false, message: '画好了，但存图失败' }
+      return {
+        ok: true,
+        count: files.length,
+        files,
+        items: files.map((file) => ({ file, url: `/open/app/gallery/image?file=${encodeURIComponent(file)}` })),
+        message: files.length > 1 ? `画好了 ${files.length} 张` : '画好了',
+      }
+    }, { access: 'open' })
 
     // 生图模块开着就把工具挂上；「没开启 / 没填地址 / Codex 没登录」在执行时再如实提示。
     // 不能按登录状态决定挂不挂：Codex 订阅常是「先开会话、后登录」，那样工具会缺失（unknown tool）。

@@ -871,12 +871,13 @@ test('按需启停的默认值：自动启动开、空闲 30 分钟关', () => {
 
 // ---------- 挂载与设置 ----------
 
-function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null } = {}) {
+function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null, dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
   const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, segments: [], routes: {}, chatIds: [], onebot: [] }
   box.api = {
     id: mod.id,
     config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
     settings: () => ({ ...mod.defaults, ...settings }),
+    dataDir: (name) => join(dataDir, name),
     defineTool,
     tool: (fn) => { box.factory = fn },
     route: (path, handler) => { box.routes[path] = handler },
@@ -900,7 +901,7 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
       http: { body: async (req) => req?.body || {} },
     },
   }
-  mod.setup(box.api)
+  box.exports = mod.setup(box.api)
   return box
 }
 
@@ -959,4 +960,52 @@ test('模块定义符合扩展接口', () => {
   assert.equal(mod.defaults.auto, false)
   assert.ok(mod.settings.some((s) => s.key === 'videoMode'))
   assert.ok(mod.settings.some((s) => s.key === 'readAuto'))
+})
+
+// ---------- 给手机 App 的今日保存数 / 队列 ----------
+
+const statsDayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
+test('stats：今日保存数从文件读，跨天归零，队列取 dtk 存储接口且 5 秒内复用', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-stats-'))
+  const orig = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async (url) => {
+    calls++
+    assert.match(String(url), /\/api\/v1\/downloads\/storage$/)
+    return new Response(JSON.stringify({ data: { in_flight: 1, downloader: { queued: 2, running: 1 } } }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    writeFileSync(join(dir, 'douyin-saved.json'), JSON.stringify({ day: statsDayKey(), saved: 3 }))
+    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:8000/mcp/', apiKey: 'k' }, dataDir: dir })
+    const s = await box.exports.stats()
+    assert.equal(s.todaySaved, 3)
+    assert.equal(s.queue, 4, 'in_flight + queued + running')
+    assert.ok(s.queueAt > 0)
+    await box.exports.stats()
+    assert.equal(calls, 1, '5 秒内复用队列结果，不重复打 dtk')
+
+    writeFileSync(join(dir, 'douyin-saved.json'), JSON.stringify({ day: '2000-01-01', saved: 9 }))
+    const stale = fakeApi({ settings: { mcpUrl: '' }, dataDir: dir })
+    assert.equal((await stale.exports.stats()).todaySaved, 0, '昨天的数不能算今天')
+    assert.equal((await stale.exports.stats()).queue, null, '没配服务时队列给 null，不拿 0 冒充')
+  } finally {
+    globalThis.fetch = orig
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('stats：自动转存成功后今日保存数 +1', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-auto-'))
+  const data = mkdtempSync(join(tmpdir(), 'dy-data-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { auto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir }, dataDir: data })
+    assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), true)
+    assert.equal((await box.exports.stats()).todaySaved, 1)
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(data, { recursive: true, force: true })
+  }
 })

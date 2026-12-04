@@ -12,7 +12,7 @@
 //   · 不泄敏感字段（raw / cookie / token / apiKey / password），结构契约对得上
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { createFakeDsh } from './helpers/fake-dsh.js'
@@ -272,6 +272,102 @@ test('旧面板路由仍只许本机，没被 open 版顺手放开', async () =>
 test('open 图片路由恶意 Host 也不影响 Bearer 判定', async () => {
   const r = await fake.call(`/open/app/sticker/image?md5=${stickerMd5}`, null, { host: 'evil.example', ...auth() }, '203.0.113.7')
   assert.equal(r.status, 200)
+})
+
+// ---------- 第六轮：send 结构化状态 + 二期写接口 ----------
+
+test('/open/send 带结构化 status（试运行时是 dryrun，不是靠文案判断）', async () => {
+  const r = (await fake.call('/open/send', { text: '契约自测：试运行' }, auth())).json()
+  assert.equal(r.ok, true)
+  assert.equal(r.status, 'dryrun')
+  assert.equal(r.message, '试运行，只进了日志')
+})
+
+test('open 上传表情默认不写 QQ 收藏，显式 toQQ 才写', async () => {
+  const h = auth()
+  const first = (await fake.call('/open/app/sticker/upload', {
+    name: '默认不收藏', tags: [], data: PNG.toString('base64'),
+  }, h, '203.0.113.7')).json()
+  assert.equal(first.ok, true)
+  assert.equal(first.toQQ, false, '缺省 toQQ 必须是 false')
+
+  const second = (await fake.call('/open/app/sticker/upload', {
+    name: '显式收藏', tags: [], data: PNG.toString('base64'), toQQ: true,
+  }, h, '203.0.113.7')).json()
+  assert.equal(second.ok, true)
+  assert.equal(second.toQQ, true, '显式传 true 要回显 true')
+})
+
+test('platforms 补上 qzone.report 与抖音保存/队列字段（缺值给 null）', async () => {
+  const plat = (await fake.call('/open/app/platforms', null, auth())).json()
+  assert.ok('report' in plat.qzone, 'qzone.report 字段要在')
+  assert.equal(plat.qzone.report, null, '今天没跑过给 null，不给全 0')
+  assert.ok('todaySaved' in plat.douyin)
+  assert.equal(plat.douyin.todaySaved, null, '抖音扩展没装给 null')
+  assert.equal(plat.douyin.queue, null)
+  assert.equal(plat.douyin.queueAt, null)
+})
+
+test('open 切换人设：当前人格可切、不存在的人格报错', async () => {
+  const h = { 'content-type': 'application/json', ...auth() }
+  const current = api.getConfig().persona.current
+  const same = (await fake.call('/open/app/persona/use', { id: current }, h, '203.0.113.7')).json()
+  assert.equal(same.ok, true)
+  assert.equal(same.current, current)
+  const bad = (await fake.call('/open/app/persona/use', { id: 'no-such-persona' }, h, '203.0.113.7')).json()
+  assert.equal(bad.ok, false)
+  assert.match(bad.message, /没有这个人格/)
+})
+
+test('open 创建备份：POST 立刻返回（后台打包）', async () => {
+  const r = (await fake.call('/open/app/backup/create', {}, auth(), '203.0.113.7')).json()
+  assert.equal(r.ok, true)
+  assert.match(r.message, /打包/)
+})
+
+test('open 生图：没配生图服务时给可读失败，不带 Bearer 是 401', async () => {
+  const h = { 'content-type': 'application/json', ...auth() }
+  const r = (await fake.call('/open/app/image/draw', { prompt: '一只猫' }, h, '203.0.113.7')).json()
+  assert.equal(r.ok, false)
+  assert.match(r.message, /画图服务|生图/)
+  const noAuth = (await fake.call('/open/app/image/draw', { prompt: '一只猫' }, { 'content-type': 'application/json' }, '203.0.113.7')).json()
+  assert.equal(noAuth.ok, false)
+  assert.equal(noAuth.code, 401)
+})
+
+test('open 生图：配好服务后画一张，存进图库并回文件名（不往 QQ 发）', async () => {
+  const prev = api.getConfig()
+  const orig = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ data: [{ b64_json: PNG.toString('base64') }] }) })
+  try {
+    api.setConfig({ ...prev, imageGen: { ...prev.imageGen, enabled: true, provider: 'openai', baseUrl: 'https://x.test/v1', model: 'gpt-image-1', apiKey: 'k' } })
+    const h = { 'content-type': 'application/json', ...auth() }
+    const r = (await fake.call('/open/app/image/draw', { prompt: '一只猫' }, h, '198.51.100.11')).json()
+    assert.equal(r.ok, true)
+    assert.equal(r.count, 1)
+    assert.equal(r.files.length, 1)
+    assert.equal(r.items[0].file, r.files[0])
+    assert.match(r.items[0].url, /\/open\/app\/gallery\/image\?file=/)
+    assert.ok(existsSync(join(dataDir, 'imagegen', r.files[0])), '画作要落到图库目录')
+  } finally {
+    api.setConfig(prev)
+    globalThis.fetch = orig
+  }
+})
+
+test('open 写接口要求 POST JSON，GET 会被挡下', async () => {
+  const r = (await fake.call('/open/app/persona/use', null, auth(), '203.0.113.7')).json()
+  assert.equal(r.ok, false)
+  assert.equal(r.code, 400)
+})
+
+test('open 写接口：同一 IP 超过每分钟上限返回 429', async () => {
+  const h = { 'content-type': 'application/json', ...auth() }
+  const current = api.getConfig().persona.current
+  let last
+  for (let i = 0; i < 7; i++) last = (await fake.call('/open/app/persona/use', { id: current }, h, '198.51.100.23')).json()
+  assert.equal(last.ok, false)
+  assert.equal(last.code, 429)
 })
 
 test('modules 关着时回空态而不是报错', async () => {
