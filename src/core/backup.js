@@ -142,7 +142,40 @@ async function readBackupFile(base, entry) {
   } finally { await file.close() }
 }
 
+// 比对只读 CRC，不把大文件整个读进内存；前后核对身份，避免读到被替换/改写的文件。
+async function readCrc(base, entry) {
+  const verify = () => {
+    const actual = checkPath(base, entry.rel)
+    if (actual.key !== entry.key) throw unsafePath(entry.rel)
+    return actual.path
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  const file = await open(verify(), flags)
+  try {
+    const before = await file.stat({ bigint: true })
+    if (!before.isFile() || fileId(before) !== entry.id) throw unsafePath(entry.rel)
+    verify()
+    const buf = Buffer.allocUnsafe(1024 * 1024)
+    let checksum = 0
+    let position = 0
+    for (;;) {
+      const { bytesRead } = await file.read(buf, 0, buf.length, position)
+      if (!bytesRead) break
+      checksum = crc32(buf.subarray(0, bytesRead), checksum)
+      position += bytesRead
+    }
+    const after = await file.stat({ bigint: true })
+    if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+      throw unsafePath(entry.rel)
+    }
+    verify()
+    return { crc: checksum >>> 0, size: Number(before.size) }
+  } finally { await file.close() }
+}
+
 const backupsDir = () => dataDir('backups')
+// 一次性快照必须放在数据目录之外：测试把整个 aurabot 目录删掉时，快照不能跟着没。
+export const snapshotDir = () => process.env.AURABOT_SNAPSHOT_DIR || join(dshHome(), 'aurabot-snapshots')
 const stageDir = () => dataDir('.restore')
 const sessionStage = () => dataDir('.restore-sessions')
 const pendingFile = () => dataDir('.restore-pending.json')
@@ -271,18 +304,34 @@ export async function writeBackupZip(targetPath, sources, buildManifest, { onPro
   }
 }
 
-/** 打包数据目录，返回 { file, name, files, bytes, skipped }。configOnly = 只带配置/记忆/人格等文本数据，不带媒体、聊天流水和 DSH 会话。 */
-export async function createBackup({ version = '', workspaceDir = '', now = new Date(), onProgress = () => {}, configOnly = false } = {}) {
+// 普通备份按分钟命名，和现有 pruneLocal / 文件名规则保持一致；一次性快照精确到毫秒，避免同分钟重名。
+const stampOf = (now, precise = false) => {
+  const digits = now.toISOString().replace(/[-:T.]/g, '')
+  return precise
+    ? `${digits.slice(0, 8)}-${digits.slice(8, 14)}-${digits.slice(14, 17)}`
+    : `${digits.slice(0, 8)}-${digits.slice(8, 12)}`
+}
+
+/** 打包数据目录，返回 { file, name, files, bytes, skipped }。configOnly = 只带配置/记忆/人格等文本数据，不带媒体、聊天流水和 DSH 会话。kind/outDir 供一次性快照复用同一套打包与校验。 */
+export async function createBackup({ version = '', workspaceDir = '', now = new Date(), onProgress = () => {}, configOnly = false, kind = '', outDir = '', unique = false } = {}) {
   const root = dataDir()
   await mkdir(root, { recursive: true })
   const data = dataBoundary(root)
-  checkPath(data, 'backups', { directory: true, create: true })
-  const stamp = now.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 13)
-  const name = `aurabot-${configOnly ? 'config' : 'backup'}-${stamp}.zip`
-  const finalRel = 'backups/' + name
-  const tmpRel = finalRel + '.' + randomUUID() + '.tmp'
-  const final = checkPath(data, finalRel).path
-  const tmp = checkPath(data, tmpRel).path
+  const type = kind || (configOnly ? 'config' : 'backup')
+  if (outDir) mkdirSync(outDir, { recursive: true, mode: 0o700 })
+  const output = outDir ? dataBoundary(outDir) : data
+  if (!outDir) checkPath(data, 'backups', { directory: true, create: true })
+  const stamp = stampOf(now, type === 'snapshot')
+  let name = `aurabot-${type}-${stamp}.zip`
+  let final = checkPath(output, outDir ? name : 'backups/' + name).path
+  if (unique) {
+    for (let n = 2; existsSync(final); n++) {
+      name = `aurabot-${type}-${stamp}-${n}.zip`
+      final = checkPath(output, outDir ? name : 'backups/' + name).path
+    }
+  }
+  const tmpRel = (outDir ? '' : 'backups/') + name + '.' + randomUUID() + '.tmp'
+  const tmp = checkPath(output, tmpRel).path
   const market = []
   const walked = []
   const skippedFiles = []
@@ -322,9 +371,35 @@ export async function createBackup({ version = '', workspaceDir = '', now = new 
     try { await rm(tmp, { force: true }) } catch { /* 清理失败不影响报错 */ }
     throw error
   }
-  checkPath(data, finalRel)
+  checkPath(output, outDir ? name : 'backups/' + name)
   await rename(tmp, final)
-  return { file: final, name, files: result.files, bytes: result.bytes, skipped: [...skippedFiles, ...result.skipped], market, sessions: sources.filter((s) => s.name.startsWith('dsh-sessions/')).length, configOnly: Boolean(configOnly) }
+  return { file: final, name, version, files: result.files, bytes: result.bytes, skipped: [...skippedFiles, ...result.skipped], market, sessions: sources.filter((s) => s.name.startsWith('dsh-sessions/')).length, configOnly: Boolean(configOnly), kind: type }
+}
+
+/** 一次性快照：写到数据目录之外，失败时按 busy 重试；latest.json 方便测试结束后直接比对。 */
+export async function createSnapshot({ version = '', workspaceDir = '', now = new Date(), onProgress = () => {}, attempts = 5, outDir = snapshotDir() } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      const result = await createBackup({ version, workspaceDir, now, onProgress, kind: 'snapshot', outDir, unique: true })
+      try {
+        mkdirSync(outDir, { recursive: true, mode: 0o700 })
+        writeFileSync(join(outDir, 'latest.json'), JSON.stringify({
+          file: result.file,
+          name: result.name,
+          at: Date.now(),
+          version,
+          files: result.files,
+          bytes: result.bytes,
+          dataDir: dataDir(),
+        }, null, 2), { mode: 0o600 })
+      } catch { /* 指针写不了不影响快照本身，diff 会退到目录扫描 */ }
+      return result
+    } catch (error) {
+      const busy = /busy|locked|正在使用|占用/i.test(error.message)
+      if (!busy || i >= attempts) throw error
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+  }
 }
 
 async function readExact(file, length, position) {
@@ -739,6 +814,26 @@ export function listBackups() {
   } catch (error) { return [] }
 }
 
+/** 列出一次性快照；只认 aurabot-snapshot-*.zip，latest.json 等指针文件不算。 */
+export function listSnapshots(dir = snapshotDir()) {
+  try {
+    return readdirSync(dir).filter((n) => /^aurabot-snapshot-.+\.zip$/u.test(n)).map((name) => {
+      const file = join(dir, name)
+      const st = statSync(file)
+      return { name, file, bytes: st.size, at: st.mtimeMs }
+    }).sort((a, b) => b.at - a.at)
+  } catch (error) { return [] }
+}
+
+/** 最近一次快照：优先读 latest.json，指针坏了就退到目录里最新的 zip。 */
+export function latestSnapshotPath(dir = snapshotDir()) {
+  try {
+    const info = JSON.parse(readFileSync(join(dir, 'latest.json'), 'utf8'))
+    if (typeof info?.file === 'string' && existsSync(info.file)) return info.file
+  } catch { /* 没有指针或指针坏了，退到目录扫描 */ }
+  return listSnapshots(dir)[0]?.file || ''
+}
+
 /** 上传和远端下载共用受保护的落盘及暂存流程。 */
 export function stageReceivedBackup(buf, name = 'incoming.zip') {
   return withRestoreStage(async () => {
@@ -770,4 +865,123 @@ export function stageReceivedBackup(buf, name = 'incoming.zip') {
       } catch { /* 身份变化时保留供核对。 */ }
     }
   })
+}
+
+/**
+ * 只读比对：拿快照里的 data/ 条目和当前数据目录逐文件比 CRC/大小。
+ * 不修改任何文件；记忆库用 captureMemoryBackup 取一致快照，避免 WAL 造成误报。
+ */
+export async function diffBackup(path, { root = dataDir() } = {}) {
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  try {
+    const opened = await fh.stat({ bigint: true })
+    if (!opened.isFile() || opened.size > BigInt(MAX_ZIP)) throw new Error('不是有效的备份文件')
+    const entries = await readEntries(fh, Number(opened.size))
+    const head = entries.find((entry) => entry.name === MANIFEST)
+    if (!head) throw new Error('这不是 Aurabot 的备份文件')
+    const manifest = JSON.parse((await readEntry(fh, head)).toString('utf8'))
+    if (manifest.schema !== SCHEMA || manifest.app !== 'aurabot') throw new Error('这个备份的格式认不出来，先更新插件')
+    const snap = new Map()
+    for (const entry of entries) {
+      if (entry === head || !entry.name.startsWith('data/')) continue
+      snap.set(entry.name.slice(5), { crc: entry.crc, size: entry.size })
+    }
+    const manifestView = {
+      createdAt: manifest.createdAt,
+      version: manifest.version,
+      files: manifest.files,
+      bytes: manifest.bytes,
+      dataDir: manifest.dataDir,
+      configOnly: Boolean(manifest.configOnly),
+    }
+    // 数据目录整个被删掉时，快照里的文件全部算「缺失」，但不替用户创建空目录。
+    if (!existsSync(root)) {
+      const deleted = [...snap].map(([rel, info]) => ({ rel, size: info.size }))
+      return { ok: true, file: path, root, manifest: manifestView, counts: { deleted: deleted.length, modified: 0, added: 0, same: 0 }, deleted, modified: [], added: [], skipped: manifest.skipped || [], memoryErrors: [] }
+    }
+    const data = dataBoundary(root)
+    const walked = []
+    const skippedFiles = []
+    const market = []
+    await walk(data, '', walked, skippedFiles, market, [])
+    const memoryRoots = ['', ...new Set(walked.map(({ rel }) => memoryPrefix(rel)).filter(Boolean))]
+    const memory = new Map()
+    const memoryErrors = []
+    for (const prefix of memoryRoots) {
+      try {
+        for (const [rel, buf] of captureMemoryBackup(join(data.root, prefix))) memory.set(prefix + rel, buf)
+      } catch (error) {
+        memoryErrors.push({ prefix: prefix || '/', message: error.message })
+      }
+    }
+    const current = new Map()
+    for (const entry of walked) {
+      const isMemory = MEMORY_FILES.includes(memoryRel(entry.rel))
+      if (isMemory && memory.has(entry.rel)) {
+        const buf = memory.get(entry.rel)
+        current.set(entry.rel, { crc: crc32(buf) >>> 0, size: buf.length })
+        continue
+      }
+      if (!snap.has(entry.rel)) {
+        try {
+          const named = checkPath(data, entry.rel)
+          current.set(entry.rel, { crc: null, size: named.info ? Number(named.info.size) : 0 })
+        } catch { current.set(entry.rel, { crc: null, size: 0 }) }
+        continue
+      }
+      try { current.set(entry.rel, await readCrc(data, entry)) }
+      catch { current.set(entry.rel, { error: true, size: 0 }) }
+    }
+    const deleted = []
+    const modified = []
+    const same = []
+    for (const [rel, info] of snap) {
+      const cur = current.get(rel)
+      if (!cur) deleted.push({ rel, size: info.size })
+      else if (cur.error) modified.push({ rel, before: info.size, reason: '读不了当前文件' })
+      else if (cur.crc !== info.crc || cur.size !== info.size) modified.push({ rel, before: info.size, after: cur.size })
+      else same.push(rel)
+    }
+    const added = []
+    for (const [rel, info] of current) if (!snap.has(rel)) added.push({ rel, size: info.size })
+    return {
+      ok: true,
+      file: path,
+      root: data.root,
+      manifest: manifestView,
+      counts: { deleted: deleted.length, modified: modified.length, added: added.length, same: same.length },
+      deleted,
+      modified,
+      added,
+      skipped: [...new Set([...(manifest.skipped || []), ...skippedFiles])],
+      memoryErrors,
+    }
+  } finally { await fh.close() }
+}
+
+/** 从快照里解出指定文件（rels 为 null 时解全部 data/），用于人工核对或搭测试副本。 */
+export async function extractBackup(path, targetDir, { rels = null } = {}) {
+  if (!targetDir) throw new Error('请指定解压目录')
+  const fh = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  try {
+    const opened = await fh.stat({ bigint: true })
+    if (!opened.isFile() || opened.size > BigInt(MAX_ZIP)) throw new Error('不是有效的备份文件')
+    const entries = await readEntries(fh, Number(opened.size))
+    const wanted = rels ? new Set(rels) : null
+    await mkdir(targetDir, { recursive: true, mode: 0o700 })
+    const target = dataBoundary(targetDir)
+    let files = 0
+    for (const entry of entries) {
+      if (entry.name === MANIFEST || !entry.name.startsWith('data/')) continue
+      const rel = entry.name.slice(5)
+      if (wanted && !wanted.has(rel)) continue
+      const parent = rel.slice(0, Math.max(0, rel.lastIndexOf('/')))
+      checkPath(target, parent, { directory: true, create: true })
+      const { file, key } = await openCheckedOutput(target, rel)
+      try { await readEntry(fh, entry, file) } finally { await file.close() }
+      verifyFile(target, { rel, key })
+      files++
+    }
+    return { ok: true, files, dir: target.root }
+  } finally { await fh.close() }
 }

@@ -17,7 +17,11 @@
     "lint": "node --experimental-vm-modules --no-warnings scripts/lint.js",
     "check": "npm run lint && npm run sync-ext:check && npm test",
     "sync-ext": "node scripts/sync-ext.mjs",
-    "sync-ext:check": "node scripts/sync-ext.mjs --check"
+    "sync-ext:check": "node scripts/sync-ext.mjs --check",
+    "snapshot:start": "node scripts/snapshot-start.js",
+    "snapshot:diff": "node scripts/snapshot-diff.js",
+    "snapshot:list": "node scripts/snapshot-diff.js --list",
+    "snapshot:prune": "node scripts/snapshot-prune.js"
   },
   "dsh": {
     "bundle": {
