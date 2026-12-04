@@ -14,7 +14,7 @@ function quoteArg(arg) {
 /** 用继承的 stdio 启动 dsh，子进程退出码透传给当前进程。 */
 export function spawnDsh(args) {
   const command = [dshCommand(), ...args].map(quoteArg).join(' ')
-  const child = spawn(command, { stdio: 'inherit', env: process.env, shell: true })
+  const child = spawn(command, { stdio: 'inherit', env: process.env, shell: true, windowsHide: true })
   child.on('error', (error) => {
     console.error(`[dsh] 启动失败：${error.message}`)
     process.exitCode = 1
