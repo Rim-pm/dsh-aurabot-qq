@@ -75,7 +75,7 @@
 | `weather` | 天气 · 早安 | 仓库扩展 | 加载开 | 主人私聊注入天气，早安提醒 | 面板「天气」/ `/天气` |
 | `heybox` | 刷小黑盒 | 1.6.3 | 加载开；`heybox.enabled=true` | 逛小黑盒、点赞/评论/发帖、扫码登录 | 面板「小黑盒」 |
 | `group-admin` | 群管 | 1.1.1 | 加载开 | 禁言/踢人/头衔/公告/全体禁言 | 面板「聊天 → 群管」/ QQ 指令 |
-| `little-notes` | 小本本 | 1.2.2 | 加载开；`ext.little-notes.enabled=true` | 按人按事记事、每晚整理、到点提醒 | 面板卡片 |
+| `little-notes` | 小本本 | 1.2.2 | 加载开；`ext.little-notes.enabled=true` | 按人按事记事、每晚整理、到点提醒 | 面板卡片 / `/open/app/little-notes/*` |
 | `livin` | 过日子 | 1.2.3 | 加载开；`ext.livin.enabled=false` | 自己挑乐子（刷抖音/游戏/逛 B 站/写小说） | 面板卡片；当前功能关 |
 | `love-mode` | 快来跟我恋爱吧 | 1.5.0 | 加载开 | 六种关系模式、画像、自动匹配 | 面板卡片 |
 | `meme-wiki` | 梗百科 | 0.2.7 | 加载开；`ext.meme-wiki.enabled=true` | 本地梗库，聊天命中注入上下文 | 面板卡片 |
@@ -189,6 +189,25 @@ Base：`https://<host>/aurabot/api`
 | GET | `/open/app/gallery` | `limit?` | `{ok,items[]}`（含文件/URL） |
 | GET | `/open/app/gallery/image` | `file` | 图片二进制 |
 | POST | `/open/app/image/draw` | `{prompt,format?:'gif',shape?,size?,count?1-4,image?base64}` | `{ok,count,files,items[{file,url}],message}`；限流 3/分；只存图库，不发 QQ |
+
+#### 小本本（`little-notes`，宿主适配，2026-12-05 上线）
+
+社区模块本身只有面板本地路由；宿主在 `/open/app/little-notes/*` 做适配，读写同一份 `modules-data/little-notes/notes.json`，社区模块不改。
+
+| 方法 | 路径 | 参数 | 返回 |
+|---|---|---|---|
+| GET | `/open/app/little-notes/overview` | 无 | `{ok,enabled,moduleOff,settings,notebooks,total,rev}`；模块没开也回 200 |
+| GET | `/open/app/little-notes/notes` | `chatId?`(缺省私聊), `q?`, `kind?`, `about?`, `day?`, `includeDeleted?`, `limit?`(40/100), `offset?` | `{ok,items,total,hasMore,rev}` |
+| POST | `/open/app/little-notes/add` | `{chatId,text,kind?,about?,tags?,important?,due?}` | `{ok,entry,rev,evicted}` |
+| POST | `/open/app/little-notes/delete` | `{chatId,id,rev?}` | `{ok,gone:true,item,rev}` |
+| POST | `/open/app/little-notes/restore` | `{chatId,id,rev?}` | `{ok,gone:false,item,rev}` |
+| POST | `/open/app/little-notes/pin` | `{chatId,id,rev?}` | `{ok,important,item,rev}` |
+| POST | `/open/app/little-notes/lock` | `{chatId,id,rev?}` | `{ok,locked,item,rev}` |
+
+- `rev` 是文件内容哈希 `sha1:<16hex>`；条目写带旧 `rev` 回 409 + 当前 `item`；`add` 不带 `rev`。
+- `kindLabel`、`dueState`、群本 `label` 都由服务端给；`label` 不返回完整群号。
+- 写接口限流：`add` 20 次/分/IP，其余四条合计 30 次/分/IP；429 带 `retryAfter` 秒。
+- 设置只读；不提供改配置、手动整理、手动提醒、硬删、改正文。
 
 ### 4.4 管理面接口（**App 不要接**）
 
@@ -311,6 +330,7 @@ Base：`https://<host>/aurabot/api`
 - `/open/app/memories|memory/graph-state|persona/overview`
 - `/open/app/stickers|sticker/image|sticker/thumb`
 - `/open/app/gallery|gallery/image`
+- `/open/app/little-notes/overview|notes`
 
 **写（需确认）**
 - `/open/send`（仅主人/白名单目标）
@@ -318,6 +338,7 @@ Base：`https://<host>/aurabot/api`
 - `/open/app/sticker/rename|upload`
 - `/open/app/sticker/delete|delete-batch`（默认 fromQQ=false）
 - `/open/app/image/draw`（功能开 + 限流 + 确认）
+- `/open/app/little-notes/add|delete|restore|pin|lock`（只软删；不改设置、不触发整理/提醒）
 
 > 切换人设 `/open/app/persona/use` 本 App 本轮明确不做，不列入白名单。
 
