@@ -271,15 +271,16 @@ const MEMO_STOP = /<\s*\/\s*draft\s*>|<\s*say\b/gi
 // 只认独占一行（行首到行尾只有这四个字，允许行尾冒号），正文中间顺口提到的不碰。
 const MEMO_TITLE_TAIL = /(^|\n)[ \t]*内部备忘[ \t]*[：:]?[ \t\n]*$/
 
-/** 收集目的引擎备忘块的删除区间：≥2 个备忘头时，从第一个头删到草稿结束或文末；不足 2 个不动。 */
+/** 收集目的引擎备忘块的删除区间：≥2 个备忘头、或「内部备忘」标题行 + ≥1 个头时，从起点删到草稿结束或文末。 */
 function memoLeakRanges(raw) {
   const text = String(raw || '')
   const hits = []
   for (const m of text.matchAll(MEMO_HEADER)) hits.push({ start: m.index, end: m.index + m[0].length })
-  if (hits.length < 2) return []
-  let from = hits[0].start
-  const title = MEMO_TITLE_TAIL.exec(text.slice(0, from))
-  if (title) from = title.index + title[1].length
+  if (!hits.length) return []
+  // 标题行是模型自己写的「内部备忘」，比单个【目的】头更像备忘块：只有一个头也认，连标题一起删。
+  const title = MEMO_TITLE_TAIL.exec(text.slice(0, hits[0].start))
+  if (hits.length < 2 && !title) return []
+  let from = title ? title.index + title[1].length : hits[0].start
   let end = text.length
   for (const m of text.matchAll(new RegExp(MEMO_STOP.source, 'gi'))) {
     if (m.index > from) { end = m.index; break }

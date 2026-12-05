@@ -68,3 +68,13 @@ test('备忘块：正文里单独一行「内部备忘」、后面没有备忘�
   const chat = '我正写着内部备忘呢，等下给你看'
   assert.equal(cleanOutboundText(chat), chat)
 })
+
+test('备忘块：只有一个备忘头，但前面有「内部备忘」标题行，也要整段删掉', () => {
+  const leak = ['好呀，那就明早八点叫你', '', '内部备忘', '【目的】按约定早上八点提醒他'].join('\n')
+  assert.equal(cleanOutboundText(leak), '好呀，那就明早八点叫你')
+})
+
+test('备忘块：只有一个备忘头、也没有标题行时保持原样（不误删正文）', () => {
+  const chat = '你说的那个【目的】到底是什么呀，我没听懂'
+  assert.equal(cleanOutboundText(chat), chat)
+})
