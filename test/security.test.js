@@ -5,8 +5,8 @@ import assert from 'node:assert/strict'
 const { ssrfBlocked, setSsrpMode, currentSsrpMode, assertPublicUrl, isPrivateIp, fetchImage } = await import('../src/core/net.js')
 const { normalize } = await import('../src/core/config.js')
 
-// 本机代理 DNS 的真实形态：公网 A + IPv6 ULA
-const MIXED = ['28.0.0.162', 'fdfe:dcba:9876::96']
+// 严格 / 宽松的差别只看真实地址：公网 A + 真实内网 ULA（fake-ip 的混合形态单独测）
+const MIXED = ['28.0.0.162', 'fd12:3456:789a::96']
 const PUBLIC_ONLY = ['28.0.0.162']
 const PRIVATE_ONLY = ['192.168.1.10']
 const LOOPBACK = ['127.0.0.1']
@@ -103,6 +103,24 @@ test('代理 fake-ip：198.18.0.0/15 和 2001:2::/48 不能被当内网', () => 
   for (const ip of ['192.168.1.10', '10.0.0.5', '127.0.0.1', '169.254.169.254', '::1', 'fc00::1']) {
     assert.equal(isPrivateIp(ip), true, ip)
   }
+})
+
+test('代理 fake-ip：mihomo 的 IPv6 默认段 fdfe:dcba:9876::/64 不能被当内网', () => {
+  // FlClash / Clash Verge 等 mihomo 系客户端开 IPv6 fake-ip 后，域名会多解析出一条
+  // fdfe:dcba:9876::/64 的占位地址；这不是真实目标，和 198.18/15 一样放行。
+  for (const ip of ['fdfe:dcba:9876::4', 'fdfe:dcba:9876::b3', 'fdfe:dcba:9876::178', 'fdfe:dcba:9876::19d', 'fdfe:dcba:9876:0:ffff:ffff:ffff:ffff']) {
+    assert.equal(isPrivateIp(ip), false, ip)
+  }
+  // 网关和它前面三个地址永远不在 fake-ip 池里，字面地址照旧当内网拦
+  for (const ip of ['fdfe:dcba:9876::', 'fdfe:dcba:9876::1', 'fdfe:dcba:9876::2', 'fdfe:dcba:9876::3']) {
+    assert.equal(isPrivateIp(ip), true, ip)
+  }
+  // 同段的其它 ULA（本机 / 内网真实地址）仍然拦
+  for (const ip of ['fd00::1', 'fc00::1', 'fdfe:dcba:9877::1', 'fdfe:dcbb:9876::1']) {
+    assert.equal(isPrivateIp(ip), true, ip)
+  }
+  // 真实形态：同一域名返回 fake v4 + fake v6，strict 下放行（v6 占位地址不参与内网判定）
+  assert.equal(ssrfBlocked(['198.18.1.204', 'fdfe:dcba:9876::178'], 'strict'), false)
 })
 
 test('重定向到内网地址时，每一跳都会重新检查', async () => {

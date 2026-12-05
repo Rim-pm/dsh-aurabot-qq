@@ -71,3 +71,10 @@ ode --test "test/replay/**/*.test.js"。
 - **解决**：判据只能用错误表，不能看 `rec` 在不在——改成 `if (!changed && errors.get(id)?.source === 'user') continue`。失败路径确实会 `errors.set({source:'user'})` + `userSeen.set`，语义不变。回归用例 `test/modules.test.js`「面板里关掉自己写的模块再打开：能重新起来（不要求改文件）」，临时回退该行可复现失败（`running` 期望 `user` 实际 `null`）。
 - **涉及文件/命令**：`src/core/modules.js`（`syncPass`）、`test/modules.test.js`；触发命令 `POST /aurabot/api/save {"modules":{"<id>":{"enabled":true}}}`。
 
+## 2026-12-05 SSRF 把 mihomo IPv6 fake-ip 的占位地址当内网，QQ 图片 / B 站抽帧全挂
+
+- **现象**：12-01 19:36 起所有走 `core/net.js` 的下载报 `不允许访问内网地址`：B 站抽帧退回文字（每天 87~104 次）、QQ 图片静默失败、表情收录失败。日志在 `~/.dsh/plugins-data/aurabot/logs/`。
+- **原因**：FlClash 打开了 IPv6 fake-ip（`dns.ipv6: true` + `fake-ip-range6: fdfe:dcba:9876::/64`），域名解析多出一条 ULA 占位地址；`isPrivateIpv6` 把 ULA `fc00::/7` 判为内网，strict 模式一个中招就全拒。上游只白名单了 v4 的 `198.18.0.0/15`（`397c1eee`），IPv6 默认段没覆盖。
+- **解决**：`src/core/net.js` 把 mihomo 默认 IPv6 fake-ip 段 `fdfe:dcba:9876::/64` 当占位地址放行，排除网关 `::0/126`（池子从网关+3 开始分配，字面网关地址仍按内网拦）；`test/security.test.js` 补回归；面板「严格」文案同步。自定义 `fake-ip-range6` 不覆盖，需切「宽松」或同步改这里。
+- **涉及文件/命令**：`src/core/net.js`、`test/security.test.js`、`client/client.js`；`node --test test/security.test.js`。
+
