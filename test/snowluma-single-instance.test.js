@@ -95,3 +95,60 @@ test('start：端口空闲时正常启动', async () => {
   assert.match(r.message, /已启动/)
   assert.equal(spawned, true)
 })
+
+// 自己停的 SnowLuma 退出是意料之中；只有它自己挂了才算异常。
+// 以前一律报 warn：DSH 每次重启 / 插件卸载都留一条「退出了（code null）」，排查时全是噪声。
+async function startedManager(child, logs) {
+  const cfg = makeCfg()
+  let spawned = false
+  const mgr = createSnowLumaManager({ getConfig: () => cfg, log: { info: (m) => logs.push(['info', m]), warn: (m) => logs.push(['warn', m]), debug() {} } })
+  await mgr.start({
+    probe: {
+      running: async () => spawned,
+      gatewayHealthy: async () => false,
+      portOpen: async () => false,
+      waitPortFree: async () => true,
+      spawn: () => { spawned = true; return child },
+    },
+  })
+  return mgr
+}
+
+test('stop() 之后进程退出：记 info，不报 warn', async () => {
+  const child = fakeChild()
+  child.kill = () => {}
+  const logs = []
+  const mgr = await startedManager(child, logs)
+  assert.equal(mgr.stop().ok, true)
+  child.emit('exit', null, 'SIGTERM')
+  assert.deepEqual(logs.filter(([, m]) => /SnowLuma (退出了|已停下)/.test(m)), [['info', 'SnowLuma 已停下（SIGTERM）']])
+  assert.equal(mgr.ownsProcess, false, '退出后不再认为拥有这个进程')
+})
+
+test('dispose() 之后进程退出：记 info，不报 warn', async () => {
+  const child = fakeChild()
+  child.kill = () => {}
+  const logs = []
+  const mgr = await startedManager(child, logs)
+  mgr.dispose()
+  child.emit('exit', null, 'SIGTERM')
+  assert.deepEqual(logs.filter(([, m]) => /SnowLuma (退出了|已停下)/.test(m)), [['info', 'SnowLuma 已停下（SIGTERM）']])
+})
+
+test('没人停它、它自己退出：仍然报 warn', async () => {
+  const child = fakeChild()
+  const logs = []
+  const mgr = await startedManager(child, logs)
+  child.emit('exit', 1, null)
+  assert.deepEqual(logs.filter(([, m]) => /SnowLuma (退出了|已停下)/.test(m)), [['warn', 'SnowLuma 退出了（code 1）']])
+})
+
+test('stop() 之后它没被信号带走、自己崩了：不能因为停过一次就降级', async () => {
+  const child = fakeChild()
+  child.kill = () => {}
+  const logs = []
+  const mgr = await startedManager(child, logs)
+  mgr.stop()
+  child.emit('exit', 1, null)
+  assert.deepEqual(logs.filter(([, m]) => /SnowLuma (退出了|已停下)/.test(m)), [['warn', 'SnowLuma 退出了（code 1）']])
+})
