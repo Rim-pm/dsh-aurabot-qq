@@ -543,6 +543,7 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
   const errors = new Map() // id → { message, at }  启动失败 / 加载失败
   const routes = new Map() // 完整路径 → { id, handler }
   const listeners = new Map() // 事件名 → [{ id, fn }]
+  const asyncContextWarned = new Set() // 已经提醒过「context 钩子返回 Promise」的模块 id
   const revisions = new Map() // id → 停止次数，取消在途 import
   // 模块每次（重）启动都递增一次「代际」：hub 用它判断会话里挂的工具是不是旧模块实例的闭包。
   let generation = 0
@@ -1073,7 +1074,19 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
     const parts = []
     for (const rec of live.values()) {
       for (const fn of rec.contexts) {
-        try { const t = fn(args); if (t) parts.push(String(t)) } catch (error) {}
+        try {
+          const t = fn(args)
+          // context 是同步契约（hub / DSH 都不会 await）。async 钩子返回 Promise，
+          // String() 之后只会得到「[object Promise]」塞进系统提示词，所以直接跳过并提醒一次。
+          if (t && typeof t.then === 'function') {
+            if (!asyncContextWarned.has(rec.id)) {
+              asyncContextWarned.add(rec.id)
+              log.warn(`模块「${rec.def.name || rec.id}」的 context 钩子返回了 Promise（async 钩子宿主不会 await），本次注入已跳过；请改成同步返回字符串`)
+            }
+            continue
+          }
+          if (t) parts.push(String(t))
+        } catch (error) {}
       }
     }
     return parts.join('\n\n')

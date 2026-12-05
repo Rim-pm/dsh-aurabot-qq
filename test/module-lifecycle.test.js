@@ -396,6 +396,25 @@ test('异步清理拒绝被处理，正常和迟到清理均不影响其他资�
   })
 })
 
+test('context 钩子返回 Promise：跳过并只提醒一次，不让 [object Promise] 进上下文', async (t) => {
+  const f = fixture(t)
+  await f.modules.boot()
+  f.write('ctx-probe', `
+    export default { id: 'ctx-probe', api: 1, setup(api) {
+      api.context(() => 'SYNC_TEXT')
+      api.context(async () => 'ASYNC_TEXT')
+    } }
+  `)
+  await f.modules.sync()
+  assert.equal(f.modules.has('ctx-probe'), true)
+  const args = { chat: { kind: 'private', chatId: 'private:1' }, sessionId: 's' }
+  assert.equal(f.modules.contextFor(args), 'SYNC_TEXT')
+  assert.doesNotMatch(f.modules.contextFor(args), /object Promise/)
+  const warns = f.warnings.filter((text) => text.includes('context 钩子返回了 Promise'))
+  assert.equal(warns.length, 1, '同一个模块只提醒一次')
+  assert.match(warns[0], /ctx-probe/)
+})
+
 test('模块声明 proactive 时把留痕标记透给 hub，不声明就不加（chatlog 丢档回归）', async (t) => {
   const calls = []
   const hub = {

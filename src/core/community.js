@@ -323,10 +323,11 @@ export function createCommunity({ mods, getConfig, setConfig, log, version, aliv
     } finally { rmSync(stage, { recursive: true, force: true }) }
   }
 
-  const exclusive = (fn) => {
+  /** quiet：调用方自己会报原因（启动迁移 / 恢复），这里不再重复落一条。 */
+  const exclusive = (fn, { quiet = false } = {}) => {
     if (busy) return Promise.resolve({ ok: false, message: '上一个操作还没做完，稍等' })
     busy = Promise.resolve().then(fn).catch((error) => {
-      log.warn('模块市场操作失败：', error?.message || error)
+      if (!quiet) log.warn('模块市场操作失败：', error?.message || error)
       return { ok: false, message: String(error?.message || error) }
     }).finally(() => { busy = null; progress = null })
     return busy
@@ -368,6 +369,9 @@ export function createCommunity({ mods, getConfig, setConfig, log, version, aliv
 
   /** 安装或更新（带并发锁）。 */
   const install = (id, opts) => exclusive(() => installNow(id, opts))
+
+  /** 同 install，但失败时不在这儿落日志：给启动链路用，调用方会带着模块名报原因。 */
+  const installQuiet = (id, opts) => exclusive(() => installNow(id, opts), { quiet: true })
 
   /**
    * 一键更新：把「已装、索引里有新版本、当前能装」的模块挨个更新一遍。
@@ -449,7 +453,8 @@ export function createCommunity({ mods, getConfig, setConfig, log, version, aliv
       if (hasFolder(id)) done[id] = 'kept' // 已有同名文件夹：用户的版本优先
       else if (cfg.modules?.[id]?.enabled === false || !inUse(cfg)) done[id] = 'skipped'
       else {
-        const r = await install(id)
+        const r = await installQuiet(id)
+        if (!alive()) return result // 卸载了就别再报「下次启动再试」：那时的数据目录已经不属于这个实例
         result.push({ id, ...r })
         if (r.ok) done[id] = 'installed'
         else log.warn(`搬到社区库的模块「${id}」没装上，下次启动再试：`, r.message)
@@ -460,5 +465,5 @@ export function createCommunity({ mods, getConfig, setConfig, log, version, aliv
     return result
   }
 
-  return { progress: () => progress, registryUrl: registryUrlOf, list, install, updateAll, remove, migrate, source: readSource }
+  return { progress: () => progress, registryUrl: registryUrlOf, list, install, installQuiet, updateAll, remove, migrate, source: readSource }
 }

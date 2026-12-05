@@ -65,6 +65,7 @@ import { setSsrpMode, assertPublicUrl, fetchGuarded } from './core/net.js'
 import { BUILTINS } from './modules/index.js'
 import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
+import * as littleNotes from './features/little-notes-open.js'
 
 export const name = 'aurabot'
 export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
@@ -939,7 +940,7 @@ export function apply(ctx) {
     const q = query(req)
     return { ok: true, status: await replyStatus.read(q.sessionId, q.startSeq, q.endSeq) }
   })
-  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, overview: () => overview() })
+  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, startedAt: STARTED_AT, overview: () => overview() })
   core.bridge = bridge
   core.modules = mods
 
@@ -1193,17 +1194,24 @@ export function apply(ctx) {
   booted.then(() => { if (getConfig().debug) hub.ensureDebugSession().catch((error) => log.warn('建调试会话失败：', error.message)) }).catch(() => {})
   // 模块起来之后再把策略源接上（此时 use('speakup') / use('purpose') 才拿得到实例）
   booted.then(() => wirePolicySources()).catch((error) => logger.child('出站策略').warn('策略源接线上失败：', error && error.message))
+  // 迁移和恢复都要联网，可能比调用方的耐心长；ready 等它们收尾，卸载后则立即结束。
+  // 不等的话，测试里 `await app.ready` 之后还会有迁移在跑：数据目录已被还原，
+  // 它的告警会落进真实日志（社区库连不上时每跑一次全量测试就刷几十条）。
+  let settleNow = () => {}
+  const settled = new Promise((done) => { settleNow = done })
   booted.then(() => (unloaded ? [] : community.migrate())).catch((error) => log.warn('搬到社区库的模块处理失败：', error.message))
     .then(async () => {
       // 恢复备份后把市场模块装回来；没装上的留着，下次启动再试
       const left = []
       for (const id of pendingModules()) {
         if (unloaded) return
-        const r = await community.install(id)
+        const r = await community.installQuiet(id)
         if (!r.ok && !/自己的文件夹/.test(r.message)) { left.push(id); log.warn(`恢复模块「${id}」没装上，下次启动再试：`, r.message) }
       }
       if (!unloaded) setPendingModules(left)
     }).catch((error) => log.warn('恢复模块失败：', error.message))
+    .then(settleNow)
+  ctx.effect(() => () => settleNow(), 'aurabot: 启动收尾')
   booted.then(() => { if (!unloaded) bridge.refresh() })
   // boot 完成后自愈一轮：把掉出「Aurabot · QQ」工作区的 QQ 会话重新挂上（多宿主整份覆盖 workspace.json 会抹掉 sessionId）。
   // 这也是审批 / 提问上报能认出工作区的前提：noticeRelay 靠 workspaceOfSession 找会话属于哪个工作区。
@@ -3028,17 +3036,21 @@ export function apply(ctx) {
     const key = bucket + ':' + String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
     const now = Date.now()
     const list = (openHits.get(key) || []).filter((t) => now - t < 60_000)
-    if (list.length >= max) { openHits.set(key, list); return false }
+    if (list.length >= max) {
+      openHits.set(key, list)
+      return { ok: false, retryAfter: Math.max(1, Math.ceil((list[0] + 60_000 - now) / 1000)) }
+    }
     list.push(now)
     openHits.set(key, list)
-    return true
+    return { ok: true }
   }
-  const openWrite = (path, fn, { max = 10, json = true } = {}) => open(path, async (req) => {
+  const openWrite = (path, fn, { max = 10, json = true, bucket = path } = {}) => open(path, async (req) => {
     if (req.method !== 'POST') return { ok: false, code: 400, message: '需要 POST 请求' }
     if (json && !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) {
       return { ok: false, code: 400, message: '需要 POST JSON 请求' }
     }
-    if (!openAllow(path, req, max)) return { ok: false, code: 429, message: '操作太频繁，请稍后再试' }
+    const gate = openAllow(bucket, req, max)
+    if (!gate.ok) return { ok: false, code: 429, message: '操作太频繁，请稍后再试', retryAfter: gate.retryAfter }
     return fn(req)
   })
 
@@ -3062,6 +3074,147 @@ export function apply(ctx) {
       .catch((error) => { backupJob = { running: false, error: error.message }; log.error('备份失败：', error.message) })
     return { ok: true, message: '开始打包了' }
   }, { max: 3, json: false })
+
+  // ---------- 手机 App：小本本（little-notes）----------
+  // 模块是社区模块，只提供面板本地路由；这里按 docs/MOBILE-APP-CONSOLE.md 方案 B
+  // 在宿主侧开 /open/app/little-notes/*，读写同一份 notes.json，社区模块一行不改。
+  const littleNotesDir = () => dataDir('modules-data', 'little-notes')
+  const littleNotesSettings = () => littleNotes.settingsOf(getConfig().ext?.['little-notes'])
+  const littleNotesInstalled = () => ['index.mjs', 'index.js']
+    .some((name) => existsSync(join(dataDir('modules'), 'little-notes', name)))
+  const littleNotesOff = () => {
+    const c = getConfig()
+    if (c.modules?.['little-notes']?.enabled === false) return '小本本模块没加载'
+    if (littleNotesSettings().enabled === false) return '小本本功能没开'
+    if (!littleNotesInstalled()) return '小本本模块没装'
+    if (!mods?.has?.('little-notes')) return '小本本模块没在运行'
+    return ''
+  }
+  // 群名优先用 hub 缓存；取不到先用「群 后4位」，后台再 warm 一次（不阻塞 overview）。
+  const littleNotesWarming = new Set()
+  const littleNotesGroupLabel = (gid) => {
+    const cached = hub?.groupNames?.get?.(gid)
+    if (cached) return cached
+    if (gid && !littleNotesWarming.has(gid)) {
+      littleNotesWarming.add(gid)
+      try {
+        Promise.resolve(hub?.groupName?.(gid)).catch(() => {}).finally(() => littleNotesWarming.delete(gid))
+      } catch (error) {
+        littleNotesWarming.delete(gid)
+      }
+    }
+    return `群 ${String(gid).slice(-4)}`
+  }
+  const littleNotesNotebooks = (db) => littleNotes.notebookStats(db, {
+    ownerName: String(getConfig().ownerName || '主人'),
+    labelOf: littleNotesGroupLabel,
+  })
+  const littleNotesDefaultChatId = (db) => {
+    const owner = String(getConfig().ownerQQ || '')
+    if (owner) return `private:${owner}`
+    return Object.keys(db).find((id) => id.startsWith('private:')) || ''
+  }
+  const littleNotesInt = (value, fallback, min, max) => {
+    const n = Math.floor(Number(value))
+    if (!Number.isFinite(n)) return fallback
+    return Math.max(min, Math.min(max, n))
+  }
+  const littleNotesBool = (value) => value === true || value === '1' || value === 'true' || value === 'yes'
+
+  open('/app/little-notes/overview', async () => {
+    const off = littleNotesOff()
+    const settings = littleNotesSettings()
+    const { db, rev } = littleNotes.readState(littleNotesDir())
+    const notebooks = off ? [] : littleNotesNotebooks(db)
+    return {
+      ok: true,
+      enabled: !off,
+      moduleOff: Boolean(off),
+      ...(off ? { reason: off } : {}),
+      settings: {
+        maxPerChat: settings.maxPerChat,
+        nightlyTidy: settings.nightlyTidy !== false,
+        tidyHour: settings.tidyHour,
+        dueRemind: settings.dueRemind !== false,
+      },
+      notebooks,
+      total: notebooks.reduce((n, item) => n + item.count, 0),
+      rev,
+    }
+  })
+
+  open('/app/little-notes/notes', async (req) => {
+    const off = littleNotesOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const q = query(req)
+    const { db, rev } = littleNotes.readState(littleNotesDir())
+    const chatId = String(q.chatId || '').trim() || littleNotesDefaultChatId(db)
+    if (!chatId) return { ok: false, code: 400, message: '缺少 chatId' }
+    const offset = littleNotesInt(q.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const { items, total } = littleNotes.listNotes(db, {
+      chatId,
+      keyword: String(q.q || '').trim(),
+      kind: String(q.kind || '').trim(),
+      about: String(q.about || '').trim(),
+      day: String(q.day || '').trim(),
+      includeDeleted: littleNotesBool(q.includeDeleted),
+      limit: littleNotesInt(q.limit, 40, 1, 100),
+      offset,
+    })
+    return { ok: true, items, total, hasMore: offset + items.length < total, rev }
+  })
+
+  const littleNotesWrite = (path, fn, { max = 30, bucket = 'little-notes:write' } = {}) => openWrite(path, fn, { max, bucket })
+  const littleNotesBody = async (req) => {
+    const b = await readBody(req)
+    return b && typeof b === 'object' ? b : {}
+  }
+  const littleNotesConflict = (db, chatId, id, rev) => {
+    const current = littleNotes.findEntry(db, chatId, id)
+    const item = current ? littleNotes.entryView(current, chatId) : undefined
+    return { ok: false, code: 409, message: '本子刚被别处改过', ...(item ? { item } : {}), rev }
+  }
+  const littleNotesEntryResult = (db, chatId, id, rev, patch = {}) => {
+    const current = littleNotes.findEntry(db, chatId, id)
+    return { ok: true, ...patch, rev, ...(current ? { item: littleNotes.entryView(current, chatId) } : {}) }
+  }
+
+  littleNotesWrite('/app/little-notes/add', async (req) => {
+    const off = littleNotesOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const b = await littleNotesBody(req)
+    const chatId = String(b.chatId || '').trim()
+    const text = String(b.text || '').trim()
+    if (!chatId) return { ok: false, code: 400, message: '缺少 chatId' }
+    if (!text) return { ok: false, code: 400, message: '内容是空的' }
+    const { db } = littleNotes.readState(littleNotesDir())
+    const out = littleNotes.addNote(db, { ...b, chatId, text }, { max: littleNotesSettings().maxPerChat })
+    if (!out) return { ok: false, code: 400, message: '内容是空的' }
+    const rev = littleNotes.writeDb(littleNotesDir(), db)
+    log.info(`[little-notes] App 记了一笔（${chatId}）`)
+    return { ok: true, entry: littleNotes.entryView(out.entry, chatId), rev, evicted: out.evicted }
+  }, { max: 20, bucket: 'little-notes:add' })
+
+  const littleNotesEntryWrite = (path, mutate, patchOf) => littleNotesWrite(path, async (req) => {
+    const off = littleNotesOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const b = await littleNotesBody(req)
+    const chatId = String(b.chatId || '').trim()
+    const id = String(b.id || '').trim()
+    if (!chatId || !id) return { ok: false, code: 400, message: '缺少 chatId 或 id' }
+    const { db, rev: currentRev } = littleNotes.readState(littleNotesDir())
+    const sentRev = b.rev === undefined || b.rev === null ? '' : String(b.rev)
+    if (sentRev && sentRev !== currentRev) return littleNotesConflict(db, chatId, id, currentRev)
+    const entry = mutate(db, chatId, id)
+    if (!entry) return { ok: false, code: 404, message: '没找到这条' }
+    const rev = littleNotes.writeDb(littleNotesDir(), db)
+    return littleNotesEntryResult(db, chatId, id, rev, patchOf ? patchOf(entry) : {})
+  })
+
+  littleNotesEntryWrite('/app/little-notes/delete', (db, chatId, id) => littleNotes.setDeleted(db, chatId, id, true), () => ({ gone: true }))
+  littleNotesEntryWrite('/app/little-notes/restore', (db, chatId, id) => littleNotes.setDeleted(db, chatId, id, false), () => ({ gone: false }))
+  littleNotesEntryWrite('/app/little-notes/pin', (db, chatId, id) => littleNotes.togglePin(db, chatId, id), (e) => ({ important: e.important === true }))
+  littleNotesEntryWrite('/app/little-notes/lock', (db, chatId, id) => littleNotes.toggleLock(db, chatId, id), (e) => ({ locked: e.locked === true }))
 
   // ---------- 手机端 App：七个只读聚合接口 ----------
   // 全部走 open()：自动带 Bearer 鉴权与 skipHostCheck，鉴权失败是 HTTP 200 + {ok:false, code:401}。
@@ -3131,6 +3284,16 @@ export function apply(ctx) {
   open('/app/expression', async () => {
     const o = await overviewOnce()
     const sg = o.song
+    // 生图状态只回答「现在能不能画」，不泄漏服务地址/密钥；enabled=false 时 reason 是面板同款人话。
+    const img = use('imagegen')
+    let imageEnabled = false
+    let imageReason = '生图模块没开'
+    if (img) {
+      try {
+        imageEnabled = Boolean(img.enabled?.())
+        imageReason = imageEnabled ? '' : String(img.notReadyReason?.() || '')
+      } catch (error) { imageReason = '' }
+    }
     // 「模块没装/没启用」与「装了但 song.enabled=false」归一成同一个空态
     return {
       ok: true,
@@ -3141,6 +3304,7 @@ export function apply(ctx) {
         current: sg?.current ?? null,
         queue: Array.isArray(sg?.queue) ? sg.queue : [],
       },
+      image: { enabled: imageEnabled, reason: imageReason },
       voice: { edgeInstalled: Boolean(o.voice?.edgeInstalled) },
     }
   })
@@ -3196,7 +3360,14 @@ export function apply(ctx) {
       // 只用 overview 里已剥掉 httpToken/wsToken 的两个键，再按面板口径脱敏
       endpoint: redactTokens({ httpUrl: ep.httpUrl || '', wsUrl: ep.wsUrl || '' }),
       modules: { total: list.length, running: list.filter((m) => m.running !== null).length },
-      backup: { last: backups[0] ?? null, count: backups.length },
+      backup: {
+        last: backups[0] ?? null,
+        count: backups.length,
+        // App 需要知道「现在在不在打包」；只回进度数字，不回文件名/路径/错误详情。
+        running: Boolean(backupJob?.running),
+        done: Number(backupJob?.done || 0),
+        total: Number(backupJob?.total || 0),
+      },
       settings: {
         privateWhitelist: (c.allow?.private || []).map(String),
         groups: groupIds.map((id) => ({ id, mode: groupResponseMode(c, id) })),
@@ -3277,7 +3448,8 @@ export function apply(ctx) {
   log.info(`Aurabot v${VERSION} 已加载｜总开关 ${cfg.enabled ? '开' : '关'}｜试运行 ${cfg.dryRun ? '开' : '关'}｜工作区 ${workspaceDirOf(cfg)}`)
 
   return {
-    hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,
+    hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge,
+    ready: booted.then(() => settled),
     get stickers() { return use('stickers') },
     get qzone() { return use('diary') },
     get mood() { return use('mood') },

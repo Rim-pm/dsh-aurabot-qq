@@ -47,6 +47,19 @@ function parseGroup(x) {
 }
 
 /**
+ * Clash/mihomo 系客户端（FlClash / Clash Verge Rev / Mihomo Party）开 IPv6 fake-ip 后，
+ * 会把域名解析到 fdfe:dcba:9876::/64 里的占位地址。这是代理映射表的 key，不是真实目标；
+ * 和 v4 的 198.18/15 同理，不能当内网拦，否则代理用户的图片/抽帧全挂。
+ * 池子从网关+3 开始分配（mihomo component/fakeip：first = gateway.Next().Next().Next()），
+ * ::0/126 永远不会出现在解析结果里 —— 所以字面网关地址照旧按内网拦。
+ */
+const FAKE_IP6_PREFIX = [0xfdfe, 0xdcba, 0x9876, 0]
+function isFakeIp6(g) {
+  if (g[0] !== FAKE_IP6_PREFIX[0] || g[1] !== FAKE_IP6_PREFIX[1] || g[2] !== FAKE_IP6_PREFIX[2] || g[3] !== FAKE_IP6_PREFIX[3]) return false
+  return !(g[4] === 0 && g[5] === 0 && g[6] === 0 && g[7] <= 3)
+}
+
+/**
  * IPv6 里嵌的 IPv4（::ffff:a.b.c.d / ::ffff:xxxx:xxxx）已经在上层转成十六进制；
  * 这里统一按 16 位分组判断。IPv4-mapped、NAT64、6to4、Teredo 等能夹带内网 IPv4 的
  * 前缀在严格模式下整套拒绝，避免用一条公网 IPv6 骗过检查。
@@ -70,6 +83,8 @@ function isPrivateIpv6(g) {
   if (g[0] === 0x2001 && g[1] === 0) return true
   // 文档 2001:db8::/32
   if (g[0] === 0x2001 && g[1] === 0xdb8) return true
+  // 代理 fake-ip 的占位地址不是真实目标（见 isFakeIp6 注释）
+  if (isFakeIp6(g)) return false
   // ULA fc00::/7
   if ((g[0] & 0xfe00) === 0xfc00) return true
   // 链路本地 fe80::/10

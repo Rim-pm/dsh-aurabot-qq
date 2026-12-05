@@ -252,6 +252,8 @@ export function generatePassword() {
 export function createSnowLumaManager({ getConfig, log, savePassword }) {
   let child = null
   let childPid = 0
+  // 我们自己 kill 掉的子进程：它随后退出是意料之中，不该按异常报
+  const stopping = new WeakSet()
   let token = ''
   let tokenAt = 0
   let tokenPw = ''
@@ -402,8 +404,12 @@ export function createSnowLumaManager({ getConfig, log, savePassword }) {
       log.warn('SnowLuma 启动失败：', error.message)
       if (child === me) { child = null; childPid = 0 }
     })
-    me.on('exit', (code) => {
-      log.warn(`SnowLuma 退出了（code ${code}）`)
+    me.on('exit', (code, signal) => {
+      // 我们主动停的：被信号带走（code 为空）才算「已停下」。停过一次不等于停成功了——
+      // 进程无视信号、之后带非零码崩掉，仍然要按异常报出来。
+      const stopped = stopping.has(me) && code === null && Boolean(signal)
+      if (stopped) log.info(`SnowLuma 已停下（${signal}）`)
+      else log.warn(`SnowLuma 退出了（code ${code}）`)
       // 重置密码时旧进程晚一步退出：别把刚启动的新进程也当成退出了
       if (child !== me) return
       child = null
@@ -421,6 +427,7 @@ export function createSnowLumaManager({ getConfig, log, savePassword }) {
   function stop() {
     if (!child) return { ok: false, message: '不是插件启动的 SnowLuma（或已经停了），请在它自己的窗口里关' }
     try {
+      stopping.add(child)
       child.kill()
     } catch (error) {}
     return { ok: true, message: '已停止' }
@@ -569,7 +576,7 @@ export function createSnowLumaManager({ getConfig, log, savePassword }) {
     const inst = detectInstall(cfg().dir)
     if (!inst.installed) return { ok: false, message: inst.reason }
     if (child) {
-      try { child.kill() } catch (error) {}
+      try { stopping.add(child); child.kill() } catch (error) {}
     } else if (await running()) {
       const pid = await findRunningPid()
       if (!pid) return { ok: false, message: '有一个 SnowLuma 在运行，但不是配置目录里那份，没法替你重置' }
@@ -650,7 +657,8 @@ export function createSnowLumaManager({ getConfig, log, savePassword }) {
     webuiUrl: () => base() + '/',
     dispose() {
       // DSH 退出时连带停掉自己启动的 SnowLuma
-      try { child?.kill() } catch (error) {}
+      if (!child) return
+      try { stopping.add(child); child.kill() } catch (error) {}
     },
   }
 }

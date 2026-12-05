@@ -71,3 +71,17 @@ ode --test "test/replay/**/*.test.js"。
 - **解决**：判据只能用错误表，不能看 `rec` 在不在——改成 `if (!changed && errors.get(id)?.source === 'user') continue`。失败路径确实会 `errors.set({source:'user'})` + `userSeen.set`，语义不变。回归用例 `test/modules.test.js`「面板里关掉自己写的模块再打开：能重新起来（不要求改文件）」，临时回退该行可复现失败（`running` 期望 `user` 实际 `null`）。
 - **涉及文件/命令**：`src/core/modules.js`（`syncPass`）、`test/modules.test.js`；触发命令 `POST /aurabot/api/save {"modules":{"<id>":{"enabled":true}}}`。
 
+## 2026-12-05 SSRF 把 mihomo IPv6 fake-ip 的占位地址当内网，QQ 图片 / B 站抽帧全挂
+
+- **现象**：12-01 19:36 起所有走 `core/net.js` 的下载报 `不允许访问内网地址`：B 站抽帧退回文字（每天 87~104 次）、QQ 图片静默失败、表情收录失败。日志在 `~/.dsh/plugins-data/aurabot/logs/`。
+- **原因**：FlClash 打开了 IPv6 fake-ip（`dns.ipv6: true` + `fake-ip-range6: fdfe:dcba:9876::/64`），域名解析多出一条 ULA 占位地址；`isPrivateIpv6` 把 ULA `fc00::/7` 判为内网，strict 模式一个中招就全拒。上游只白名单了 v4 的 `198.18.0.0/15`（`397c1eee`），IPv6 默认段没覆盖。
+- **解决**：`src/core/net.js` 把 mihomo 默认 IPv6 fake-ip 段 `fdfe:dcba:9876::/64` 当占位地址放行，排除网关 `::0/126`（池子从网关+3 开始分配，字面网关地址仍按内网拦）；`test/security.test.js` 补回归；面板「严格」文案同步。自定义 `fake-ip-range6` 不覆盖，需切「宽松」或同步改这里。
+- **涉及文件/命令**：`src/core/net.js`、`test/security.test.js`、`client/client.js`；`node --test test/security.test.js`。
+
+## 2026-12-05 模块 context 钩子写成 async，宿主同步消费导致 `[object Promise]` 进系统提示词
+
+- **现象**：love-mode（社区模块 v1.5.0）装上后「军师链」日志看起来在跑，但真实会话里 `[object Promise]` 从 11-24 起累计 403 处，love-mode 的注入标记 0 处；每轮还重复调用模型、超时、白花钱。
+- **原因**：`api.context` 契约是同步的（`hub.js:1596` 和 `modules.js` 的 `contextFor` 都直接 `fn(args)` 不 await；DSH `PromptContext.text` 也是同步）。love-mode 写成 `api.context(async ...)`，整个函数返回 Promise，`String(Promise)` 变成 `[object Promise]`；连同步能拼的 base 也一起丢了。模块自带测试自己 `await` 了钩子，所以没测出来。
+- **解决**：宿主 `contextFor` 检测 Promise 返回值，跳过并 warn 一次（按模块 id 去重），`API.md`/`aurabot.d.ts` 写明必须同步；love-mode 本机副本改成同步 context + `api.on('message')` 预计算（`claim` 会 await，早于 context 组装）。回归用例 `test/module-lifecycle.test.js`。
+- **涉及文件/命令**：`src/core/modules.js`、`src/modules/API.md`、`src/modules/aurabot.d.ts`、`test/module-lifecycle.test.js`；用户副本 `~/.dsh/plugins-data/aurabot/modules/love-mode/index.mjs`；`node --test test/module-lifecycle.test.js`。
+

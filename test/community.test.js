@@ -57,9 +57,10 @@ function setup(packs, { cfg = {}, revoked = [], status = [] } = {}) {
   }
   const mods = { status: () => status, sync: async () => {}, stop: () => true }
   const logs = []
-  const log = { info: (...args) => logs.push(args.join(' ')), warn() {} }
-  const c = createCommunity({ mods, getConfig: () => config, setConfig: (n) => { config = n }, log, version: '1.2.0', registryUrl: 'https://x/index.json', fetcher })
-  return { c, cfg: () => config, logs }
+  const warns = []
+  const log = { info: (...args) => logs.push(args.join(' ')), warn: (...args) => warns.push(args.join(' ')) }
+  const c = createCommunity({ mods, getConfig: () => config, setConfig: (n) => { config = n }, log, version: '1.2.0', registryUrl: 'https://x/index.json', fetcher, retryMs: 5 })
+  return { c, cfg: () => config, logs, warns }
 }
 
 test('registry 地址：配置 ext.market.registryUrl 优先于内置，并暴露 registryUrl()', async () => {
@@ -260,9 +261,33 @@ test('迁移：插件卸载后旧实例不再安装、不写配置', async () =>
   let alive = true
   let config = { setupDone: true, douyin: { enabled: true } }
   let writes = 0
-  const c = createCommunity({ mods: { status: () => [], sync: async () => {}, stop: () => true }, getConfig: () => config, setConfig: (n) => { writes++; config = n }, log: { info() {}, warn() {} }, version: '1.2.0', alive: () => alive, registryUrl: 'https://x/index.json', fetcher: async () => { alive = false; return { ok: false, status: 500 } } })
+  const warns = []
+  const c = createCommunity({ mods: { status: () => [], sync: async () => {}, stop: () => true }, getConfig: () => config, setConfig: (n) => { writes++; config = n }, log: { info() {}, warn: (...a) => warns.push(a.join(' ')) }, version: '1.2.0', alive: () => alive, registryUrl: 'https://x/index.json', fetcher: async () => { alive = false; return { ok: false, status: 500 } } })
   await c.migrate()
   assert.equal(writes, 0)
+  // 安装途中被卸载：不能再报「下次启动再试」。那时数据目录可能已经被还原，
+  // 这条告警会落进真实的 ~/.dsh 日志（测试跑完一次全量就刷几十条）。
+  assert.deepEqual(warns, [])
+})
+
+test('迁移失败只落一条告警，带着模块名和原因', async () => {
+  const fail = setup([], { cfg: { setupDone: true } })
+  await fail.c.migrate()
+  const about = fail.warns.filter((line) => line.includes('group-admin'))
+  assert.equal(about.length, 1, fail.warns.join(' | '))
+  assert.match(about[0], /^搬到社区库的模块「group-admin」没装上，下次启动再试： .+/)
+  assert.equal(fail.warns.filter((line) => line.startsWith('模块市场操作失败')).length, 0, '同一件事不该由并发锁再报一遍')
+  assert.equal(fail.cfg().communityMigrated['group-admin'], undefined, '失败的不标记，下次启动重试')
+})
+
+test('面板手动安装失败仍然落「模块市场操作失败」', async () => {
+  // 手动安装没有调用方替它报原因，并发锁那条必须留着
+  const warns = []
+  const c = createCommunity({ mods: { status: () => [], sync: async () => {}, stop: () => true }, getConfig: () => ({}), setConfig() {}, log: { info() {}, warn: (...a) => warns.push(a.join(' ')) }, version: '1.2.0', registryUrl: 'https://x/index.json', fetcher: async () => { throw new TypeError('fetch failed') }, retryMs: 5 })
+  const r = await c.install('ghost')
+  assert.equal(r.ok, false)
+  assert.equal(warns.filter((line) => line.startsWith('模块市场操作失败')).length, 1)
+  assert.equal(warns.filter((line) => line.includes('没装上')).length, 0)
 })
 
 test('测试版：版本比较、更新通道、市场最低版本', async () => {
