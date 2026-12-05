@@ -1193,17 +1193,24 @@ export function apply(ctx) {
   booted.then(() => { if (getConfig().debug) hub.ensureDebugSession().catch((error) => log.warn('建调试会话失败：', error.message)) }).catch(() => {})
   // 模块起来之后再把策略源接上（此时 use('speakup') / use('purpose') 才拿得到实例）
   booted.then(() => wirePolicySources()).catch((error) => logger.child('出站策略').warn('策略源接线上失败：', error && error.message))
+  // 迁移和恢复都要联网，可能比调用方的耐心长；ready 等它们收尾，卸载后则立即结束。
+  // 不等的话，测试里 `await app.ready` 之后还会有迁移在跑：数据目录已被还原，
+  // 它的告警会落进真实日志（社区库连不上时每跑一次全量测试就刷几十条）。
+  let settleNow = () => {}
+  const settled = new Promise((done) => { settleNow = done })
   booted.then(() => (unloaded ? [] : community.migrate())).catch((error) => log.warn('搬到社区库的模块处理失败：', error.message))
     .then(async () => {
       // 恢复备份后把市场模块装回来；没装上的留着，下次启动再试
       const left = []
       for (const id of pendingModules()) {
         if (unloaded) return
-        const r = await community.install(id)
+        const r = await community.installQuiet(id)
         if (!r.ok && !/自己的文件夹/.test(r.message)) { left.push(id); log.warn(`恢复模块「${id}」没装上，下次启动再试：`, r.message) }
       }
       if (!unloaded) setPendingModules(left)
     }).catch((error) => log.warn('恢复模块失败：', error.message))
+    .then(settleNow)
+  ctx.effect(() => () => settleNow(), 'aurabot: 启动收尾')
   booted.then(() => { if (!unloaded) bridge.refresh() })
   // boot 完成后自愈一轮：把掉出「Aurabot · QQ」工作区的 QQ 会话重新挂上（多宿主整份覆盖 workspace.json 会抹掉 sessionId）。
   // 这也是审批 / 提问上报能认出工作区的前提：noticeRelay 靠 workspaceOfSession 找会话属于哪个工作区。
@@ -3295,7 +3302,8 @@ export function apply(ctx) {
   log.info(`Aurabot v${VERSION} 已加载｜总开关 ${cfg.enabled ? '开' : '关'}｜试运行 ${cfg.dryRun ? '开' : '关'}｜工作区 ${workspaceDirOf(cfg)}`)
 
   return {
-    hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge, ready: booted,
+    hub, onebot, snowluma, getConfig, setConfig, logger, modules: mods, bridge,
+    ready: booted.then(() => settled),
     get stickers() { return use('stickers') },
     get qzone() { return use('diary') },
     get mood() { return use('mood') },
