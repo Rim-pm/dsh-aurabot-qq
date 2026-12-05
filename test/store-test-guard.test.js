@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { dataDir, writeJson } from '../src/core/store.js'
+import { dataDir, dshHome, writeJson } from '../src/core/store.js'
 
 const STORE_URL = new URL('../src/core/store.js', import.meta.url).href
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
@@ -33,7 +33,7 @@ test('守卫只在 node --test 下生效，本文件正是被它跑的', () => {
 
 test('从头到尾没改过环境变量：照常解析到默认目录', () => {
   // 本用例排在最前，前面的用例都没动过数据目录，所以此刻还没「离开过」
-  assert.equal(dataDir('probe.json'), join(process.env.DSH_HOME || join(process.env.USERPROFILE || '', '.dsh'), 'plugins-data', 'aurabot', 'probe.json'))
+  assert.equal(dataDir('probe.json'), join(dshHome(), 'plugins-data', 'aurabot', 'probe.json'))
 })
 
 test('离开过最初目录再落回来：改指丢弃目录', (t) => {
