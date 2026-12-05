@@ -142,7 +142,7 @@ export default {
 | `api.emit(事件, ...参数)` | 发事件给别的模块 |
 | `api.tool(fn 或 工具)` | 给她加工具（见「工具」） |
 | `api.defineTool({ name, description, properties, required, execute })` | 做一个工具 |
-| `api.context(({ chat, sessionId }) => '文字')` | 每轮聊天前塞进她上下文的话（比如「现在北京 20 度」）；返回空串就不塞 |
+| `api.context(({ chat, sessionId }) => '文字')` | 每轮聊天前塞进她上下文的话（比如「现在北京 20 度」）；返回空串就不塞。**必须是同步函数**：宿主不会 `await`，返回 Promise 会被跳过并记一条 warn（要异步取数据请在 `api.on('message')` 里先算好缓存） |
 | `api.rule((kind, cfg) => '一条规则')` | 补一条她的规则（会放进系统提示词；kind 是 `private` 主人私聊 / `social` 群聊和别人）。告诉她「你会查天气，用 xxx 工具」就写在这里。可以直接给字符串、也可以返回多条（数组）；函数**每一轮都会重新调用**，所以里面可以拼当前设置 |
 | `api.command({ name, aliases, desc, delegatable, run(arg, msg) })` | 主人可在 QQ 私聊或白名单群里发送命令。默认仅主人可用。只有显式设置 `delegatable: true` 的命令，主人才能授权给私聊白名单中的 QQ 用户。此时 `run` 会收到实际发送者的消息，模块应自行限制命令的操作范围。返回的文字回到发命令的聊天。名字可以是中文，中文命令后面可以不加空格；`arg` 已去掉首尾空格。和内置命令同名时模块命令优先；但中文命令「后面直接跟内容」这种写法按**最长匹配**判定，所以模块的单字命令（如 `/记`）不会吃掉更长的内置命令（如 `/记住 xxx`、`/翻唱 xxx`） |
 | `api.every(毫秒, fn, 名字?)` | 定时任务（名字用在出错日志里） |

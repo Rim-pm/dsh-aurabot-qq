@@ -265,6 +265,7 @@ export interface Api {
   emit(event: string, ...args: any[]): void
   tool(builder: Tool | Tool[] | ((where: Where) => Tool | Tool[] | null | undefined)): Off
   defineTool(spec: ToolSpec): Tool
+  /** 同步钩子：宿主不会 await。返回 Promise 会被跳过并记 warn，异步数据请先在 message 事件里缓存。 */
   context(fn: (args: { chat: Chat; sessionId: string }) => string | void): Off
   rule(fn: string | ((kind: 'private' | 'social', cfg: any) => string | string[] | void)): Off
   command(c: Command): Off
