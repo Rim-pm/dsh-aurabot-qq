@@ -1,0 +1,224 @@
+// 离线测试：不联网、不发 QQ、不启动定时器。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import mod, {
+  normalizePayload,
+  decideAlert,
+  matchBlacklist,
+  formatStatus,
+  formatErrors,
+} from './index.mjs'
+
+const DEFAULTS = {
+  baseUrl: '', oasDir: '', target: '', mode: 'direct', instances: '',
+  dedupeSec: 120, mergeSec: 0, escalateCount: 3, quietFrom: '', quietTo: '',
+}
+
+function makeHost({ settings = {}, config = { ownerQQ: '10001' } } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'oas-notify-test-'))
+  const st = { ...DEFAULTS, ...settings }
+  const reg = { commands: [], routes: new Map(), events: {}, later: [], every: [] }
+  const sent = []
+  const asks = []
+  const memoryWrites = []
+  const api = {
+    id: 'oas-notify',
+    settings: () => st,
+    config: () => config,
+    dataDir: (...parts) => {
+      const file = join(dir, ...parts)
+      mkdirSync(dirname(file), { recursive: true })
+      return file
+    },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    command: (c) => reg.commands.push(c),
+    route: (p, h) => reg.routes.set(p, h),
+    on: (ev, fn) => { (reg.events[ev] ||= []).push(fn) },
+    every: (ms, fn) => { reg.every.push({ ms, fn }); return () => {} },
+    later: (ms, fn) => { reg.later.push({ ms, fn }); return () => {} },
+    sendText: async (chatId, text) => { sent.push({ chatId, text }) },
+    isOwner: (u) => String(u) === String(config.ownerQQ),
+    ask: async (opts) => { asks.push(opts); return '人设转述' },
+    use: () => ({ add: (x) => memoryWrites.push(x), addEvent: (x) => memoryWrites.push(x) }),
+    core: { personas: { current: () => '你是琳。' }, http: { body: async (req) => req?.body || {} } },
+  }
+  const exp = mod.setup(api)
+  return { api, exp, reg, sent, asks, memoryWrites, settings: st, dir }
+}
+
+// ---------- 载荷 ----------
+
+test('normalizePayload：增强字段、text 兼容、kind 推断、签名稳定', () => {
+  const a = normalizePayload({ title: '御魂1 Orochi', content: 'GameStuckError', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1', at: 123 })
+  assert.equal(a.instance, '御魂1')
+  assert.equal(a.task, 'Orochi')
+  assert.equal(a.kind, 'fatal')
+  assert.equal(a.sig, 'e1')
+  assert.equal(a.at, 123)
+
+  const b = normalizePayload({ text: '脚本卡住了' })
+  assert.equal(b.title, '脚本卡住了')
+  assert.equal(b.content, '脚本卡住了')
+  assert.equal(b.kind, 'fatal')
+  assert.equal(b.sig, '||fatal|脚本卡住了')
+
+  const c = normalizePayload({ title: '普通消息', content: '今天也很顺利' })
+  assert.equal(c.kind, 'info')
+  assert.equal(normalizePayload({ content: 'x', instance: 'A', task: 'T', kind: 'warning' }).sig, 'A|T|warning|x')
+})
+
+// ---------- 去重 / 升级 ----------
+
+test('decideAlert：窗口内跳过、到阈值升级、窗口外重发', () => {
+  const alert = { sig: 's' }
+  let recent = {}
+  let d = decideAlert(recent, alert, { now: 1000, dedupeSec: 60, escalateCount: 3 })
+  assert.equal(d.action, 'send')
+  recent.s = d.rec
+
+  d = decideAlert(recent, alert, { now: 2000, dedupeSec: 60, escalateCount: 3 })
+  assert.equal(d.action, 'skip')
+  recent.s = d.rec
+
+  d = decideAlert(recent, alert, { now: 3000, dedupeSec: 60, escalateCount: 3 })
+  assert.equal(d.action, 'skip')
+  recent.s = d.rec
+
+  d = decideAlert(recent, alert, { now: 4000, dedupeSec: 60, escalateCount: 3 })
+  assert.equal(d.action, 'escalate')
+  recent.s = d.rec
+
+  d = decideAlert(recent, alert, { now: 100000, dedupeSec: 60, escalateCount: 3 })
+  assert.equal(d.action, 'send')
+})
+
+// ---------- 黑名单 ----------
+
+test('matchBlacklist：exact 比签名，all 比同实例同类', () => {
+  const alert = { sig: 's1', instance: '御魂1', kind: 'fatal' }
+  assert.equal(matchBlacklist([{ scope: 'exact', sig: 's1' }], alert).scope, 'exact')
+  assert.equal(matchBlacklist([{ scope: 'exact', sig: 'other' }], alert), null)
+  assert.equal(matchBlacklist([{ scope: 'all', instance: '御魂1', kind: 'fatal' }], alert).scope, 'all')
+  assert.equal(matchBlacklist([{ scope: 'all', instance: '御魂2', kind: 'fatal' }], alert), null)
+})
+
+// ---------- 格式化 ----------
+
+test('formatStatus：状态、任务、时长、最近错误', () => {
+  const text = formatStatus({
+    ok: true,
+    backend: { running: true, version: '1.0.0' },
+    instances: [{
+      name: '御魂1', state: 'running', runningTask: 'Orochi', elapsedSec: 125,
+      nextRun: '2026-12-06 15:00:00', lastError: { kind: 'fatal', task: 'Orochi', message: 'stuck' },
+    }],
+  })
+  assert.match(text, /OAS 后端：运行中 · v1\.0\.0/)
+  assert.match(text, /御魂1 · 运行中 · 任务 Orochi · 已跑 2 分钟 · 下次 2026-12-06 15:00:00/)
+  assert.match(text, /最近错误：致命 · Orochi · stuck/)
+  assert.match(formatStatus({ ok: false, message: 'boom' }), /boom/)
+})
+
+test('formatErrors：默认只看 fatal/error，--all 才带 info', () => {
+  const rows = [
+    { id: 'a1', kind: 'fatal', instance: '御魂1', task: 'Orochi', content: '卡住', at: 1 },
+    { id: 'a2', kind: 'info', instance: '御魂1', content: '普通', at: 2 },
+  ]
+  assert.match(formatErrors(rows), /#a1/)
+  assert.doesNotMatch(formatErrors(rows), /#a2/)
+  assert.match(formatErrors(rows, true), /#a2/)
+})
+
+// ---------- webhook ----------
+
+test('webhook：直发主人私聊、去重、写告警记录，且不走 memory', async () => {
+  const { exp, sent, memoryWrites, dir } = makeHost()
+  const body = { title: '御魂1 Orochi', content: 'GameStuckError', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1' }
+  const r = await exp.handleNotify(body)
+  assert.equal(r.ok, true)
+  assert.equal(r.action, 'send')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].chatId, 'private:10001')
+  assert.match(sent[0].text, /【OAS·致命】御魂1 · Orochi/)
+  assert.match(sent[0].text, /GameStuckError/)
+  assert.deepEqual(memoryWrites, [])
+
+  const again = await exp.handleNotify(body)
+  assert.equal(again.deduped, true)
+  assert.equal(sent.length, 1, '窗口内同 eventId 不重复发')
+
+  const rows = readFileSync(join(dir, 'alerts.jsonl'), 'utf8').trim().split('\n').map((x) => JSON.parse(x))
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].status, 'queued')
+  assert.equal(rows[1].status, 'deduped')
+})
+
+test('webhook：实例白名单、target 覆盖、人设转述', async () => {
+  const only = makeHost({ settings: { instances: '御魂2' } })
+  const skipped = await only.exp.handleNotify({ content: 'x', instance: '御魂1', kind: 'fatal', eventId: 'e1' })
+  assert.equal(skipped.skipped, true)
+  assert.equal(only.sent.length, 0)
+
+  const toGroup = makeHost({ settings: { target: 'group:555' } })
+  await toGroup.exp.handleNotify({ content: 'x', instance: '御魂1', kind: 'error', eventId: 'e2' })
+  assert.equal(toGroup.sent[0].chatId, 'group:555')
+
+  const persona = makeHost({ settings: { mode: 'persona' } })
+  await persona.exp.handleNotify({ content: '卡住', instance: '御魂1', kind: 'fatal', eventId: 'e3' })
+  assert.equal(persona.asks.length, 1)
+  assert.equal(persona.sent[0].text, '人设转述')
+})
+
+// ---------- 命令 ----------
+
+test('/oas mute / unmute / blacklist 与状态查询', async () => {
+  const { exp, sent } = makeHost()
+  await exp.handleNotify({ content: '卡住', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1' })
+  assert.match(await exp.handleCommand('mute last'), /已加入黑名单/)
+  const muted = await exp.handleNotify({ content: '卡住', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1' })
+  assert.equal(muted.muted, true)
+  assert.equal(sent.length, 1, '黑名单命中不再发送')
+  assert.match(await exp.handleCommand('blacklist'), /bl1/)
+  assert.match(await exp.handleCommand('unmute last'), /已从黑名单移除/)
+  assert.match(await exp.handleCommand('help'), /\/oas status/)
+
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ ok: true, backend: { running: true }, instances: [{ name: '御魂1', state: 'inactive' }] }) })
+  try {
+    const text = await exp.handleCommand('status')
+    assert.match(text, /御魂1 · 未运行/)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('合并窗口：多条先排队，flush 后合成一条', async () => {
+  const { exp, sent, reg } = makeHost({ settings: { mergeSec: 10 } })
+  await exp.handleNotify({ content: '第一条', instance: '御魂1', kind: 'error', eventId: 'e1' })
+  await exp.handleNotify({ content: '第二条', instance: '御魂1', kind: 'warning', eventId: 'e2' })
+  assert.equal(sent.length, 0)
+  assert.equal(reg.later.length, 1)
+  await exp.flush()
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /御魂1 · 2 条/)
+  assert.match(sent[0].text, /第一条/)
+  assert.match(sent[0].text, /第二条/)
+})
+
+// ---------- 自然语言 / noMemory ----------
+
+test('自然语言查询返回 noMemory，群聊和非主人不接管', async () => {
+  const { exp, reg, sent } = makeHost()
+  const handler = reg.events.message[0]
+  const result = await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: 'OAS 最近报错' })
+  assert.deepEqual(result, { handled: true, noMemory: true })
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /没有 OAS 报错|OAS/)
+
+  assert.equal(await handler({ kind: 'group', userId: '10001', chatId: 'group:555', text: 'OAS 状态' }), false)
+  assert.equal(await handler({ kind: 'private', userId: '10002', chatId: 'private:10002', text: 'OAS 状态' }), false)
+  assert.equal(await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: '今天吃什么' }), false)
+})

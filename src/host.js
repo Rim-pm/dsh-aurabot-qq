@@ -644,8 +644,8 @@ export function apply(ctx) {
   //（自带 token / 签名，如桌宠的 x-pet-token）才允许跨机。见 moduleRouteBlocked。
   const normAddr = (ip) => String(ip || '').trim().replace(/^\[|\]$/g, '')
   /** IPv4 / IPv6 归一化成可比较形式：IPv6 展开成完整 8 组（`::1` 与 `0:0:0:0:0:0:0:1` 视为同一地址）；
-   *  IPv4-mapped（`::ffff:100.82.99.68` / `::ffff:6452:6344`）折回点分 IPv4——双栈 socket 的
-   *  remoteAddress 常是这种写法，不折回就和网卡表里的 `100.82.99.68` 对不上。 */
+   *  IPv4-mapped（`::ffff:192.0.2.68` / `::ffff:c000:0244`）折回点分 IPv4——双栈 socket 的
+   *  remoteAddress 常是这种写法，不折回就和网卡表里的 `192.0.2.68` 对不上。 */
   const canonIp = (ip) => {
     let s = normAddr(ip).split('%')[0].toLowerCase()
     if (!s) return ''

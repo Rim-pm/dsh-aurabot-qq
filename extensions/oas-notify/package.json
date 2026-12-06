@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-oas-notify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 的 OAS 联动扩展：接收 OAS 通知、查询实例状态、用黑名单降噪；告警不进聊天流水和记忆",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test index.test.mjs",
+    "install:module": "node scripts/install.mjs"
+  }
+}
