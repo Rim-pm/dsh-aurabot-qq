@@ -1,16 +1,17 @@
 # OAS 联动
 
-Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 的通知，私聊转给主人；支持 `/oas status` 查实例状态、`/oas errors` 看最近告警、`/oas mute` 静音误报、`/oas start|stop|restart` 受控启停，以及状态变化主动告警。
+Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 的通知，转给配置的聊天（默认主人私聊）；支持 `/oas status` 查实例状态、`/oas errors` 看最近告警、`/oas mute` 静音误报、`/oas start|stop|restart` 受控启停，以及状态变化主动告警。
 
 **记忆边界**：OAS 的报错、堆栈、路径不会写进聊天流水，也不会进记忆库。告警走 `sendText()`（只发送），自然语言查询返回 `{ handled: true, noMemory: true }`，宿主跳过 `logIncoming()`。
 
 ## 能做什么
 
-- **收通知**：OAS 的 `custom` provider POST 到本扩展的 `/aurabot/api/ext/oas-notify/notify`，按实例/任务/错误类型私聊转给主人。
+- **收通知**：OAS 的 `custom` provider POST 到本扩展的 `/aurabot/api/ext/oas-notify/notify`，按实例/任务/错误类型转给配置的聊天。
+- **限定聊天**：通知、`/oas` 命令、自然语言查询共用一个「OAS 聊天」。填 `group:群号` 就只在这个群生效；填 `private:QQ` 或留空就只在主人私聊生效。
 - **降噪**：同一 `eventId`/签名在去重窗口内只提醒一次；重复到阈值额外升级一次；可合并多条；warning/info 可设静默时段。
 - **黑名单**：`/oas mute last` 忽略完全相同的签名，`/oas mute last all` 忽略该实例同类告警；不过期。
 - **只读状态**：`/oas status` 走 OAS 的 `GET /home/status`；`/oas errors [--all]` 看本地告警记录；`/oas actions` 看最近控制。
-- **主动观察**：定时轮询 `/home/status`，实例从运行中变成异常/未运行就私聊告警；恢复时也可以说一声。
+- **主动观察**：定时轮询 `/home/status`，实例从运行中变成异常/未运行就告警到配置的聊天；恢复时也可以说一声。
 - **受控执行**：`/oas start|stop|restart <实例...>` 调 `oasc`，先核对 `/config_list`，写 `actions.jsonl` 审计；可开二次确认（默认关）。
 - **行为记忆**（可选）：`off` / `daily` / `each`，只记「帮主人启动/停止/重启了游戏脚本」，不写实例名和报错。
 - **人设转述**（可选）：默认直发原文；打开后人设转述，模型失败自动回退原文。
@@ -56,7 +57,7 @@ Aurabot 会在几秒内自动加载，不用重启。
 |---|---|---|
 | OAS 地址 | 空 | 留空读 `oasDir/config/deploy.yaml`，再没有就用 `http://127.0.0.1:22288` |
 | OAS 项目目录 | 空 | 填了就自动读 `WebuiHost` / `WebuiPort` |
-| 通知发给谁 | 空 | 留空发主人私聊；可填 `private:QQ` / `group:群号` |
+| OAS 聊天（通知 + 命令） | 空 | 留空 = 主人私聊；可填 `private:QQ` / `group:群号`。通知只发这里，`/oas` 命令和自然语言也只在这个聊天里生效 |
 | 通知口吻 | 直发原文 | 「人设转述」会多等模型几秒，失败回退原文 |
 | 只接收这些实例 | 空 | 一行一个；留空接收全部 |
 | 去重窗口 | 120 秒 | 同一签名在这个时间内重复就跳过 |
@@ -73,7 +74,7 @@ Aurabot 会在几秒内自动加载，不用重启。
 
 ## 命令
 
-仅主人可用：
+仅主人可用，且只在上面配置的「OAS 聊天」里生效：
 
 ```
 /oas status                 看 OAS 实例状态
@@ -88,7 +89,7 @@ Aurabot 会在几秒内自动加载，不用重启。
 
 控制类命令会写 `actions.jsonl`；高风险命令（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`）这版没有开放。
 
-主人私聊里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水。
+配置的聊天里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水。默认是主人私聊，填了 `group:群号` 就改到群里。
 
 ## 测试
 

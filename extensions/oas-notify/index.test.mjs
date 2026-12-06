@@ -237,7 +237,7 @@ test('合并窗口：多条先排队，flush 后合成一条', async () => {
 
 // ---------- 自然语言 / noMemory ----------
 
-test('自然语言查询返回 noMemory，群聊和非主人不接管', async () => {
+test('自然语言查询返回 noMemory；默认只认主人私聊，其他聊天不接管', async () => {
   const { exp, reg, sent } = makeHost()
   const handler = reg.events.message[0]
   const result = await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: 'OAS 最近报错' })
@@ -248,6 +248,20 @@ test('自然语言查询返回 noMemory，群聊和非主人不接管', async ()
   assert.equal(await handler({ kind: 'group', userId: '10001', chatId: 'group:555', text: 'OAS 状态' }), false)
   assert.equal(await handler({ kind: 'private', userId: '10002', chatId: 'private:10002', text: 'OAS 状态' }), false)
   assert.equal(await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: '今天吃什么' }), false)
+})
+
+test('target 设为群时，自然语言和命令只在那个群生效', async () => {
+  const { exp, reg, sent } = makeHost({ settings: { target: 'group:123456789' } })
+  const handler = reg.events.message[0]
+  const inGroup = { kind: 'group', userId: '10001', chatId: 'group:123456789', text: 'OAS 最近报错' }
+  assert.deepEqual(await handler(inGroup), { handled: true, noMemory: true })
+  assert.equal(sent[0].chatId, 'group:123456789')
+  assert.equal(await handler({ ...inGroup, chatId: 'group:999' }), false)
+  assert.equal(await handler({ ...inGroup, kind: 'private', chatId: 'private:10001' }), false)
+
+  assert.match(await exp.handleCommand('help', { chatId: 'group:123456789', userId: '10001' }), /\/oas status/)
+  assert.equal(await exp.handleCommand('help', { chatId: 'group:999', userId: '10001' }), '')
+  assert.equal(await exp.handleCommand('help', { chatId: 'private:10001', userId: '10001' }), '')
 })
 
 // ---------- P2：主动观察 / 控制 / 行为记忆 ----------

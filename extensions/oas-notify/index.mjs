@@ -301,7 +301,7 @@ export default {
   settings: [
     { key: 'baseUrl', label: 'OAS 地址', type: 'text', placeholder: 'http://127.0.0.1:22288', hint: '留空就读下面的 OAS 目录里的 config/deploy.yaml；都没有就用 127.0.0.1:22288' },
     { key: 'oasDir', label: 'OAS 项目目录（可选）', type: 'text', placeholder: 'D:\\OnmyojiAutoScript', hint: '填了就自动读 config/deploy.yaml 的 WebuiHost / WebuiPort，也用于找 oasc.ps1' },
-    { key: 'target', label: '通知发给谁', type: 'text', placeholder: '留空 = 主人私聊', hint: '可填 private:QQ 或 group:群号；留空发主人私聊' },
+    { key: 'target', label: 'OAS 聊天（通知 + 命令）', type: 'text', placeholder: '留空 = 主人私聊', hint: '可填 private:QQ 或 group:群号。通知只发这里；/oas 命令和自然语言也只在这个聊天里生效' },
     { key: 'mode', label: '通知口吻', type: 'select', options: [{ value: 'direct', label: '直发原文' }, { value: 'persona', label: '人设转述' }], hint: '人设转述会多等模型几秒；失败自动回退原文' },
     { key: 'instances', label: '只接收这些实例（可选）', type: 'textarea', placeholder: '御魂1\n御魂2', hint: '一行一个；留空接收全部实例。实例名以 OAS /config_list 为准' },
     { key: 'dedupeSec', label: '去重窗口（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '同一 eventId/签名在这个时间内重复出现就跳过，默认 120' },
@@ -360,6 +360,15 @@ export default {
       if (/^(private|group):/.test(t)) return t
       if (/^\d{5,}$/.test(t)) return `private:${t}`
       return ownerQQ() ? `private:${ownerQQ()}` : ''
+    }
+
+    // 通知、命令、自然语言共用一个聊天范围：配了 target 就只在那里用，留空回退主人私聊。
+    // 没有 chatId 的调用（面板/内部）不受限，方便测试和调试。
+    function inScope(msg) {
+      const to = targetChatId()
+      const chatId = String(msg?.chatId || '')
+      if (!to || !chatId) return true
+      return chatId === to
     }
 
     function readDeploy(file) {
@@ -831,6 +840,7 @@ export default {
     }
 
     async function handleCommand(arg, msg = {}) {
+      if (!inScope(msg)) return ''
       const parts = String(arg || '').trim().split(/\s+/).filter(Boolean)
       const cmd = String(parts.shift() || 'help').toLowerCase()
       const meta = { chatId: msg.chatId || '', userId: msg.userId || '' }
@@ -865,9 +875,10 @@ export default {
       run: (arg, msg) => handleCommand(arg, msg),
     })
 
-    // 主人私聊里的自然语言查询：接管但不写聊天流水（noMemory）。
+    // 主人私聊或指定群里的自然语言查询：接管但不写聊天流水（noMemory）。
     api.on('message', async (msg) => {
-      if (!msg || msg.kind !== 'private' || !api.isOwner(msg.userId)) return false
+      if (!msg || !api.isOwner(msg.userId)) return false
+      if (!inScope(msg)) return false
       const text = String(msg.text || '').trim()
       if (!/\boas\b/i.test(text)) return false
       let reply = ''

@@ -25,7 +25,7 @@
 
 ## 0.1 已确认的决定（2026-12-06）
 
-1. **通知目标可配置**：默认发主人私聊，模块提供目标选择。
+1. **通知目标和交互范围可配置**：通知、`/oas` 命令、自然语言查询共用一个「OAS 聊天」。默认主人私聊；填 `group:群号` 就只在该群生效。当前本机使用群 `<群号>`。
 2. **黑名单机制**：主人看到误报后说「这个不用报了」，RimBot 自动纳入黑名单，后续同类不再推送；默认只忽略完全相同的签名，**不过期**。
 3. **控制完全开放**：`oas` / `oasc` 全部子命令都支持，包括 `oas run`；但只有主人显式说明才执行，禁止 RimBot 自主滥用。
 4. **二次确认默认关闭**：机制开发，但默认不启用；后续发现某些操作需要时再按命令类型开启。确认方式选 A（QQ 两步确认）。
@@ -129,7 +129,7 @@ OAS 异常/业务节点
               ├─ 黑名单/降噪/分级/合并
               ├─ 写入 alerts.jsonl（不进记忆）
               ├─ 用人设转述（可选，失败回落原文）
-              └─ sendText('private:<ownerQQ>', ...)
+              └─ sendText(<OAS 聊天>, ...)   // 默认 private:<ownerQQ>，可改 group:<群号>
 
 主人 QQ
   └─ RimBot 对话 / 命令 / 工具
@@ -143,7 +143,7 @@ OAS 异常/业务节点
 
 ### 3.1 目标与模式
 
-- 通知目标可配置：主人私聊（默认）、指定群、或按实例分流。
+- 通知目标可配置：主人私聊（默认）或指定群；该聊天同时是 `/oas` 命令和自然语言查询的唯一生效范围。
 - 两种发送方式：
   1. **直接转发**：原始 `title + content` 加统一前缀后发送。可靠，不依赖模型。
   2. **人设转述**：规则层先降噪，再用 `api.think` / `api.ask` 让她用自己的口气说。
@@ -385,7 +385,7 @@ OAS 没有真正的暂停：
 
 - OAS 项目路径（自动探测，可覆盖）、后端地址/端口（从 `config/deploy.yaml` 读 `WebuiPort`，可覆盖）。
 - 实例范围：默认全部配置实例，可选白名单。
-- 通知目标：主人私聊 / 指定群 / 按实例分流。
+- OAS 聊天：主人私聊 / 指定群（通知、命令、自然语言共用；留空 = 主人私聊）。
 - 通知模式：直发 / 摘要 / 人设转述。
 - 去重窗口、合并窗口、重复升级阈值。
 - 静默时段（仅对低优先级）。
@@ -427,7 +427,7 @@ OAS 没有真正的暂停：
 ### 6.3 本机联调记录（2026-12-06）
 
 - OAS 后端 `127.0.0.1:22288` 运行中；`GET /config_list` 返回 5 个字符串实例名（大号早起 / 小号早起 / 御魂1 / 御魂2 / 御魂3），`GET /home/status` 返回 `ok=true`、`progress` 字段存在（未跑任务时为 `null`）。
-- RimBot 面板配置：`ext.oas-notify.oasDir = <OAS 目录>`（读 `config/deploy.yaml` 得 `127.0.0.1:22288`，并用于定位 `oasc.ps1`）；`baseUrl` 留空；`target` 留空 = 主人私聊。
+- RimBot 面板配置：`ext.oas-notify.oasDir = <OAS 目录>`（读 `config/deploy.yaml` 得 `127.0.0.1:22288`，并用于定位 `oasc.ps1`）；`baseUrl` 留空；`target = group:<群号>`（OAS 通知、命令、自然语言都只在这个群）。
 - 测试实例：`御魂1` 的 `script.error.notify_enable = true`，`notify_config` custom `url` 改为 `http://<面板地址>/aurabot/api/ext/oas-notify/notify`（原 `127.0.0.1:8866/onepush` 已无监听）。
 - 端到端：`POST /aurabot/api/ext/oas-notify/notify` 返回 `{ok:true,action:"send"}`，`alerts.jsonl` 写入 `#a1`；当天 `chatlog/*.jsonl` 未新增测试文本（告警走 `sendText`，不落流水）。
 - 控制入口：按模块同款参数调用 `powershell -NoProfile -ExecutionPolicy Bypass -File <OAS目录>/deploy/launcher/oasc.ps1 stop 御魂1`，`exit=0`、输出「御魂1 未运行，跳过」，与反馈第 14.1 节一致。
@@ -607,7 +607,7 @@ P1 验收：OAS 异常能在 QQ 收到；误报能加入黑名单；聊天流水
 
 已确认：
 
-- 通知目标可配置，默认主人私聊。
+- 通知目标和交互范围可配置，默认主人私聊；当前本机把 OAS 聊天设为群 `<群号>`。
 - 黑名单默认只忽略「完全相同的签名」，不过期。
 - 二次确认选 A（QQ 两步确认），机制实现但默认关闭。
 - `oas run` 包含在开放范围，确认按需开启。
@@ -666,3 +666,4 @@ RimBot：
 - 2026-12-06：P1 实现。核心 `message` 钩子支持 `{ handled: true, noMemory: true }`；新增 `extensions/oas-notify`（webhook、去重/升级/合并、黑名单、`/oas status|errors|mute|unmute|blacklist`、状态查询、面板、README、离线测试）；安装到用户模块副本并做只读冒烟。
 - 2026-12-06：RimBot 侧 P2 实现。主动观察 `RUNNING → WARNING/INACTIVE`、`/oas start|stop|restart` 调 `oasc` + `actions.jsonl` 审计、二次确认（默认关）、行为记忆 `off/daily/each`（默认 23:50 汇总）、`progress` 容错展示；高风险命令未开放。
 - 2026-12-06：OAS P2 完成并本机联调。`/home/status` 的 `instances[].progress`（Exploration / RealmRaid 的 `battles {started,won,lost}`）已可用；面板填入 OAS 目录、`御魂1` custom URL 指向 RimBot、测试通知送达且未污染聊天流水；`oasc stop` 入口验证通过；真实 `progress.battles` 增长待启动 MuMu 跑任务。
+- 2026-12-06：通知、命令、自然语言统一到 `target`（OAS 聊天）。当前改用群 `<群号>`：通知只发该群，`/oas` 命令和自然语言也只在该群生效；仍支持 `private:QQ` 或留空回退主人私聊。
