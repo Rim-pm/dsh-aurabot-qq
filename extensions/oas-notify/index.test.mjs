@@ -4,20 +4,46 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { EventEmitter } from 'node:events'
 import mod, {
   normalizePayload,
   decideAlert,
   matchBlacklist,
+  buildWatchAlert,
+  summarizeActions,
+  parseControl,
   formatStatus,
   formatErrors,
+  formatActions,
 } from './index.mjs'
 
 const DEFAULTS = {
   baseUrl: '', oasDir: '', target: '', mode: 'direct', instances: '',
   dedupeSec: 120, mergeSec: 0, escalateCount: 3, quietFrom: '', quietTo: '',
+  watchSec: 60, watchRecover: true, memoryMode: 'daily', summaryAt: '23:50',
+  confirmControl: false, oascScript: '', oascShell: '', controlTimeoutSec: 60,
 }
 
-function makeHost({ settings = {}, config = { ownerQQ: '10001' } } = {}) {
+function fakeSpawn(result = { code: 0, stdout: 'ok', stderr: '' }) {
+  const calls = []
+  const fn = (command, args) => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.kill = () => {}
+    calls.push({ command, args })
+    setImmediate(() => {
+      if (result.stdout) child.stdout.emit('data', result.stdout)
+      if (result.stderr) child.stderr.emit('data', result.stderr)
+      child.emit('close', result.code)
+    })
+    return child
+  }
+  fn.calls = calls
+  return fn
+}
+
+function makeHost({ settings = {}, config = { ownerQQ: '10001' }, spawn: spawnFn } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'oas-notify-test-'))
   const st = { ...DEFAULTS, ...settings }
   const reg = { commands: [], routes: new Map(), events: {}, later: [], every: [] }
@@ -40,6 +66,7 @@ function makeHost({ settings = {}, config = { ownerQQ: '10001' } } = {}) {
     every: (ms, fn) => { reg.every.push({ ms, fn }); return () => {} },
     later: (ms, fn) => { reg.later.push({ ms, fn }); return () => {} },
     sendText: async (chatId, text) => { sent.push({ chatId, text }) },
+    spawn: spawnFn,
     isOwner: (u) => String(u) === String(config.ownerQQ),
     ask: async (opts) => { asks.push(opts); return '人设转述' },
     use: () => ({ add: (x) => memoryWrites.push(x), addEvent: (x) => memoryWrites.push(x) }),
@@ -200,7 +227,7 @@ test('合并窗口：多条先排队，flush 后合成一条', async () => {
   await exp.handleNotify({ content: '第一条', instance: '御魂1', kind: 'error', eventId: 'e1' })
   await exp.handleNotify({ content: '第二条', instance: '御魂1', kind: 'warning', eventId: 'e2' })
   assert.equal(sent.length, 0)
-  assert.equal(reg.later.length, 1)
+  assert.equal(reg.later.filter((x) => x.ms === 10_000).length, 1)
   await exp.flush()
   assert.equal(sent.length, 1)
   assert.match(sent[0].text, /御魂1 · 2 条/)
@@ -221,4 +248,136 @@ test('自然语言查询返回 noMemory，群聊和非主人不接管', async ()
   assert.equal(await handler({ kind: 'group', userId: '10001', chatId: 'group:555', text: 'OAS 状态' }), false)
   assert.equal(await handler({ kind: 'private', userId: '10002', chatId: 'private:10002', text: 'OAS 状态' }), false)
   assert.equal(await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: '今天吃什么' }), false)
+})
+
+// ---------- P2：主动观察 / 控制 / 行为记忆 ----------
+
+test('buildWatchAlert：首次不报、运行中变异常/未运行要报、恢复可选', () => {
+  assert.equal(buildWatchAlert('御魂1', null, { state: 'running' }, 1000), null)
+  const down = buildWatchAlert('御魂1', { state: 'running' }, { state: 'warning', runningTask: 'Orochi' }, 1000)
+  assert.equal(down.kind, 'error')
+  assert.match(down.eventId, /oas-watch-御魂1-warning/)
+  assert.match(down.content, /任务 Orochi/)
+  const dead = buildWatchAlert('御魂1', { state: 'running' }, { state: 'inactive' }, 2000)
+  assert.equal(dead.kind, 'fatal')
+  const back = buildWatchAlert('御魂1', { state: 'inactive' }, { state: 'running', runningTask: 'Orochi' }, 3000)
+  assert.equal(back.kind, 'info')
+  assert.match(back.content, /恢复了/)
+  assert.equal(buildWatchAlert('御魂1', { state: 'inactive' }, { state: 'running' }, 3000, { recover: false }), null)
+})
+
+test('applyWatch：第一次只建基线，第二次变化才发，恢复也发', async () => {
+  const { exp, sent } = makeHost()
+  await exp.applyWatch({ instances: [{ name: '御魂1', state: 'running', runningTask: 'Orochi' }] }, 1000)
+  assert.equal(sent.length, 0)
+  await exp.applyWatch({ instances: [{ name: '御魂1', state: 'warning', runningTask: 'Orochi' }] }, 2000)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /从运行中变成异常/)
+  await exp.applyWatch({ instances: [{ name: '御魂1', state: 'running', runningTask: 'Orochi' }] }, 3000)
+  assert.equal(sent.length, 2)
+  assert.match(sent[1].text, /恢复了/)
+})
+
+test('summarizeActions：只数成功动作，文本不出现实例名', () => {
+  const text = summarizeActions([
+    { action: 'start', ok: true, at: 1 },
+    { action: 'stop', ok: true, at: 2 },
+    { action: 'restart', ok: false, at: 3 },
+  ])
+  assert.match(text, /启动了 1 次/)
+  assert.match(text, /停止了 1 次/)
+  assert.doesNotMatch(text, /重启/)
+  assert.doesNotMatch(text, /御魂/)
+  assert.equal(summarizeActions([{ action: 'start', ok: false, at: 1 }]), '')
+})
+
+test('parseControl：只认 start/stop/restart，实例列表可空', () => {
+  assert.deepEqual(parseControl(['start', '御魂1']), { action: 'start', instances: ['御魂1'] })
+  assert.deepEqual(parseControl(['restart', '御魂1', '御魂2']).instances, ['御魂1', '御魂2'])
+  assert.equal(parseControl(['start']).instances.length, 0)
+  assert.equal(parseControl(['rm', '御魂1']), null)
+})
+
+test('控制：校验 /config_list、写审计、memory each', async () => {
+  const spawnFn = fakeSpawn()
+  const host = makeHost({ settings: { memoryMode: 'each' }, spawn: spawnFn })
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['御魂1', '御魂2'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    const msg = { chatId: 'private:10001', userId: '10001' }
+    const out = await host.exp.handleCommand('start 御魂1', msg)
+    assert.match(out, /御魂1：启动完成/)
+    assert.deepEqual(spawnFn.calls[0].args, ['start', '御魂1'])
+    const actions = host.exp.actions()
+    assert.equal(actions.length, 1)
+    assert.equal(actions[0].action, 'start')
+    assert.equal(actions[0].ok, true)
+    assert.equal(host.memoryWrites.length, 1)
+    assert.match(host.memoryWrites[0].text, /启动了一个游戏脚本/)
+
+    const bad = await host.exp.handleCommand('stop 不存在', msg)
+    assert.match(bad, /没有这些实例/)
+    assert.equal(host.exp.actions().length, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('控制：二次确认默认关，打开后要 confirm', async () => {
+  const spawnFn = fakeSpawn()
+  const host = makeHost({ settings: { confirmControl: true }, spawn: spawnFn })
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['御魂1'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    const msg = { chatId: 'private:10001', userId: '10001' }
+    const ask = await host.exp.handleCommand('stop 御魂1', msg)
+    assert.match(ask, /\/oas confirm \d+/)
+    assert.equal(spawnFn.calls.length, 0)
+    const token = host.exp.state.pendingConfirm.token
+    const done = await host.exp.handleCommand(`confirm ${token}`, msg)
+    assert.match(done, /御魂1：停止完成/)
+    assert.equal(spawnFn.calls.length, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('每日汇总：到点写一条，同一天不重复', async () => {
+  const spawnFn = fakeSpawn()
+  const host = makeHost({ settings: { memoryMode: 'daily', summaryAt: '00:00' }, spawn: spawnFn })
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['御魂1'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    await host.exp.handleCommand('start 御魂1', { chatId: 'private:10001', userId: '10001' })
+    const text = await host.exp.tickSummary(Date.now())
+    assert.match(text, /今天帮主人启动了 1 次游戏脚本/)
+    assert.equal(host.memoryWrites.length, 1)
+    assert.equal(await host.exp.tickSummary(Date.now()), '')
+    assert.equal(host.memoryWrites.length, 1)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('formatStatus：有 progress 就显示场次/胜负，没有就跳过', () => {
+  const text = formatStatus({
+    ok: true,
+    instances: [{ name: '御魂1', state: 'running', progress: { battles: { started: 42, won: 40, lost: 2 } } }],
+  })
+  assert.match(text, /进度：场次 42 · 胜 40 · 负 2/)
+  assert.doesNotMatch(formatStatus({ ok: true, instances: [{ name: '御魂1', state: 'running' }] }), /进度：/)
+})
+
+test('formatActions：最近控制记录', () => {
+  const text = formatActions([{ id: 'c1', action: 'start', instance: '御魂1', ok: true, at: 1 }])
+  assert.match(text, /#c1 start · 御魂1 · 成功/)
 })

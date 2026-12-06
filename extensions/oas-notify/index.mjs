@@ -1,23 +1,27 @@
-// OAS 联动扩展：接住 OAS 的通知、查只读状态、用黑名单降噪。
+// OAS 联动扩展：接住 OAS 的通知、查只读状态、用黑名单降噪、主动观察、受控执行。
 //
 // 记忆边界（docs/OAS-INTEGRATION.md §7）：
 //   · 告警一律走 api.sendText()，只发送、不写聊天流水；
 //   · 自然语言查询返回 { handled: true, noMemory: true }，宿主跳过 logIncoming()；
-//   · 不调用 memory.add / addEvent，报错文本不进记忆库。
+//   · 报错文本不进记忆库；只有控制成功后的「行为」可以按 memoryMode 写入。
 //
 // 数据文件（api.dataDir）：
 //   alerts.jsonl    每条收到的告警（含被去重/黑名单忽略的）
+//   actions.jsonl   控制审计（start/stop/restart）
 //   blacklist.json  黑名单
-//   state.json      去重窗口、序号、最近一条告警
+//   state.json      去重窗口、状态快照、待确认操作、最近一条告警
 
+import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const KINDS = new Set(['fatal', 'error', 'warning', 'info'])
 const KIND_LABEL = { fatal: '致命', error: '错误', warning: '警告', info: '消息' }
 const STATE_LABEL = { inactive: '未运行', running: '运行中', warning: '异常', updating: '更新中' }
+const CONTROL_ACTIONS = new Set(['start', 'stop', 'restart'])
 const MAX_TEXT = 2000
 const MAX_ALERTS = 1000
+const MAX_ACTIONS = 2000
 
 function clean(value, max = MAX_TEXT) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
@@ -54,6 +58,12 @@ function readJsonl(file) {
   } catch (error) {
     return []
   }
+}
+
+const pad2 = (n) => String(n).padStart(2, '0')
+function dayKey(ms = Date.now()) {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 }
 
 /** 没带 kind 时按文字猜一个，宁可标 error 也别把致命错误当普通消息。 */
@@ -108,6 +118,60 @@ export function decideAlert(recent, alert, { now = Date.now(), dedupeSec = 120, 
   return { action: 'send', rec: { count: 0, firstAt: now, lastAt: now, lastSentAt: now, escalated: false } }
 }
 
+/** 状态变化 → 主动告警。第一次看到实例（prev 为空）不报；恢复默认报 info。 */
+export function buildWatchAlert(name, prev, next, now = Date.now(), { recover = true } = {}) {
+  if (!prev || !next) return null
+  const wasRunning = prev.state === 'running'
+  const isDown = next.state === 'warning' || next.state === 'inactive'
+  if (wasRunning && isDown) {
+    const task = next.runningTask || prev.runningTask || ''
+    return {
+      title: `${name} ${STATE_LABEL[next.state] || next.state}`,
+      content: `${name} 从运行中变成${STATE_LABEL[next.state] || next.state}${task ? '（任务 ' + task + '）' : ''}。`,
+      instance: name,
+      task,
+      kind: next.state === 'warning' ? 'error' : 'fatal',
+      eventId: `oas-watch-${name}-${next.state}-${next.startedAt || now}`,
+      at: now,
+    }
+  }
+  if (recover && (prev.state === 'warning' || prev.state === 'inactive') && next.state === 'running') {
+    return {
+      title: `${name} 恢复了`,
+      content: `${name} 已经恢复了，正在运行${next.runningTask ? '（任务 ' + next.runningTask + '）' : ''}。`,
+      instance: name,
+      task: next.runningTask || '',
+      kind: 'info',
+      eventId: `oas-watch-${name}-recover-${next.startedAt || now}`,
+      at: now,
+    }
+  }
+  return null
+}
+
+/** 控制审计的每日汇总：只数成功的 start/stop/restart，不写实例名和报错。 */
+export function summarizeActions(rows, day = '') {
+  const counts = { start: 0, stop: 0, restart: 0 }
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || !row.ok) continue
+    if (day && dayKey(num(row.at, 0)) !== day) continue
+    if (CONTROL_ACTIONS.has(row.action)) counts[row.action]++
+  }
+  const parts = []
+  if (counts.start) parts.push(`启动了 ${counts.start} 次`)
+  if (counts.stop) parts.push(`停止了 ${counts.stop} 次`)
+  if (counts.restart) parts.push(`重启了 ${counts.restart} 次`)
+  return parts.length ? `今天帮主人${parts.join('，')}游戏脚本。` : ''
+}
+
+/** `/oas start|stop|restart 御魂1 御魂2` → 动作 + 实例列表。 */
+export function parseControl(parts) {
+  const action = String(parts?.[0] || '').toLowerCase()
+  if (!CONTROL_ACTIONS.has(action)) return null
+  const instances = (parts.slice(1) || []).map((x) => clean(x, 80)).filter(Boolean)
+  return { action, instances }
+}
+
 function fmtElapsed(sec) {
   const s = Math.max(0, Math.floor(num(sec, 0)))
   if (s < 60) return `${s} 秒`
@@ -145,6 +209,15 @@ export function formatStatus(json) {
     if (num(it.elapsedSec, 0) > 0) bits.push('已跑 ' + fmtElapsed(it.elapsedSec))
     if (it.nextRun) bits.push('下次 ' + clean(it.nextRun, 80))
     lines.push('- ' + bits.join(' · '))
+    const p = it.progress && typeof it.progress === 'object' ? it.progress : null
+    if (p) {
+      const battles = p.battles && typeof p.battles === 'object' ? p.battles : {}
+      const stats = []
+      if (num(battles.started, 0) > 0) stats.push('场次 ' + num(battles.started, 0))
+      if (num(battles.won, 0) > 0) stats.push('胜 ' + num(battles.won, 0))
+      if (num(battles.lost, 0) > 0) stats.push('负 ' + num(battles.lost, 0))
+      if (stats.length) lines.push('  进度：' + stats.join(' · '))
+    }
     if (it.lastError && typeof it.lastError === 'object') {
       const err = it.lastError
       lines.push(`  最近错误：${KIND_LABEL[err.kind] || clean(err.kind, 40) || '错误'} · ${clean(err.task, 80) || '—'} · ${clean(err.message, 160) || '—'}`)
@@ -161,6 +234,13 @@ export function formatErrors(rows, all = false) {
     const head = `#${r.id || '?'} ${KIND_LABEL[r.kind] || clean(r.kind, 40) || '消息'} · ${clean(r.instance, 80) || 'OAS'}${r.task ? ' · ' + clean(r.task, 80) : ''} · ${timeText(r.at)}`
     return head + '\n  ' + (clean(r.content, 200) || clean(r.title, 200) || '（没有内容）')
   }).join('\n')
+}
+
+/** actions.jsonl 的最近控制记录。 */
+export function formatActions(rows) {
+  const list = (Array.isArray(rows) ? rows : []).slice(-10).reverse()
+  if (!list.length) return '还没有控制记录。'
+  return list.map((r) => `#${r.id || '?'} ${r.action || '?'} · ${r.instance || '?'} · ${r.ok ? '成功' : '失败'} · ${timeText(r.at)}${r.message ? '\n  ' + clean(r.message, 160) : ''}`).join('\n')
 }
 
 /** 给 OAS 侧看的原始通知文本（直接模式）。 */
@@ -186,13 +266,17 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)))
+}
+
 /** @type {import('../../src/modules/aurabot').AurabotModule} */
 export default {
   id: 'oas-notify',
   name: 'OAS 联动',
-  version: '0.1.0',
+  version: '0.2.0',
   api: 1,
-  description: '接收 OAS 通知、查询实例状态、用黑名单降噪；告警不进聊天流水和记忆',
+  description: '接收 OAS 通知、查询实例状态、用黑名单降噪、主动观察状态、受控启停；告警不进聊天流水和记忆',
   panel: 'panel.js',
   defaults: {
     baseUrl: '',
@@ -205,10 +289,18 @@ export default {
     escalateCount: 3,
     quietFrom: '',
     quietTo: '',
+    watchSec: 60,
+    watchRecover: true,
+    memoryMode: 'daily',
+    summaryAt: '23:50',
+    confirmControl: false,
+    oascScript: '',
+    oascShell: '',
+    controlTimeoutSec: 60,
   },
   settings: [
     { key: 'baseUrl', label: 'OAS 地址', type: 'text', placeholder: 'http://127.0.0.1:22288', hint: '留空就读下面的 OAS 目录里的 config/deploy.yaml；都没有就用 127.0.0.1:22288' },
-    { key: 'oasDir', label: 'OAS 项目目录（可选）', type: 'text', placeholder: 'D:\\OnmyojiAutoScript', hint: '填了就自动读 config/deploy.yaml 的 WebuiHost / WebuiPort' },
+    { key: 'oasDir', label: 'OAS 项目目录（可选）', type: 'text', placeholder: 'D:\\OnmyojiAutoScript', hint: '填了就自动读 config/deploy.yaml 的 WebuiHost / WebuiPort，也用于找 oasc.ps1' },
     { key: 'target', label: '通知发给谁', type: 'text', placeholder: '留空 = 主人私聊', hint: '可填 private:QQ 或 group:群号；留空发主人私聊' },
     { key: 'mode', label: '通知口吻', type: 'select', options: [{ value: 'direct', label: '直发原文' }, { value: 'persona', label: '人设转述' }], hint: '人设转述会多等模型几秒；失败自动回退原文' },
     { key: 'instances', label: '只接收这些实例（可选）', type: 'textarea', placeholder: '御魂1\n御魂2', hint: '一行一个；留空接收全部实例。实例名以 OAS /config_list 为准' },
@@ -217,16 +309,26 @@ export default {
     { key: 'escalateCount', label: '重复几次升级', type: 'number', min: 1, max: 20, step: 1, hint: '去重窗口内重复到这个次数，额外提醒一次，默认 3' },
     { key: 'quietFrom', label: '静默开始（HH:MM）', type: 'text', placeholder: '23:00', hint: '只压 warning/info；fatal/error 不受影响。两个都填才生效' },
     { key: 'quietTo', label: '静默结束（HH:MM）', type: 'text', placeholder: '08:00' },
+    { key: 'watchSec', label: '主动观察间隔（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '轮询 /home/status，运行中变成异常/未运行就提醒；0 = 关。默认 60' },
+    { key: 'watchRecover', label: '恢复运行时也说一声', type: 'switch', hint: '异常/未运行恢复成运行中时发一条 info' },
+    { key: 'memoryMode', label: '行为记忆', type: 'select', options: [{ value: 'off', label: '不记' }, { value: 'daily', label: '每日汇总' }, { value: 'each', label: '每次记一条' }], hint: '只记「帮主人启动/停止/重启了游戏脚本」，不记实例名和报错' },
+    { key: 'summaryAt', label: '每日汇总时间（HH:MM）', type: 'text', placeholder: '23:50' },
+    { key: 'confirmControl', label: '控制前二次确认', type: 'switch', hint: '默认关；开着时先回确认码，30 秒内发 /oas confirm <码> 才执行' },
+    { key: 'oascScript', label: 'oasc 脚本路径（可选）', type: 'text', placeholder: '自动找 <OAS 目录>/deploy/launcher/oasc.ps1', hint: '留空就自动找；找不到时回退到 PATH 里的 oasc' },
+    { key: 'oascShell', label: '运行 oasc 的 shell（可选）', type: 'text', placeholder: 'Windows 默认 powershell，其他默认 pwsh', hint: '只有用 .ps1 时才需要' },
+    { key: 'controlTimeoutSec', label: '控制命令超时（秒）', type: 'number', min: 5, max: 600, step: 5 },
   ],
 
   setup(api) {
     const stateFile = api.dataDir('state.json')
     const alertsFile = api.dataDir('alerts.jsonl')
+    const actionsFile = api.dataDir('actions.jsonl')
     const blackFile = api.dataDir('blacklist.json')
-    const state = loadJson(stateFile, { seq: 0, blSeq: 0, recent: {}, lastAlert: null })
+    const state = loadJson(stateFile, { seq: 0, blSeq: 0, actSeq: 0, recent: {}, lastAlert: null, watch: {}, lastWatchAt: 0, lastSummaryDay: '', pendingConfirm: null })
     const black = loadJson(blackFile, { items: [] })
     if (!Array.isArray(black.items)) black.items = []
     if (!state.recent || typeof state.recent !== 'object') state.recent = {}
+    if (!state.watch || typeof state.watch !== 'object') state.watch = {}
     let pending = []
     let flushTimer = null
 
@@ -247,6 +349,10 @@ export default {
 
     function readAlerts() {
       return readJsonl(alertsFile)
+    }
+
+    function readActions() {
+      return readJsonl(actionsFile)
     }
 
     function targetChatId() {
@@ -278,19 +384,27 @@ export default {
       return 'http://127.0.0.1:22288'
     }
 
-    async function fetchStatus() {
+    async function fetchJson(path, timeoutMs = 5000) {
       let res
       try {
-        res = await fetch(baseUrl() + '/home/status', {
-          signal: AbortSignal.timeout(5000),
-          headers: { 'user-agent': 'aurabot-oas-notify/0.1' },
+        res = await fetch(baseUrl() + path, {
+          signal: AbortSignal.timeout(timeoutMs),
+          headers: { 'user-agent': 'aurabot-oas-notify/0.2' },
         })
       } catch (error) {
         const cause = error.cause?.code || error.cause?.message
         throw new Error(cause ? `${error.message}（${cause}）` : error.message)
       }
-      if (!res.ok) throw new Error(`OAS /home/status HTTP ${res.status}`)
+      if (!res.ok) throw new Error(`OAS ${path} HTTP ${res.status}`)
       return res.json()
+    }
+
+    const fetchStatus = () => fetchJson('/home/status')
+
+    async function fetchConfigList() {
+      const j = await fetchJson('/config_list')
+      const list = Array.isArray(j) ? j : (Array.isArray(j?.list) ? j.list : [])
+      return list.map((x) => (typeof x === 'string' ? clean(x, 80) : clean(x?.name || x?.config_name || '', 80))).filter(Boolean)
     }
 
     function allowedInstance(name) {
@@ -334,6 +448,17 @@ export default {
         try { writeFileSync(alertsFile, all.slice(-MAX_ALERTS).map((r) => JSON.stringify(r)).join('\n') + '\n') } catch (error) {}
       }
       return row
+    }
+
+    function recordAction(row) {
+      state.actSeq = num(state.actSeq, 0) + 1
+      const out = { id: 'c' + state.actSeq, ...row }
+      appendJsonl(actionsFile, out)
+      const all = readActions()
+      if (all.length > MAX_ACTIONS) {
+        try { writeFileSync(actionsFile, all.slice(-MAX_ACTIONS).map((r) => JSON.stringify(r)).join('\n') + '\n') } catch (error) {}
+      }
+      return out
     }
 
     async function sendText(text) {
@@ -444,6 +569,204 @@ export default {
       return { ok: true, id: row.id, action: decision.action }
     }
 
+    // ---------- 主动观察 ----------
+
+    async function applyWatch(json, now = Date.now()) {
+      const list = Array.isArray(json?.instances) ? json.instances : []
+      const alerts = []
+      for (const it of list) {
+        if (!it || !clean(it.name, 80)) continue
+        const name = clean(it.name, 80)
+        const prev = state.watch[name]
+        const next = {
+          state: clean(it.state, 40),
+          runningTask: clean(it.runningTask, 80),
+          startedAt: num(it.startedAt, 0),
+          at: now,
+        }
+        const payload = buildWatchAlert(name, prev, next, now, { recover: settings().watchRecover !== false })
+        if (payload) alerts.push(payload)
+        state.watch[name] = next
+      }
+      state.lastWatchAt = now
+      saveState()
+      for (const payload of alerts) await handleNotify(payload)
+      return alerts
+    }
+
+    async function tickWatch(now = Date.now()) {
+      const sec = num(settings().watchSec, 60)
+      if (sec <= 0) return []
+      if (num(state.lastWatchAt, 0) && now - num(state.lastWatchAt, 0) < sec * 1000) return []
+      let json
+      try {
+        json = await fetchStatus()
+      } catch (error) {
+        api.log.debug('OAS 状态轮询失败：', error.message)
+        return []
+      }
+      return applyWatch(json, now)
+    }
+
+    // ---------- 受控执行 ----------
+
+    function oascInvocation() {
+      const script = clean(settings().oascScript, 500)
+      const dir = clean(settings().oasDir, 500)
+      const file = script || (dir ? join(dir, 'deploy', 'launcher', 'oasc.ps1') : '')
+      const shell = clean(settings().oascShell, 200) || (process.platform === 'win32' ? 'powershell' : 'pwsh')
+      if (file && existsSync(file)) return { command: shell, prefix: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file] }
+      return { command: 'oasc', prefix: [] }
+    }
+
+    function runOasc(args) {
+      const spawnFn = api.spawn || spawn
+      const inv = oascInvocation()
+      const timeoutMs = Math.max(5, num(settings().controlTimeoutSec, 60)) * 1000
+      return new Promise((resolve) => {
+        let out = ''
+        let err = ''
+        let child
+        try {
+          child = spawnFn(inv.command, [...inv.prefix, ...args], { windowsHide: true, env: process.env })
+        } catch (error) {
+          return resolve({ ok: false, code: -1, message: error.message, stdout: '', stderr: '' })
+        }
+        let done = false
+        const finish = (result) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          resolve(result)
+        }
+        const timer = setTimeout(() => {
+          try { child.kill?.() } catch (error) {}
+          finish({ ok: false, code: -1, message: '控制命令超时', stdout: out, stderr: err })
+        }, timeoutMs)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        child.stdout?.on('data', (d) => { out += d })
+        child.stderr?.on('data', (d) => { err += d })
+        child.on?.('error', (error) => finish({ ok: false, code: -1, message: error.message, stdout: out, stderr: err }))
+        child.on?.('close', (code) => finish({
+          ok: code === 0,
+          code,
+          message: (err || out || '').trim().slice(-800),
+          stdout: out,
+          stderr: err,
+        }))
+      })
+    }
+
+    async function control(action, instances, meta = {}) {
+      if (!instances.length) return '要操作哪个实例？例如 /oas start 御魂1'
+      let names
+      try {
+        names = await fetchConfigList()
+      } catch (error) {
+        return `先确认实例名：查不到 /config_list（${error.message}）`
+      }
+      const bad = instances.filter((name) => !names.includes(name))
+      if (bad.length) return `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`
+
+      const lines = []
+      for (const name of instances) {
+        const before = state.watch?.[name]?.state || ''
+        let ok = false
+        let message = ''
+        if (action === 'restart') {
+          const stop = await runOasc(['stop', name])
+          if (!stop.ok) {
+            message = '停止失败：' + stop.message
+          } else {
+            await sleep(1000)
+            const start = await runOasc(['start', name])
+            ok = start.ok
+            message = start.ok ? '重启完成' : '启动失败：' + start.message
+          }
+        } else {
+          const r = await runOasc([action, name])
+          ok = r.ok
+          message = r.ok ? (action === 'start' ? '启动完成' : '停止完成') : r.message
+        }
+        recordAction({
+          at: Date.now(),
+          chatId: clean(meta.chatId, 80),
+          userId: clean(meta.userId, 80),
+          action,
+          instance: name,
+          before,
+          ok,
+          message,
+        })
+        if (ok) {
+          state.watch[name] = { ...(state.watch[name] || {}), state: action === 'stop' ? 'inactive' : 'running', at: Date.now() }
+        }
+        lines.push(`${name}：${message}`)
+        if (ok && String(settings().memoryMode) === 'each') rememberAction(action)
+      }
+      saveState()
+      return lines.join('\n')
+    }
+
+    function rememberAction(action) {
+      const memory = api.use('memory')
+      if (!memory?.addEvent) return
+      const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
+      try {
+        memory.addEvent({ text: `帮主人${label}了一个游戏脚本。`, tags: ['oas', '日常'], importance: 0.4 })
+      } catch (error) {
+        api.log.warn('OAS 行为记忆写入失败：', error.message)
+      }
+    }
+
+    async function tickSummary(now = Date.now()) {
+      if (String(settings().memoryMode || 'daily') !== 'daily') return ''
+      const at = parseHM(settings().summaryAt) ?? (23 * 60 + 50)
+      const d = new Date(now)
+      if (d.getHours() * 60 + d.getMinutes() < at) return ''
+      const today = dayKey(now)
+      if (state.lastSummaryDay === today) return ''
+      const text = summarizeActions(readActions(), today)
+      state.lastSummaryDay = today
+      saveState()
+      if (!text) return ''
+      const memory = api.use('memory')
+      if (!memory?.addEvent) return ''
+      try {
+        memory.addEvent({ text, tags: ['oas', '日常'], importance: 0.4 })
+      } catch (error) {
+        api.log.warn('OAS 每日汇总写入失败：', error.message)
+        return ''
+      }
+      return text
+    }
+
+    function pendingConfirmOf(action, instances, meta) {
+      const token = String(Date.now()).slice(-6)
+      state.pendingConfirm = { token, action, instances, at: Date.now(), chatId: clean(meta.chatId, 80), userId: clean(meta.userId, 80) }
+      saveState()
+      const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
+      return `要${label} ${instances.join('、')}？30 秒内发 /oas confirm ${token}`
+    }
+
+    function takeConfirm(token, meta) {
+      const p = state.pendingConfirm
+      if (!p) return { error: '没有待确认的操作。' }
+      if (Date.now() - num(p.at, 0) > 30_000) {
+        state.pendingConfirm = null
+        saveState()
+        return { error: '确认超时，请重新发命令。' }
+      }
+      if (String(token) !== String(p.token)) return { error: '确认码不对。' }
+      if (p.chatId && meta.chatId && p.chatId !== meta.chatId) return { error: '确认要在发起命令的聊天里。' }
+      if (p.userId && meta.userId && p.userId !== meta.userId) return { error: '确认要由发起命令的人来发。' }
+      state.pendingConfirm = null
+      saveState()
+      return { action: p.action, instances: p.instances }
+    }
+
+    // ---------- 黑名单 / 命令 ----------
+
     function findAlert(ref) {
       const key = String(ref || '').replace(/^#/, '').trim()
       if (!key) return null
@@ -498,15 +821,19 @@ export default {
       return [
         '/oas status — 看 OAS 实例状态',
         '/oas errors [--all] — 看最近告警',
+        '/oas actions — 看最近控制记录',
+        '/oas start|stop|restart <实例...> — 控制实例（需确认时按提示回 confirm）',
+        '/oas confirm <码> — 确认一次控制',
         '/oas mute last|#编号 [all] — 静音这条（加 all 静音该实例同类）',
         '/oas unmute last|#编号 — 取消静音',
         '/oas blacklist — 看黑名单',
       ].join('\n')
     }
 
-    async function handleCommand(arg) {
+    async function handleCommand(arg, msg = {}) {
       const parts = String(arg || '').trim().split(/\s+/).filter(Boolean)
       const cmd = String(parts.shift() || 'help').toLowerCase()
+      const meta = { chatId: msg.chatId || '', userId: msg.userId || '' }
       if (cmd === 'status' || cmd === '状态') {
         try { return formatStatus(await fetchStatus()) } catch (error) { return `查不到 OAS 状态：${error.message}` }
       }
@@ -514,17 +841,28 @@ export default {
         const all = parts.includes('--all') || parts.includes('all')
         return formatErrors(readAlerts(), all)
       }
+      if (cmd === 'actions' || cmd === '控制' || cmd === '记录') return formatActions(readActions())
       if (cmd === 'mute' || cmd === '静音') return mute(parts)
       if (cmd === 'unmute' || cmd === '取消静音') return unmute(parts)
       if (cmd === 'blacklist' || cmd === '黑名单') return listBlacklist()
+      if (cmd === 'confirm' || cmd === '确认') {
+        const taken = takeConfirm(parts[0], meta)
+        if (taken.error) return taken.error
+        return control(taken.action, taken.instances, meta)
+      }
+      const parsed = parseControl([cmd, ...parts])
+      if (parsed) {
+        if (settings().confirmControl === true) return pendingConfirmOf(parsed.action, parsed.instances, meta)
+        return control(parsed.action, parsed.instances, meta)
+      }
       return helpText()
     }
 
     api.command({
       name: 'oas',
       aliases: ['OAS'],
-      desc: 'OAS 联动：/oas status | errors | mute | unmute | blacklist',
-      run: (arg) => handleCommand(arg),
+      desc: 'OAS 联动：/oas status | errors | actions | start | stop | restart | mute | blacklist',
+      run: (arg, msg) => handleCommand(arg, msg),
     })
 
     // 主人私聊里的自然语言查询：接管但不写聊天流水（noMemory）。
@@ -560,6 +898,7 @@ export default {
       try { return { ok: true, ...(await fetchStatus()) } } catch (error) { return { ok: false, message: error.message } }
     })
     api.route('/alerts', async () => ({ ok: true, items: readAlerts().slice(-50).reverse() }))
+    api.route('/actions', async () => ({ ok: true, items: readActions().slice(-50).reverse() }))
     api.route('/blacklist', async () => ({ ok: true, items: black.items }))
     api.route('/unmute', async (req) => {
       const body = await api.core.http.body(req)
@@ -572,18 +911,34 @@ export default {
       return { ok: sent, message: sent ? '已发送测试通知' : '没有通知目标' }
     })
 
+    api.every(30_000, () => tickWatch().catch((error) => api.log.warn('OAS 状态观察失败：', error.message)), 'OAS 状态观察')
+    api.every(60_000, () => tickSummary().catch((error) => api.log.warn('OAS 每日汇总失败：', error.message)), 'OAS 每日汇总')
+    api.later(15_000, () => {
+      tickWatch().catch(() => {})
+      tickSummary().catch(() => {})
+    })
+
     return {
       normalizePayload,
       matchBlacklist,
       decideAlert,
+      buildWatchAlert,
+      summarizeActions,
+      parseControl,
       formatStatus,
       formatErrors,
+      formatActions,
       formatAlert,
       handleNotify,
       handleCommand,
+      applyWatch,
+      tickWatch,
+      tickSummary,
+      control,
       flush,
       status: fetchStatus,
       alerts: readAlerts,
+      actions: readActions,
       black,
       state,
     }

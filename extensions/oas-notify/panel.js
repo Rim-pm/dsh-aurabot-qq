@@ -17,6 +17,7 @@ return function OasNotifyPanel({ toast }) {
   const [status, setStatus] = useState(null)
   const [statusErr, setStatusErr] = useState('')
   const [alerts, setAlerts] = useState(null)
+  const [actions, setActions] = useState(null)
   const [black, setBlack] = useState(null)
   const [busy, setBusy] = useState('')
 
@@ -24,8 +25,9 @@ return function OasNotifyPanel({ toast }) {
     .then((r) => { setStatus(r); setStatusErr(r.ok === false ? (r.message || '查不到状态') : '') })
     .catch((e) => { setStatus(null); setStatusErr(e.message || '查不到状态') })
   const loadAlerts = () => call('/alerts').then((r) => setAlerts(r.items || [])).catch(() => setAlerts([]))
+  const loadActions = () => call('/actions').then((r) => setActions(r.items || [])).catch(() => setActions([]))
   const loadBlack = () => call('/blacklist').then((r) => setBlack(r.items || [])).catch(() => setBlack([]))
-  useEffect(() => { loadStatus(); loadAlerts(); loadBlack() }, [])
+  useEffect(() => { loadStatus(); loadAlerts(); loadActions(); loadBlack() }, [])
 
   const test = async () => {
     setBusy('test')
@@ -56,6 +58,9 @@ return function OasNotifyPanel({ toast }) {
             h('b', null, it.name || '（未命名）'),
             it.runningTask ? h('span', { className: 'ab-muted' }, '　任务 ' + it.runningTask) : null,
             it.elapsedSec ? h('span', { className: 'ab-muted' }, '　已跑 ' + Math.floor(it.elapsedSec / 60) + ' 分钟') : null,
+            it.progress && it.progress.battles
+              ? h('div', { className: 'ab-muted ab-small' }, '进度：场次 ' + (it.progress.battles.started || 0) + ' · 胜 ' + (it.progress.battles.won || 0) + ' · 负 ' + (it.progress.battles.lost || 0))
+              : null,
             it.lastError ? h('div', { className: 'ab-small', style: { color: 'var(--ab-warn)' } },
               '最近错误：' + (KIND_TEXT[it.lastError.kind] || it.lastError.kind || '错误') + ' · ' + (it.lastError.task || '—') + ' · ' + (it.lastError.message || '—')) : null)))),
     ),
@@ -73,6 +78,19 @@ return function OasNotifyPanel({ toast }) {
             h('b', null, KIND_TEXT[r.kind] || r.kind || '消息'), ' · ', r.instance || 'OAS',
             r.task ? h('span', { className: 'ab-muted' }, ' · ' + r.task) : null,
             h('div', { className: 'ab-small' }, r.content || r.title || '（没有内容）')))))),
+
+    h(ui.Card, {
+      title: '最近控制' + (actions ? '（' + actions.length + '）' : ''),
+      desc: '在 QQ 里用 /oas start|stop|restart <实例> 执行；这里只读，审计文件是 actions.jsonl。',
+      right: h(ui.Btn, { small: true, kind: 'ghost', onClick: loadActions }, '刷新'),
+    },
+      !actions ? h(ui.Empty, { icon: '⏳', text: '加载中…' }) : actions.length === 0
+        ? h(ui.Empty, { icon: '🕹️', text: '还没有控制记录。' })
+        : h('div', { className: 'ab-list' }, actions.map((r) => h('div', { key: r.id, className: 'ab-li' },
+          h('div', { className: 'meta' }, '#' + r.id, h('br'), timeAgo(r.at), h('br'), r.ok ? '成功' : '失败'),
+          h('div', { className: 'body' },
+            h('b', null, r.action || '?'), ' · ', r.instance || '?',
+            r.message ? h('div', { className: 'ab-small' }, r.message) : null))))),
 
     h(ui.Card, {
       title: '黑名单' + (black ? '（' + black.length + '）' : ''),

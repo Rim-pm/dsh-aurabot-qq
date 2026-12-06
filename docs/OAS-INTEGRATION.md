@@ -1,6 +1,6 @@
 # OAS × RimBot 集成方案
 
-> 状态：**P1 已实现**（`extensions/oas-notify` + 核心 `noMemory`）；P2 未开始。
+> 状态：**P1 + RimBot 侧 P2 已实现**（`extensions/oas-notify` + 核心 `noMemory`）；OAS 侧 P2（`progress` 埋点）未开始。
 > 最后更新：2026-12-06
 > 相关仓库：
 > - RimBot：`<RimBot 仓库>`
@@ -415,6 +415,15 @@ OAS 没有真正的暂停：
 
 > 本机冒烟：pm2 实例 `rimbot` 在 `<面板地址>`，安装扩展后只读 `GET /aurabot/api/ext/oas-notify/status` 返回 200；当时 OAS 后端未启动（`127.0.0.1:22288` 拒绝连接），所以返回 `{ ok: false, message: 'fetch failed' }`，没有发 QQ。
 
+### 6.2 RimBot 侧 P2 已实现（2026-12-06）
+
+- **主动观察**：`api.every` 轮询 `GET /home/status`，第一次只建基线；实例从 `running` 变成 `warning/inactive` 时合成告警走现有 webhook 管线（去重/黑名单/静默都生效）；恢复成 `running` 时可选发一条 info。
+- **受控执行**：`/oas start|stop|restart <实例...>` 调 `oasc`（`<OAS 目录>/deploy/launcher/oasc.ps1` 或 PATH 里的 `oasc`），先核对 `/config_list`，写 `actions.jsonl` 审计；`restart` = stop → 等 1 秒 → start。
+- **二次确认**：`confirmControl` 默认关；开着时先回 `/oas confirm <码>`，30 秒内有效。
+- **行为记忆**：`memoryMode = off/daily/each`，默认 `daily` 23:50 汇总；只记「帮主人启动/停止/重启了几次游戏脚本」，不写实例名和报错。
+- **progress 容错**：`/home/status` 的 `instances[].progress.battles` 有值就展示场次/胜负；OAS 侧 P2 未完成时自动跳过。
+- **未开放**：`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run` 等高风险命令。
+
 ## 7. 记忆边界（记忆防火墙）
 
 目标：**记忆行为和互动，不记忆报错和调试信息**。这部分按「硬隔离 + 显式写入」设计，不靠提示词约束。
@@ -570,7 +579,7 @@ return { handled: true, noMemory: true }
 
 P1 验收：OAS 异常能在 QQ 收到；误报能加入黑名单；聊天流水和记忆库不出现原始报错；`npm test` 通过。
 
-### P2：问答 + 主动观察 + 控制
+### P2：问答 + 主动观察 + 控制（RimBot 侧已完成，见 §6.2；OAS `progress` 待做）
 
 - `api.tool` 只读工具，支持自然语言。
 - `api.every` 轮询 `GET /home/status`，检测 `RUNNING → WARNING/INACTIVE` 并主动告警。
@@ -646,3 +655,4 @@ RimBot：
 - 2026-12-06：方案收敛。确认默认覆盖全部实例、主动建议只建议不执行、每日 23:50 汇总、审计保留 90 天、OAS 路径/端口自动探测；补 P1 任务清单；OAS 侧交接改为 `.local/OAS-ADAPTER-HANDOFF.md`（不进 git）。
 - 2026-12-06：按 OAS 侧反馈（`.local/OAS-ADAPTER-FEEDBACK.md`）更新对接假设：端口以 `config/deploy.yaml`（22288）为准；REST start/stop 不可用、控制走 `oasc`；SSE 占位不消费；状态走 `GET /home/status`（`state_queue` 的 `status` 帧）；P2 缩减为 Exploration/RealmRaid 的时长/场次/胜场；`progress` 并入 `/home/status`；`kind`/`eventId` 按反馈定稿。
 - 2026-12-06：P1 实现。核心 `message` 钩子支持 `{ handled: true, noMemory: true }`；新增 `extensions/oas-notify`（webhook、去重/升级/合并、黑名单、`/oas status|errors|mute|unmute|blacklist`、状态查询、面板、README、离线测试）；安装到用户模块副本并做只读冒烟。
+- 2026-12-06：RimBot 侧 P2 实现。主动观察 `RUNNING → WARNING/INACTIVE`、`/oas start|stop|restart` 调 `oasc` + `actions.jsonl` 审计、二次确认（默认关）、行为记忆 `off/daily/each`（默认 23:50 汇总）、`progress` 容错展示；高风险命令未开放。

@@ -1,6 +1,6 @@
 # OAS 联动
 
-Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 的通知，私聊转给主人；支持 `/oas status` 查实例状态、`/oas errors` 看最近告警、`/oas mute` 静音误报。
+Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 的通知，私聊转给主人；支持 `/oas status` 查实例状态、`/oas errors` 看最近告警、`/oas mute` 静音误报、`/oas start|stop|restart` 受控启停，以及状态变化主动告警。
 
 **记忆边界**：OAS 的报错、堆栈、路径不会写进聊天流水，也不会进记忆库。告警走 `sendText()`（只发送），自然语言查询返回 `{ handled: true, noMemory: true }`，宿主跳过 `logIncoming()`。
 
@@ -9,7 +9,10 @@ Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/Onmy
 - **收通知**：OAS 的 `custom` provider POST 到本扩展的 `/aurabot/api/ext/oas-notify/notify`，按实例/任务/错误类型私聊转给主人。
 - **降噪**：同一 `eventId`/签名在去重窗口内只提醒一次；重复到阈值额外升级一次；可合并多条；warning/info 可设静默时段。
 - **黑名单**：`/oas mute last` 忽略完全相同的签名，`/oas mute last all` 忽略该实例同类告警；不过期。
-- **只读状态**：`/oas status` 走 OAS 的 `GET /home/status`；`/oas errors [--all]` 看本地告警记录。
+- **只读状态**：`/oas status` 走 OAS 的 `GET /home/status`；`/oas errors [--all]` 看本地告警记录；`/oas actions` 看最近控制。
+- **主动观察**：定时轮询 `/home/status`，实例从运行中变成异常/未运行就私聊告警；恢复时也可以说一声。
+- **受控执行**：`/oas start|stop|restart <实例...>` 调 `oasc`，先核对 `/config_list`，写 `actions.jsonl` 审计；可开二次确认（默认关）。
+- **行为记忆**（可选）：`off` / `daily` / `each`，只记「帮主人启动/停止/重启了游戏脚本」，不写实例名和报错。
 - **人设转述**（可选）：默认直发原文；打开后人设转述，模型失败自动回退原文。
 
 ## 安装
@@ -60,6 +63,13 @@ Aurabot 会在几秒内自动加载，不用重启。
 | 合并窗口 | 0 | 大于 0 时窗口内多条合成一条发 |
 | 重复几次升级 | 3 | 去重窗口内重复到这个次数，额外提醒一次 |
 | 静默时段 | 空 | 只压 warning/info；fatal/error 不受影响 |
+| 主动观察间隔 | 60 秒 | 轮询 `/home/status`；0 = 关 |
+| 恢复运行时也说一声 | 开 | 异常/未运行恢复成运行中时发一条 info |
+| 行为记忆 | 每日汇总 | `off` / `daily` / `each`；只记行为，不记实例名和报错 |
+| 每日汇总时间 | 23:50 | 到点写一条当天汇总 |
+| 控制前二次确认 | 关 | 开着时先回确认码，30 秒内 `/oas confirm <码>` 才执行 |
+| oasc 脚本路径 | 自动 | 默认找 `<OAS 目录>/deploy/launcher/oasc.ps1`；找不到回退 PATH 的 `oasc` |
+| 控制命令超时 | 60 秒 | 超时杀掉子进程并回报失败 |
 
 ## 命令
 
@@ -68,10 +78,15 @@ Aurabot 会在几秒内自动加载，不用重启。
 ```
 /oas status                 看 OAS 实例状态
 /oas errors [--all]         看最近告警（默认只看 fatal/error）
+/oas actions                看最近控制记录
+/oas start|stop|restart <实例...>  受控启停（先核对 /config_list）
+/oas confirm <码>           开了二次确认时用
 /oas mute last|#编号 [all]   静音这条（all = 该实例同类）
 /oas unmute last|#编号       取消静音
 /oas blacklist              看黑名单
 ```
+
+控制类命令会写 `actions.jsonl`；高风险命令（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`）这版没有开放。
 
 主人私聊里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水。
 
@@ -82,13 +97,13 @@ cd extensions\oas-notify
 npm test
 ```
 
-测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory。
+测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `index.mjs` | 模块本体：webhook、去重、黑名单、命令、状态查询 |
-| `panel.js` | 面板：状态、最近告警、黑名单、测试发送 |
+| `index.mjs` | 模块本体：webhook、去重、黑名单、命令、状态查询、主动观察、控制、行为记忆 |
+| `panel.js` | 面板：状态、最近告警、最近控制、黑名单、测试发送 |
 | `scripts/install.mjs` | 安装到 Aurabot 用户模块目录 |
 | `index.test.mjs` | 离线测试 |
