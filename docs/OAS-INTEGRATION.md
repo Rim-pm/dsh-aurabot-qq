@@ -1,6 +1,6 @@
 # OAS × RimBot 集成方案
 
-> 状态：**P1 + RimBot 侧 P2 已实现**（`extensions/oas-notify` + 核心 `noMemory`）；OAS 侧 P2（`progress` 埋点）未开始。
+> 状态：**P1 + P2 两端已实现**（`extensions/oas-notify` + 核心 `noMemory`；OAS `GET /home/status` 与 `progress.battles` 已可用）；本机已完成面板配置、测试通知与 `oasc` 调用联调，`progress` 需实机跑 Exploration / RealmRaid 才会增长。
 > 最后更新：2026-12-06
 > 相关仓库：
 > - RimBot：`<RimBot 仓库>`
@@ -421,8 +421,17 @@ OAS 没有真正的暂停：
 - **受控执行**：`/oas start|stop|restart <实例...>` 调 `oasc`（`<OAS 目录>/deploy/launcher/oasc.ps1` 或 PATH 里的 `oasc`），先核对 `/config_list`，写 `actions.jsonl` 审计；`restart` = stop → 等 1 秒 → start。
 - **二次确认**：`confirmControl` 默认关；开着时先回 `/oas confirm <码>`，30 秒内有效。
 - **行为记忆**：`memoryMode = off/daily/each`，默认 `daily` 23:50 汇总；只记「帮主人启动/停止/重启了几次游戏脚本」，不写实例名和报错。
-- **progress 容错**：`/home/status` 的 `instances[].progress.battles` 有值就展示场次/胜负；OAS 侧 P2 未完成时自动跳过。
+- **progress 展示**：`/home/status` 的 `instances[].progress.battles` 有值就展示场次/胜负；OAS 侧 P2 已提供该字段（仅 Exploration / RealmRaid），无值（其他任务或未运行）时自动跳过。
 - **未开放**：`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run` 等高风险命令。
+
+### 6.3 本机联调记录（2026-12-06）
+
+- OAS 后端 `127.0.0.1:22288` 运行中；`GET /config_list` 返回 5 个字符串实例名（大号早起 / 小号早起 / 御魂1 / 御魂2 / 御魂3），`GET /home/status` 返回 `ok=true`、`progress` 字段存在（未跑任务时为 `null`）。
+- RimBot 面板配置：`ext.oas-notify.oasDir = <OAS 目录>`（读 `config/deploy.yaml` 得 `127.0.0.1:22288`，并用于定位 `oasc.ps1`）；`baseUrl` 留空；`target` 留空 = 主人私聊。
+- 测试实例：`御魂1` 的 `script.error.notify_enable = true`，`notify_config` custom `url` 改为 `http://<面板地址>/aurabot/api/ext/oas-notify/notify`（原 `127.0.0.1:8866/onepush` 已无监听）。
+- 端到端：`POST /aurabot/api/ext/oas-notify/notify` 返回 `{ok:true,action:"send"}`，`alerts.jsonl` 写入 `#a1`；当天 `chatlog/*.jsonl` 未新增测试文本（告警走 `sendText`，不落流水）。
+- 控制入口：按模块同款参数调用 `powershell -NoProfile -ExecutionPolicy Bypass -File <OAS目录>/deploy/launcher/oasc.ps1 stop 御魂1`，`exit=0`、输出「御魂1 未运行，跳过」，与反馈第 14.1 节一致。
+- 进度：当前实例均 `inactive`，`progress` 为 `null`；用合成 `progress.battles` 校验 `formatStatus` 输出「场次 42 · 胜 40 · 负 2」。真实增长需启动 MuMu + 游戏跑一次 Exploration / RealmRaid，属实机验证，未在本次执行。
 
 ## 7. 记忆边界（记忆防火墙）
 
@@ -579,11 +588,11 @@ return { handled: true, noMemory: true }
 
 P1 验收：OAS 异常能在 QQ 收到；误报能加入黑名单；聊天流水和记忆库不出现原始报错；`npm test` 通过。
 
-### P2：问答 + 主动观察 + 控制（RimBot 侧已完成，见 §6.2；OAS `progress` 待做）
+### P2：问答 + 主动观察 + 控制（两端已完成，见 §6.2 / §6.3）
 
 - `api.tool` 只读工具，支持自然语言。
 - `api.every` 轮询 `GET /home/status`，检测 `RUNNING → WARNING/INACTIVE` 并主动告警。
-- 进度：只接 Exploration / RealmRaid 的 `progress`（时长、场次、胜场，并入 `/home/status`）；`drops`、御魂/EvoZone 进度等 OAS 完成后再接。
+- 进度：只接 Exploration / RealmRaid 的 `progress`（时长、场次、胜场，并入 `/home/status`，OAS 已实现）；`drops`、御魂/EvoZone 进度等 OAS 完成后再接。
 - 控制命令：`start/stop/restart` 统一调 `oasc` + 审计；二次确认机制实现但默认关闭，按命令开启。
 - 按主人要求逐步开放 `stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`。
 - 行为记忆：`actions.jsonl` 逐次审计；每天按 `memory.behaviorMode`（默认 `daily`）写一条汇总事件。
@@ -656,3 +665,4 @@ RimBot：
 - 2026-12-06：按 OAS 侧反馈（`.local/OAS-ADAPTER-FEEDBACK.md`）更新对接假设：端口以 `config/deploy.yaml`（22288）为准；REST start/stop 不可用、控制走 `oasc`；SSE 占位不消费；状态走 `GET /home/status`（`state_queue` 的 `status` 帧）；P2 缩减为 Exploration/RealmRaid 的时长/场次/胜场；`progress` 并入 `/home/status`；`kind`/`eventId` 按反馈定稿。
 - 2026-12-06：P1 实现。核心 `message` 钩子支持 `{ handled: true, noMemory: true }`；新增 `extensions/oas-notify`（webhook、去重/升级/合并、黑名单、`/oas status|errors|mute|unmute|blacklist`、状态查询、面板、README、离线测试）；安装到用户模块副本并做只读冒烟。
 - 2026-12-06：RimBot 侧 P2 实现。主动观察 `RUNNING → WARNING/INACTIVE`、`/oas start|stop|restart` 调 `oasc` + `actions.jsonl` 审计、二次确认（默认关）、行为记忆 `off/daily/each`（默认 23:50 汇总）、`progress` 容错展示；高风险命令未开放。
+- 2026-12-06：OAS P2 完成并本机联调。`/home/status` 的 `instances[].progress`（Exploration / RealmRaid 的 `battles {started,won,lost}`）已可用；面板填入 OAS 目录、`御魂1` custom URL 指向 RimBot、测试通知送达且未污染聊天流水；`oasc stop` 入口验证通过；真实 `progress.battles` 增长待启动 MuMu 跑任务。
