@@ -386,6 +386,7 @@ OAS 没有真正的暂停：
 - OAS 项目路径（自动探测，可覆盖）、后端地址/端口（从 `config/deploy.yaml` 读 `WebuiPort`，可覆盖）。
 - 实例范围：默认全部配置实例，可选白名单。
 - OAS 聊天：主人私聊 / 指定群（通知、命令、自然语言共用；留空 = 主人私聊）。
+- 独立开关（默认全开）：接收 OAS 通知（webhook）、主动推送、QQ 交互（命令 + 自然语言）、控制命令（`start/stop/restart`）。
 - 通知模式：直发 / 摘要 / 人设转述。
 - 去重窗口、合并窗口、重复升级阈值。
 - 静默时段（仅对低优先级）。
@@ -667,3 +668,4 @@ RimBot：
 - 2026-12-06：RimBot 侧 P2 实现。主动观察 `RUNNING → WARNING/INACTIVE`、`/oas start|stop|restart` 调 `oasc` + `actions.jsonl` 审计、二次确认（默认关）、行为记忆 `off/daily/each`（默认 23:50 汇总）、`progress` 容错展示；高风险命令未开放。
 - 2026-12-06：OAS P2 完成并本机联调。`/home/status` 的 `instances[].progress`（Exploration / RealmRaid 的 `battles {started,won,lost}`）已可用；面板填入 OAS 目录、`御魂1` custom URL 指向 RimBot、测试通知送达且未污染聊天流水；`oasc stop` 入口验证通过；真实 `progress.battles` 增长待启动 MuMu 跑任务。
 - 2026-12-06：通知、命令、自然语言统一到 `target`（OAS 聊天）。当前改用群 `<群号>`：通知只发该群，`/oas` 命令和自然语言也只在该群生效；仍支持 `private:QQ` 或留空回退主人私聊。
+- 2026-12-06：面板增加四个独立开关（默认全开）：接收 OAS 通知（关掉后 webhook 仍返回成功但不处理）、主动推送（关掉后只写 `alerts.jsonl`，状态记 `push-off`）、QQ 交互、控制命令。

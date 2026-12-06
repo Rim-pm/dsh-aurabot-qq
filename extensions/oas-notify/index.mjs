@@ -282,6 +282,10 @@ export default {
     baseUrl: '',
     oasDir: '',
     target: '',
+    receiveEnabled: true,
+    pushEnabled: true,
+    chatEnabled: true,
+    controlEnabled: true,
     mode: 'direct',
     instances: '',
     dedupeSec: 120,
@@ -302,6 +306,10 @@ export default {
     { key: 'baseUrl', label: 'OAS 地址', type: 'text', placeholder: 'http://127.0.0.1:22288', hint: '留空就读下面的 OAS 目录里的 config/deploy.yaml；都没有就用 127.0.0.1:22288' },
     { key: 'oasDir', label: 'OAS 项目目录（可选）', type: 'text', placeholder: 'D:\\OnmyojiAutoScript', hint: '填了就自动读 config/deploy.yaml 的 WebuiHost / WebuiPort，也用于找 oasc.ps1' },
     { key: 'target', label: 'OAS 聊天（通知 + 命令）', type: 'text', placeholder: '留空 = 主人私聊', hint: '可填 private:QQ 或 group:群号。通知只发这里；/oas 命令和自然语言也只在这个聊天里生效' },
+    { key: 'receiveEnabled', label: '接收 OAS 通知', type: 'switch', hint: '关掉后 OAS webhook 仍返回成功，但不再记录或推送；主动观察不受影响' },
+    { key: 'pushEnabled', label: '主动推送', type: 'switch', hint: '关掉后告警、观察、测试都不发 QQ，只写 alerts.jsonl；/oas status 等查询回复不受影响' },
+    { key: 'chatEnabled', label: 'QQ 交互', type: 'switch', hint: '关掉后 /oas 命令和自然语言查询都不响应' },
+    { key: 'controlEnabled', label: '控制命令', type: 'switch', hint: '关掉后 /oas start|stop|restart 不执行；查询、黑名单和交互仍可用' },
     { key: 'mode', label: '通知口吻', type: 'select', options: [{ value: 'direct', label: '直发原文' }, { value: 'persona', label: '人设转述' }], hint: '人设转述会多等模型几秒；失败自动回退原文' },
     { key: 'instances', label: '只接收这些实例（可选）', type: 'textarea', placeholder: '御魂1\n御魂2', hint: '一行一个；留空接收全部实例。实例名以 OAS /config_list 为准' },
     { key: 'dedupeSec', label: '去重窗口（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '同一 eventId/签名在这个时间内重复出现就跳过，默认 120' },
@@ -334,6 +342,10 @@ export default {
 
     const settings = () => api.settings() || {}
     const ownerQQ = () => String(api.config()?.ownerQQ || '')
+    const receiveOn = () => settings().receiveEnabled !== false
+    const pushOn = () => settings().pushEnabled !== false
+    const chatOn = () => settings().chatEnabled !== false
+    const controlOn = () => settings().controlEnabled !== false
 
     function saveState() {
       const cutoff = Date.now() - 24 * 3600_000
@@ -471,6 +483,7 @@ export default {
     }
 
     async function sendText(text) {
+      if (!pushOn()) return false
       const to = targetChatId()
       if (!to) {
         api.log.warn('OAS 通知没有目标：主人 QQ 未配置，面板也没填 target')
@@ -504,6 +517,7 @@ export default {
     }
 
     async function flush() {
+      if (!pushOn()) { pending.splice(0); return false }
       const list = pending.splice(0)
       if (!list.length) return
       if (list.length === 1) return sendAlert(list[0])
@@ -567,6 +581,11 @@ export default {
         const row = persistAlert(alert, 'quiet')
         saveState()
         return { ok: true, quiet: true, id: row.id }
+      }
+      if (!pushOn()) {
+        const row = persistAlert(alert, 'push-off')
+        saveState()
+        return { ok: true, id: row.id, pushDisabled: true }
       }
       const row = persistAlert(alert, decision.action === 'escalate' ? 'escalated' : 'queued')
       saveState()
@@ -667,6 +686,7 @@ export default {
     }
 
     async function control(action, instances, meta = {}) {
+      if (!controlOn()) return '控制命令已关闭。'
       if (!instances.length) return '要操作哪个实例？例如 /oas start 御魂1'
       let names
       try {
@@ -841,6 +861,7 @@ export default {
 
     async function handleCommand(arg, msg = {}) {
       if (!inScope(msg)) return ''
+      if (!chatOn()) return ''
       const parts = String(arg || '').trim().split(/\s+/).filter(Boolean)
       const cmd = String(parts.shift() || 'help').toLowerCase()
       const meta = { chatId: msg.chatId || '', userId: msg.userId || '' }
@@ -856,12 +877,14 @@ export default {
       if (cmd === 'unmute' || cmd === '取消静音') return unmute(parts)
       if (cmd === 'blacklist' || cmd === '黑名单') return listBlacklist()
       if (cmd === 'confirm' || cmd === '确认') {
+        if (!controlOn()) return '控制命令已关闭。'
         const taken = takeConfirm(parts[0], meta)
         if (taken.error) return taken.error
         return control(taken.action, taken.instances, meta)
       }
       const parsed = parseControl([cmd, ...parts])
       if (parsed) {
+        if (!controlOn()) return '控制命令已关闭。'
         if (settings().confirmControl === true) return pendingConfirmOf(parsed.action, parsed.instances, meta)
         return control(parsed.action, parsed.instances, meta)
       }
@@ -878,7 +901,7 @@ export default {
     // 主人私聊或指定群里的自然语言查询：接管但不写聊天流水（noMemory）。
     api.on('message', async (msg) => {
       if (!msg || !api.isOwner(msg.userId)) return false
-      if (!inScope(msg)) return false
+      if (!inScope(msg) || !chatOn()) return false
       const text = String(msg.text || '').trim()
       if (!/\boas\b/i.test(text)) return false
       let reply = ''
@@ -895,6 +918,7 @@ export default {
 
     // OAS custom provider 的 webhook。默认只允许本机（宿主的面板闸），同机 OAS 直接 POST 即可。
     api.route('/notify', async (req) => {
+      if (!receiveOn()) return { ok: true, disabled: true, reason: 'receive' }
       let body = {}
       try { body = await api.core.http.body(req) } catch (error) {}
       try {
@@ -917,6 +941,7 @@ export default {
     })
     api.route('/flush', async () => { await flush(); return { ok: true } })
     api.route('/test', async () => {
+      if (!pushOn()) return { ok: false, message: '主动推送已关闭，先在面板打开' }
       const alert = normalizePayload({ title: 'OAS 测试', content: '这是一条来自 RimBot 面板的测试通知。', instance: '测试', task: 'Test', kind: 'info' })
       const sent = await sendAlert(alert)
       return { ok: sent, message: sent ? '已发送测试通知' : '没有通知目标' }

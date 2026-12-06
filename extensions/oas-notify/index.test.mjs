@@ -18,7 +18,8 @@ import mod, {
 } from './index.mjs'
 
 const DEFAULTS = {
-  baseUrl: '', oasDir: '', target: '', mode: 'direct', instances: '',
+  baseUrl: '', oasDir: '', target: '', receiveEnabled: true, pushEnabled: true,
+  chatEnabled: true, controlEnabled: true, mode: 'direct', instances: '',
   dedupeSec: 120, mergeSec: 0, escalateCount: 3, quietFrom: '', quietTo: '',
   watchSec: 60, watchRecover: true, memoryMode: 'daily', summaryAt: '23:50',
   confirmControl: false, oascScript: '', oascShell: '', controlTimeoutSec: 60,
@@ -262,6 +263,39 @@ test('target 设为群时，自然语言和命令只在那个群生效', async (
   assert.match(await exp.handleCommand('help', { chatId: 'group:123456789', userId: '10001' }), /\/oas status/)
   assert.equal(await exp.handleCommand('help', { chatId: 'group:999', userId: '10001' }), '')
   assert.equal(await exp.handleCommand('help', { chatId: 'private:10001', userId: '10001' }), '')
+})
+
+test('开关：接收/推送/交互/控制可以分别关闭', async () => {
+  // 接收关闭：webhook 不处理，也不写告警
+  const noReceive = makeHost({ settings: { receiveEnabled: false } })
+  const notifyRoute = noReceive.reg.routes.get('/notify')
+  const r = await notifyRoute({ body: { content: 'x', instance: '御魂1', kind: 'fatal', eventId: 'e1' } })
+  assert.equal(r.disabled, true)
+  assert.equal(noReceive.sent.length, 0)
+  assert.equal(noReceive.exp.alerts().length, 0)
+
+  // 推送关闭：仍记录，但不发 QQ；测试通知也拦下
+  const noPush = makeHost({ settings: { pushEnabled: false } })
+  const rec = await noPush.exp.handleNotify({ content: 'x', instance: '御魂1', kind: 'fatal', eventId: 'e2' })
+  assert.equal(rec.pushDisabled, true)
+  assert.equal(noPush.sent.length, 0)
+  assert.equal(noPush.exp.alerts().length, 1)
+  assert.equal(noPush.exp.alerts()[0].status, 'push-off')
+  const testRoute = noPush.reg.routes.get('/test')
+  assert.match((await testRoute()).message, /推送已关闭/)
+
+  // QQ 交互关闭：命令和自然语言都不响应
+  const noChat = makeHost({ settings: { chatEnabled: false } })
+  assert.equal(await noChat.exp.handleCommand('help', { chatId: 'private:10001', userId: '10001' }), '')
+  const handler = noChat.reg.events.message[0]
+  assert.equal(await handler({ kind: 'private', userId: '10001', chatId: 'private:10001', text: 'OAS 状态' }), false)
+
+  // 控制关闭：查询仍可用，start/stop 被拦
+  const spawnFn = fakeSpawn()
+  const noControl = makeHost({ settings: { controlEnabled: false }, spawn: spawnFn })
+  assert.match(await noControl.exp.handleCommand('help', { chatId: 'private:10001', userId: '10001' }), /\/oas status/)
+  assert.match(await noControl.exp.handleCommand('start 御魂1', { chatId: 'private:10001', userId: '10001' }), /控制命令已关闭/)
+  assert.equal(spawnFn.calls.length, 0)
 })
 
 // ---------- P2：主动观察 / 控制 / 行为记忆 ----------

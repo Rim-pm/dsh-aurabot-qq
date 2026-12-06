@@ -8,6 +8,7 @@ Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/Onmy
 
 - **收通知**：OAS 的 `custom` provider POST 到本扩展的 `/aurabot/api/ext/oas-notify/notify`，按实例/任务/错误类型转给配置的聊天。
 - **限定聊天**：通知、`/oas` 命令、自然语言查询共用一个「OAS 聊天」。填 `group:群号` 就只在这个群生效；填 `private:QQ` 或留空就只在主人私聊生效。
+- **独立开关**：接收 OAS 通知、主动推送、QQ 交互、控制命令可以分别关；默认全开。
 - **降噪**：同一 `eventId`/签名在去重窗口内只提醒一次；重复到阈值额外升级一次；可合并多条；warning/info 可设静默时段。
 - **黑名单**：`/oas mute last` 忽略完全相同的签名，`/oas mute last all` 忽略该实例同类告警；不过期。
 - **只读状态**：`/oas status` 走 OAS 的 `GET /home/status`；`/oas errors [--all]` 看本地告警记录；`/oas actions` 看最近控制。
@@ -58,6 +59,10 @@ Aurabot 会在几秒内自动加载，不用重启。
 | OAS 地址 | 空 | 留空读 `oasDir/config/deploy.yaml`，再没有就用 `http://127.0.0.1:22288` |
 | OAS 项目目录 | 空 | 填了就自动读 `WebuiHost` / `WebuiPort` |
 | OAS 聊天（通知 + 命令） | 空 | 留空 = 主人私聊；可填 `private:QQ` / `group:群号`。通知只发这里，`/oas` 命令和自然语言也只在这个聊天里生效 |
+| 接收 OAS 通知 | 开 | 关掉后 webhook 仍返回成功，但不再记录或推送；主动观察不受影响 |
+| 主动推送 | 开 | 关掉后告警、观察、测试都不发 QQ，只写 `alerts.jsonl`；查询回复不受影响 |
+| QQ 交互 | 开 | 关掉后 `/oas` 命令和自然语言查询都不响应 |
+| 控制命令 | 开 | 关掉后 `/oas start|stop|restart` 不执行；查询、黑名单和交互仍可用 |
 | 通知口吻 | 直发原文 | 「人设转述」会多等模型几秒，失败回退原文 |
 | 只接收这些实例 | 空 | 一行一个；留空接收全部 |
 | 去重窗口 | 120 秒 | 同一签名在这个时间内重复就跳过 |
