@@ -66,6 +66,7 @@ import { BUILTINS } from './modules/index.js'
 import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
 import * as littleNotes from './features/little-notes-open.js'
+import * as oasApp from './features/oas-app.js'
 
 export const name = 'aurabot'
 export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
@@ -3215,6 +3216,307 @@ export function apply(ctx) {
   littleNotesEntryWrite('/app/little-notes/restore', (db, chatId, id) => littleNotes.setDeleted(db, chatId, id, false), () => ({ gone: false }))
   littleNotesEntryWrite('/app/little-notes/pin', (db, chatId, id) => littleNotes.togglePin(db, chatId, id), (e) => ({ important: e.important === true }))
   littleNotesEntryWrite('/app/little-notes/lock', (db, chatId, id) => littleNotes.toggleLock(db, chatId, id), (e) => ({ locked: e.locked === true }))
+
+  // ---------- 手机 App：OAS 联动（/open/app/oas/*）----------
+  // 数据层在 src/features/oas-app.js：读写扩展落盘的 alerts.jsonl / actions.jsonl / state.json。
+  // 实时状态和控制转给 oas-notify 扩展导出的函数；设置只写 ext.oas-notify 的白名单键。
+  const oasDir = () => dataDir('modules-data', 'oas-notify')
+  const oasExt = () => getConfig().ext?.['oas-notify'] || {}
+  const oasModule = () => use('oas-notify')
+  const oasInstalled = () => ['index.mjs', 'index.js']
+    .some((name) => existsSync(join(dataDir('modules'), 'oas-notify', name)))
+  const oasOff = () => {
+    const c = getConfig()
+    if (c.modules?.['oas-notify']?.enabled === false) return 'OAS 联动模块没加载'
+    if (oasModule()) return ''
+    if (!oasInstalled()) return 'OAS 联动模块没装'
+    return 'OAS 联动模块没在运行'
+  }
+  const oasSettings = () => oasApp.appSettingsOf(oasExt(), getConfig().ownerQQ)
+  const oasRev = () => oasApp.revOf(oasExt())
+  const oasPayload = () => ({
+    alerts: oasApp.normalizeAlerts(oasApp.readOasAlerts(oasDir())),
+    actions: oasApp.normalizeActions(oasApp.readOasActions(oasDir())),
+  })
+  // overview 与 stats 首屏并发；2 秒 TTL 避免把 /home/status 打两遍，也保证 3 秒内返回。
+  let oasStatusCache = { at: 0, p: null }
+  const oasStatusOnce = () => {
+    const mod = oasModule()
+    if (!mod?.status) return Promise.resolve(null)
+    if (oasStatusCache.p && Date.now() - oasStatusCache.at < 2000) return oasStatusCache.p
+    const p = Promise.resolve().then(() => mod.status(2500)).catch(() => null)
+    oasStatusCache = { at: Date.now(), p }
+    return p
+  }
+  const oasLastError = (value) => {
+    if (!value) return null
+    if (typeof value === 'string') return value
+    if (typeof value === 'object') return String(value.message || value.title || value.kind || '') || null
+    return null
+  }
+  const oasInstances = (status, now = Date.now()) => {
+    const list = Array.isArray(status?.instances) ? status.instances : []
+    return list.filter((it) => it && typeof it === 'object').map((it) => {
+      const startedAt = Number(it.startedAt) || 0
+      const elapsedSec = Number.isFinite(Number(it.elapsedSec))
+        ? Number(it.elapsedSec)
+        : (startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : undefined)
+      return {
+        name: String(it.name || ''),
+        state: String(it.state || ''),
+        stateCode: Number.isFinite(Number(it.stateCode)) ? Number(it.stateCode) : undefined,
+        runningTask: String(it.runningTask || ''),
+        startedAt: startedAt || undefined,
+        elapsedSec,
+        nextRun: it.nextRun ? String(it.nextRun) : undefined,
+        lastError: oasLastError(it.lastError),
+        progress: it.progress && typeof it.progress === 'object' ? {
+          task: it.progress.task ? String(it.progress.task) : undefined,
+          startedAt: Number(it.progress.startedAt) || undefined,
+          elapsedSec: Number(it.progress.elapsedSec) || undefined,
+          battles: it.progress.battles && typeof it.progress.battles === 'object' ? {
+            started: Number(it.progress.battles.started) || 0,
+            won: Number(it.progress.battles.won) || 0,
+            lost: Number(it.progress.battles.lost) || 0,
+          } : undefined,
+        } : undefined,
+      }
+    })
+  }
+  const oasCheckParams = async (mod, spec, params) => {
+    const p = params && typeof params === 'object' ? params : {}
+    const specParams = spec.params && typeof spec.params === 'object' ? spec.params : {}
+    const instances = Array.isArray(p.instances) ? p.instances.map(String).filter(Boolean) : []
+    if (specParams.instances && typeof mod.configList === 'function') {
+      let names
+      try {
+        names = await mod.configList()
+      } catch (error) {
+        return { ok: false, code: 400, message: `先确认实例名：查不到 OAS 实例列表（${error.message}）` }
+      }
+      if (specParams.instances === 'required' && !instances.length) {
+        return { ok: false, code: 400, message: '要操作哪个实例？', instances: names }
+      }
+      const bad = instances.filter((name) => !names.includes(name))
+      if (bad.length) return { ok: false, code: 400, message: `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`, instances: names }
+    }
+    if (specParams.task && !String(p.task || '').trim()) return { ok: false, code: 400, message: '要跑哪个任务？' }
+    if (specParams.script) {
+      const script = String(p.script || '').trim()
+      if (!script) return { ok: false, code: 400, message: '要执行哪个脚本？' }
+      if (!script.endsWith('.py') || script.startsWith('/') || /^[A-Za-z]:/.test(script) || script.includes('..') || /[\s;&|`$<>"'*?]/.test(script)) {
+        return { ok: false, code: 400, message: '脚本路径要相对 OAS 项目目录、以 .py 结尾，不能是绝对路径或含 ..' }
+      }
+    }
+    return null
+  }
+
+  open('/app/oas/overview', async () => {
+    const off = oasOff()
+    const now = Date.now()
+    if (off) {
+      return {
+        ok: true,
+        moduleOff: true,
+        reason: off,
+        mode: oasApp.modeOf(oasExt()),
+        settings: oasSettings(),
+        instances: [],
+        counts: {},
+        seq: { latest: 0, oldest: 0, lastAlertAt: 0 },
+        rev: oasRev(),
+        updatedAt: now,
+      }
+    }
+    const { alerts, actions } = oasPayload()
+    const status = await oasStatusOnce()
+    const backend = status?.backend && typeof status.backend === 'object'
+      ? { running: status.backend.running !== false, version: status.backend.version ? String(status.backend.version) : undefined, startedAt: Number(status.backend.startedAt) || undefined }
+      : { running: false }
+    return {
+      ok: true,
+      moduleOff: false,
+      ...(status && status.ok !== false ? {} : { reason: 'oas-offline' }),
+      mode: oasApp.modeOf(oasExt()),
+      settings: oasSettings(),
+      backend,
+      instances: oasInstances(status, now),
+      counts: oasApp.countsOf(alerts, actions, now),
+      seq: oasApp.seqOfAlerts(alerts),
+      rev: oasRev(),
+      updatedAt: now,
+    }
+  })
+
+  open('/app/oas/alerts', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const q = query(req)
+    return {
+      ok: true,
+      ...oasApp.listAlerts(oasApp.readOasAlerts(oasDir()), {
+        after: q.after,
+        before: q.before,
+        limit: q.limit,
+        kind: q.kind,
+        instance: q.instance,
+        includeMuted: oasApp.boolOf(q.includeMuted),
+      }),
+    }
+  })
+
+  open('/app/oas/stats', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const q = query(req)
+    const { alerts, actions } = oasPayload()
+    const runs = oasApp.readRuns(oasExt().oasDir)
+    const status = await oasStatusOnce()
+    return oasApp.computeStats({
+      alerts,
+      actions,
+      runs: runs.rows,
+      runsUpdatedAt: runs.updatedAt,
+      days: q.days,
+      detail: q.detail || 'summary',
+      runsLimit: q.runs,
+      now: Date.now(),
+      timezone: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai' } catch (error) { return 'Asia/Shanghai' } })(),
+      live: status,
+    })
+  })
+
+  openWrite('/app/oas/settings', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const b = await readBody(req)
+    const ext = oasExt()
+    const currentRev = oasApp.revOf(ext)
+    if (b.rev !== undefined && b.rev !== null && String(b.rev) && String(b.rev) !== currentRev) {
+      return { ok: false, code: 409, message: '设置刚在别处改过，已按新的显示', settings: oasSettings(), rev: currentRev }
+    }
+    const patch = {}
+    const changed = []
+    if (b.mode !== undefined) {
+      const mode = String(b.mode)
+      if (!oasApp.MAIN_MODES.has(mode)) return { ok: false, code: 400, message: 'mode 只能是 on / paused / off' }
+      if (mode !== oasApp.modeOf(ext)) { patch.mainMode = mode; changed.push('mode') }
+    }
+    for (const key of ['receiveEnabled', 'pushEnabled', 'chatEnabled', 'controlEnabled']) {
+      if (typeof b[key] === 'boolean') {
+        const nowOn = ext[key] !== false
+        if (b[key] !== nowOn) { patch[key] = b[key]; changed.push(key) }
+      }
+    }
+    if (b.routeMode !== undefined) {
+      const route = String(b.routeMode)
+      if (!oasApp.ROUTE_MODES.has(route)) return { ok: false, code: 400, message: 'routeMode 只能是 qq / app / both / split' }
+      if (route !== oasApp.settingsOf(ext).routeMode) { patch.routeMode = route; changed.push('routeMode') }
+    }
+    if (changed.length) {
+      const c = getConfig()
+      setConfig({ ...c, ext: { ...c.ext, 'oas-notify': { ...(c.ext?.['oas-notify'] || {}), ...patch } } })
+      log.info(`[oas] App 改了设置：${changed.join(', ')}`)
+    }
+    const next = oasExt()
+    return {
+      ok: true,
+      settings: oasApp.appSettingsOf(next, getConfig().ownerQQ),
+      mode: oasApp.modeOf(next),
+      rev: oasApp.revOf(next),
+      changed,
+      message: changed.length ? '已保存' : '没有改动',
+    }
+  }, { max: 20, bucket: 'oas:settings' })
+
+  openWrite('/app/oas/mute', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const mod = oasModule()
+    if (typeof mod?.muteAlert !== 'function') return { ok: false, message: 'OAS 联动模块没提供静音接口' }
+    const b = await readBody(req)
+    return mod.muteAlert({ seq: b.seq, scope: b.scope })
+  }, { max: 30, bucket: 'oas:mute' })
+
+  openWrite('/app/oas/unmute', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const mod = oasModule()
+    if (typeof mod?.unmuteAlert !== 'function') return { ok: false, message: 'OAS 联动模块没提供取消静音接口' }
+    const b = await readBody(req)
+    return mod.unmuteAlert({ id: b.id })
+  }, { max: 30, bucket: 'oas:mute' })
+
+  open('/app/oas/control/catalog', async () => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const mod = oasModule()
+    return { ok: true, actions: typeof mod?.catalog === 'function' ? mod.catalog() : [] }
+  })
+
+  // 控制：按风险限流；非 low 第一次回 needConfirm，App 自动带同一 requestId + token 再提交；
+  // requestId 60 秒幂等，弱网重试不会执行两次。执行结果一行一个实例。
+  const oasControlTokens = new Map()
+  const oasControlIdem = new Map()
+  openWrite('/app/oas/control', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    if (oasApp.settingsOf(oasExt()).controlEnabled === false) {
+      return { ok: false, code: 400, message: '控制命令已关闭，先在面板打开' }
+    }
+    const mod = oasModule()
+    const b = await readBody(req)
+    const action = String(b.action || '').trim()
+    const spec = (typeof mod?.catalog === 'function' ? mod.catalog() : []).find((x) => x.id === action)
+    if (!spec) return { ok: false, code: 400, message: '没有这个控制动作' }
+    if (spec.enabled === false) return { ok: false, code: 400, message: '这个动作在面板里关掉了' }
+    const risk = ['low', 'medium', 'high', 'extreme'].includes(String(spec.risk)) ? String(spec.risk) : 'high'
+    const now = Date.now()
+    for (const [key, hit] of oasControlIdem) if (now - hit.at > 60_000) oasControlIdem.delete(key)
+    for (const [key, hit] of oasControlTokens) if (hit.expiresAt < now) oasControlTokens.delete(key)
+    const requestId = String(b.requestId || '').trim()
+    // 幂等重放先于限流：App 重试同一 requestId 不该被算成新操作。
+    if (requestId && oasControlIdem.has(requestId)) return oasControlIdem.get(requestId).result
+    const params = b.params && typeof b.params === 'object' ? b.params : {}
+    if (risk === 'extreme' && b.acknowledgeRisk !== true) {
+      return { ok: false, code: 400, message: '这个操作要先确认风险（acknowledgeRisk）' }
+    }
+    const gate = openAllow('oas:control:' + risk, req, oasApp.RISK_LIMITS[risk] || 5)
+    if (!gate.ok) return { ok: false, code: 429, message: '操作太频繁，请稍后再试', retryAfter: gate.retryAfter }
+    if (risk !== 'low' && !b.confirm) {
+      const bad = await oasCheckParams(mod, spec, params)
+      if (bad) return bad
+      const token = String(Math.floor(100000 + Math.random() * 900000))
+      oasControlTokens.set(token, { action, paramsKey: JSON.stringify(params), requestId, expiresAt: now + 30_000 })
+      return { ok: true, needConfirm: true, token, expiresAt: now + 30_000, message: `要${spec.label || action}？30 秒内自动确认提交` }
+    }
+    if (risk !== 'low') {
+      const token = oasControlTokens.get(String(b.confirm))
+      if (!token || token.expiresAt < now) return { ok: false, code: 400, message: '确认凭证过期了，请重新操作' }
+      if (token.action !== action) return { ok: false, code: 400, message: '确认凭证和动作对不上' }
+      if (token.paramsKey !== JSON.stringify(params)) return { ok: false, code: 400, message: '确认凭证和参数对不上' }
+      if (requestId && token.requestId && token.requestId !== requestId) return { ok: false, code: 400, message: '确认凭证和请求对不上' }
+      oasControlTokens.delete(String(b.confirm))
+    }
+    if (typeof mod?.controlAction !== 'function') return { ok: false, message: 'OAS 联动模块没提供控制接口' }
+    const result = await mod.controlAction(action, params, { source: 'app', requestId })
+    if (requestId) oasControlIdem.set(requestId, { at: now, result })
+    return result
+  }, { max: 60, bucket: 'oas:control' })
+
+  open('/app/oas/actions', async (req) => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const q = query(req)
+    return {
+      ok: true,
+      ...oasApp.listActions(oasApp.readOasActions(oasDir()), {
+        after: q.after,
+        before: q.before,
+        limit: q.limit,
+      }),
+    }
+  })
 
   // ---------- 手机端 App：七个只读聚合接口 ----------
   // 全部走 open()：自动带 Bearer 鉴权与 skipHostCheck，鉴权失败是 HTTP 200 + {ok:false, code:401}。

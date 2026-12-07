@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import mod, {
+  CATALOG,
   normalizePayload,
   decideAlert,
   matchBlacklist,
@@ -18,11 +19,12 @@ import mod, {
 } from './index.mjs'
 
 const DEFAULTS = {
-  baseUrl: '', oasDir: '', target: '', receiveEnabled: true, pushEnabled: true,
+  baseUrl: '', oasDir: '', target: '', mainMode: 'on', routeMode: 'qq',
+  receiveEnabled: true, pushEnabled: true,
   chatEnabled: true, controlEnabled: true, mode: 'direct', instances: '',
   dedupeSec: 120, mergeSec: 0, escalateCount: 3, quietFrom: '', quietTo: '',
   watchSec: 60, watchRecover: true, memoryMode: 'daily', summaryAt: '23:50',
-  confirmControl: false, oascScript: '', oascShell: '', controlTimeoutSec: 60,
+  confirmControl: false, oascScript: '', oascShell: '', oasScript: '', oasShell: '', controlTimeoutSec: 60,
 }
 
 function fakeSpawn(result = { code: 0, stdout: 'ok', stderr: '' }) {
@@ -428,4 +430,110 @@ test('formatStatus：有 progress 就显示场次/胜负，没有就跳过', () 
 test('formatActions：最近控制记录', () => {
   const text = formatActions([{ id: 'c1', action: 'start', instance: '御魂1', ok: true, at: 1 }])
   assert.match(text, /#c1 start · 御魂1 · 成功/)
+})
+
+// ---------- App 接口：主开关 / 分流 / 控制目录 ----------
+
+test('主开关：paused 仍记账但不推，off 完全不处理', async () => {
+  const paused = makeHost({ settings: { mainMode: 'paused' } })
+  const r = await paused.exp.handleNotify({ content: '卡住', instance: '御魂1', kind: 'fatal', eventId: 'e1' })
+  assert.equal(r.paused, true)
+  assert.equal(paused.sent.length, 0)
+  const rows = paused.exp.alerts()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'paused')
+  assert.equal(rows[0].seq, 1)
+
+  const off = makeHost({ settings: { mainMode: 'off' } })
+  const d = await off.exp.handleNotify({ content: '卡住', instance: '御魂1', kind: 'fatal', eventId: 'e2' })
+  assert.equal(d.disabled, true)
+  assert.equal(d.reason, 'off')
+  assert.equal(off.sent.length, 0)
+  assert.equal(off.exp.alerts().length, 0, 'off 不写告警')
+})
+
+test('分流：app 不推 QQ，split 只推 fatal/error，记录带 route', async () => {
+  const appOnly = makeHost({ settings: { routeMode: 'app' } })
+  const a = await appOnly.exp.handleNotify({ content: 'x', instance: '御魂1', kind: 'fatal', eventId: 'e1' })
+  assert.equal(a.appOnly, true)
+  assert.equal(appOnly.sent.length, 0)
+  assert.equal(appOnly.exp.alerts()[0].status, 'app')
+  assert.equal(appOnly.exp.alerts()[0].route, 'app')
+
+  const split = makeHost({ settings: { routeMode: 'split' } })
+  await split.exp.handleNotify({ content: 'w', instance: '御魂1', kind: 'warning', eventId: 'e2' })
+  assert.equal(split.sent.length, 0, 'warning 不推')
+  await split.exp.handleNotify({ content: 'e', instance: '御魂1', kind: 'error', eventId: 'e3' })
+  assert.equal(split.sent.length, 1, 'error 要推')
+  assert.equal(split.exp.alerts()[1].route, 'split')
+})
+
+test('控制目录：20 项、六个分组、backend-start 也开放', () => {
+  assert.equal(CATALOG.length, 20)
+  const groups = new Set(CATALOG.map((x) => x.group))
+  assert.deepEqual([...groups].sort(), ['backend', 'console', 'evo', 'instance', 'solo', 'task'])
+  assert.equal(CATALOG.find((x) => x.id === 'backend-start').enabled, true)
+  const host = makeHost()
+  const copy = host.exp.catalog()
+  assert.equal(copy.length, 20)
+  copy[0].label = '改了'
+  assert.notEqual(host.exp.catalog()[0].label, '改了', 'catalog 返回副本')
+})
+
+test('controlAction：实例校验、stopall 逐实例、oas-run 路径校验、审计带 source/requestId', async () => {
+  const spawnFn = fakeSpawn()
+  const host = makeHost({ spawn: spawnFn })
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['御魂1', '御魂2'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    const bad = await host.exp.controlAction('stop', { instances: ['不存在'] }, { source: 'app', requestId: 'r1' })
+    assert.equal(bad.ok, false)
+    assert.equal(bad.code, 400)
+    assert.deepEqual(bad.instances, ['御魂1', '御魂2'])
+
+    const stopall = await host.exp.controlAction('stopall', {}, { source: 'app', requestId: 'r2' })
+    assert.equal(stopall.ok, true)
+    assert.deepEqual(stopall.results.map((x) => x.instance), ['御魂1', '御魂2'])
+    assert.equal(spawnFn.calls[0].args[0], 'stopall')
+
+    const task = await host.exp.controlAction('runtask', { task: 'Exploration', instances: ['御魂1'] }, { source: 'app', requestId: 'rt' })
+    assert.equal(task.ok, true)
+    assert.deepEqual(spawnFn.calls.at(-1).args, ['runtask', 'Exploration', '御魂1'], 'oasc.ps1 的子命令是 runtask，不是 run-task')
+
+    const badScript = await host.exp.controlAction('oas-run', { script: '../evil.py' }, { source: 'app', requestId: 'r3' })
+    assert.equal(badScript.ok, false)
+    assert.equal(badScript.code, 400)
+    assert.match(badScript.message, /\.py/)
+
+    const run = await host.exp.controlAction('oas-run', { script: 'nakk/quick.py', args: ['--x'] }, { source: 'app', requestId: 'r4' })
+    assert.equal(run.ok, true)
+    assert.equal(run.stdout, 'ok')
+    const last = host.exp.actions().at(-1)
+    assert.equal(last.action, 'oas-run')
+    assert.equal(last.source, 'app')
+    assert.equal(last.requestId, 'r4')
+    assert.equal(last.seq, host.exp.actions().length)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('muteAlert / unmuteAlert：按 seq 静音、按 id 撤销、失败给 code', async () => {
+  const host = makeHost()
+  await host.exp.handleNotify({ content: '卡住', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1' })
+  const m = host.exp.muteAlert({ seq: 1, scope: 'exact' })
+  assert.equal(m.ok, true)
+  assert.equal(m.item.id, 'bl1')
+  assert.equal(host.exp.black.items.length, 1)
+
+  const miss = host.exp.unmuteAlert({ id: 'nope' })
+  assert.equal(miss.ok, false)
+  assert.equal(miss.code, 404)
+
+  const u = host.exp.unmuteAlert({ id: 'bl1' })
+  assert.equal(u.ok, true)
+  assert.equal(host.exp.black.items.length, 0)
 })

@@ -655,6 +655,32 @@ RimBot：
 - `src/features/memory.js`：记忆提炼与 `【系统` 过滤。
 - `extensions/weather/`、`extensions/bili-observer/`：扩展示例。
 
+## 12.1 App 侧交接（P4，已实现）
+
+> 2026-12-06：App 侧接入方案已写成交接文档，放在 App 仓库：
+> `D:\Nakk\AutoClawPJs\RimBotAppStart\归档\rimbot协作\RimBot侧-OAS联动App接口-交接.md`
+>
+> 要点：App 只走 `/aurabot/api/open/app/oas/*`（Bearer），由宿主适配读取同一份
+> `alerts.jsonl` / `actions.jsonl` / `state.json`；新增三态主开关 `on/paused/off` 与
+> `routeMode`（qq/app/both/split，默认 `qq` 不改变现状）；App 用 `seq` 游标增量拉取，
+> 不丢消息；控制开放完整目录（含 `stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`、
+> 后端启停），高风险强制二次确认 + `requestId` 幂等；统计同时给战斗收益与资源掉落，
+> 资源掉落由 OAS 侧后续量化，未就绪时 `available:false`。
+>
+> **2026-12-06 用户已评审通过**：后台推送按「前台轮询 + QQ 兜底」（不接 FCM/APNs）；
+> 控制全部开放，App 端自行封装，服务端确认/审计/限流保留。
+>
+> **2026-12-06 实现落地**：
+> - 宿主数据层 `src/features/oas-app.js`：设置哈希/脱敏目标、alerts 正序/倒序/gap/静音过滤、
+>   actions 游标、runs.csv 统计（没有就退化为 live + actions，不拿 0 冒充）。
+> - 宿主路由 `src/host.js`：`/open/app/oas/{overview,alerts,stats,settings,mute,unmute,control/catalog,control,actions}`，
+>   Bearer、限流（settings 20/分、mute 30/分、控制按风险 30/10/5/2）、`requestId` 60 秒幂等。
+> - 扩展 `extensions/oas-notify`：`mainMode`（on/paused/off，避免和通知口吻 `mode` 撞名）、
+>   `routeMode`、告警行补 `seq/route/qqStatus/appVisible`、20 项控制目录、通用 `controlAction`、
+>   `muteAlert/unmuteAlert`；`paused` 仍记账，`off` 完全不处理，`split` 只推 fatal/error。
+> - 测试：`test/oas-app.test.js`（数据层 14 条）、`test/oas-app-api.test.js`（路由 13 条）、
+>   `extensions/oas-notify/index.test.mjs`（新增 5 条）。
+
 ## 13. 变更记录
 
 - 2026-12-06：初稿。记录通知、问答、控制三层方向；确认 `oas`/`oasc` 可作为控制层复用；列出待确认问题。
@@ -669,3 +695,7 @@ RimBot：
 - 2026-12-06：OAS P2 完成并本机联调。`/home/status` 的 `instances[].progress`（Exploration / RealmRaid 的 `battles {started,won,lost}`）已可用；面板填入 OAS 目录、`御魂1` custom URL 指向 RimBot、测试通知送达且未污染聊天流水；`oasc stop` 入口验证通过；真实 `progress.battles` 增长待启动 MuMu 跑任务。
 - 2026-12-06：通知、命令、自然语言统一到 `target`（OAS 聊天）。当前改用群 `<群号>`：通知只发该群，`/oas` 命令和自然语言也只在该群生效；仍支持 `private:QQ` 或留空回退主人私聊。
 - 2026-12-06：面板增加四个独立开关（默认全开）：接收 OAS 通知（关掉后 webhook 仍返回成功但不处理）、主动推送（关掉后只写 `alerts.jsonl`，状态记 `push-off`）、QQ 交互、控制命令。
+- 2026-12-06：App 侧交接文档完成（`RimBotAppStart/归档/rimbot协作/RimBot侧-OAS联动App接口-交接.md`）。提出 `/open/app/oas/*` 宿主适配、三态主开关、四档分流、`seq` 游标、控制幂等与统计口径；**只出文档，未改代码**，待用户与 App 评审。
+- 2026-12-06：App 侧交接并入第一轮反馈：收益两者都要（资源掉落由 OAS 侧后续量化）、`paused` 仍记账、默认 `routeMode=qq` 不改变现状、控制完整目录 + 风险分级强制确认、后台推送 v1 用前台轮询 + QQ 兜底。
+- 2026-12-06：App 侧交接评审通过（v3）。用户确认后台推送 A + D、控制全部开放（App 端封装，服务端确认/审计/限流保留）；文档定稿，待实现，本轮未改代码。
+- 2026-12-06：App 侧接口实现。宿主新增 `src/features/oas-app.js` 与 `/open/app/oas/*` 九条路由；扩展增加 `mainMode/routeMode`、告警 `seq/route`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`；`paused` 仍记账、`off` 完全不处理、`split` 只推 fatal/error；测试新增 `test/oas-app.test.js`、`test/oas-app-api.test.js` 与扩展 5 条用例。

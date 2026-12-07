@@ -59,6 +59,8 @@ Aurabot 会在几秒内自动加载，不用重启。
 | OAS 地址 | 空 | 留空读 `oasDir/config/deploy.yaml`，再没有就用 `http://127.0.0.1:22288` |
 | OAS 项目目录 | 空 | 填了就自动读 `WebuiHost` / `WebuiPort` |
 | OAS 聊天（通知 + 命令） | 空 | 留空 = 主人私聊；可填 `private:QQ` / `group:群号`。通知只发这里，`/oas` 命令和自然语言也只在这个聊天里生效 |
+| 主开关 | 正常 | `on` / `paused` / `off`。`paused` 仍写 `alerts.jsonl` 但不推 QQ；`off` 完全不处理也不记录。App 和面板共用 |
+| 分流 | QQ 全部 | `qq` / `app` / `both` / `split`。App 永远能读到全部；`app` 不推 QQ，`split` 只推 fatal/error |
 | 接收 OAS 通知 | 开 | 关掉后 webhook 仍返回成功，但不再记录或推送；主动观察不受影响 |
 | 主动推送 | 开 | 关掉后告警、观察、测试都不发 QQ，只写 `alerts.jsonl`；查询回复不受影响 |
 | QQ 交互 | 开 | 关掉后 `/oas` 命令和自然语言查询都不响应 |
@@ -92,9 +94,28 @@ Aurabot 会在几秒内自动加载，不用重启。
 /oas blacklist              看黑名单
 ```
 
-控制类命令会写 `actions.jsonl`；高风险命令（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`）这版没有开放。
+控制类命令会写 `actions.jsonl`。QQ 侧仍只开放 `start/stop/restart`；完整目录（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`、后端启停）走 App 的 `/open/app/oas/control`，由服务端做风险确认、限流和审计。
 
 配置的聊天里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水。默认是主人私聊，填了 `group:群号` 就改到群里。
+
+## App 接口
+
+宿主在 `/aurabot/api/open/app/oas/*` 提供九条 Bearer 路由，数据来自本扩展写的
+`alerts.jsonl` / `actions.jsonl` / `state.json`：
+
+```
+GET  /overview            首屏：开关、后端、实例、计数、seq、rev
+GET  /alerts              after 正序 / before 倒序 / gap / includeMuted
+GET  /stats               days=7&detail=summary；runs.csv 优先
+POST /settings            只写 mainMode / 四个开关 / routeMode，带 rev 乐观并发
+POST /mute | /unmute      seq 静音、id 撤销
+GET  /control/catalog     20 项动作目录（App 不硬编码）
+POST /control             needConfirm + token + requestId 60 秒幂等
+GET  /actions             控制审计，一行一个实例
+```
+
+告警始终先落盘再决定推不推：`paused` 也写，`off` 才完全不处理；`routeMode=app`
+不推 QQ，`split` 只推 fatal/error。App 用 `seq` 游标增量拉取，不靠推送。
 
 ## 测试
 
@@ -103,7 +124,7 @@ cd extensions\oas-notify
 npm test
 ```
 
-测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总。
+测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总，以及 `mainMode`/`routeMode`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`。
 
 ## 文件
 

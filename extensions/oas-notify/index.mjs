@@ -19,9 +19,65 @@ const KINDS = new Set(['fatal', 'error', 'warning', 'info'])
 const KIND_LABEL = { fatal: '致命', error: '错误', warning: '警告', info: '消息' }
 const STATE_LABEL = { inactive: '未运行', running: '运行中', warning: '异常', updating: '更新中' }
 const CONTROL_ACTIONS = new Set(['start', 'stop', 'restart'])
+const MAIN_MODES = new Set(['on', 'paused', 'off'])
+const ROUTE_MODES = new Set(['qq', 'app', 'both', 'split'])
 const MAX_TEXT = 2000
 const MAX_ALERTS = 1000
 const MAX_ACTIONS = 2000
+
+// App 控制目录（契约 §3.6 / 交接 §3.6）。App 没有硬编码动作，全靠这份清单渲染；
+// 以后加指令只要参数形态是 instances / task / script / args / pairs 之一，App 零改动。
+// group 只认这六个：instance / solo / task / evo / backend / console。
+export const CATALOG = [
+  { id: 'start', label: '启动', group: 'instance', risk: 'medium', confirm: 'optional', params: { instances: 'required' }, enabled: true, hint: '没在跑的实例' },
+  { id: 'stop', label: '停止', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true, confirmText: '正在跑的场次会中断，这一场的进度不保留' },
+  { id: 'restart', label: '重开', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
+  { id: 'stopall', label: '全部停止', group: 'instance', risk: 'high', confirm: 'required', params: {}, enabled: true },
+  { id: 'disable', label: '停用', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
+  { id: 'enable', label: '启用', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
+  { id: 'solo-explore', label: '只跑探索', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  { id: 'solo-raid', label: '只跑结界', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  { id: 'solo-climb', label: '只爬塔', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  { id: 'solo-evo', label: '只跑进化', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  { id: 'runtask', label: '跑指定任务', group: 'task', risk: 'high', confirm: 'required', params: { task: { required: true, options: ['Exploration', 'RealmRaid', 'Awake'] }, instances: 'required' }, enabled: true, hint: '任务名 + 实例' },
+  { id: 'analyze', label: '分析', group: 'task', risk: 'low', confirm: 'none', params: {}, enabled: true },
+  { id: 'evo-status', label: '进化状态', group: 'evo', risk: 'low', confirm: 'none', params: {}, enabled: true },
+  { id: 'evo-start', label: '开始进化', group: 'evo', risk: 'high', confirm: 'required', params: { dryRun: 'optional' }, enabled: true },
+  { id: 'evo-stop', label: '停止进化', group: 'evo', risk: 'high', confirm: 'required', params: { dryRun: 'optional' }, enabled: true },
+  { id: 'evo-set', label: '改进化参数', group: 'evo', risk: 'high', confirm: 'required', params: { pairs: 'optional', apply: 'optional' }, enabled: true },
+  { id: 'oas-run', label: '执行脚本', group: 'console', risk: 'extreme', confirm: 'required', params: { script: 'required', args: 'optional' }, enabled: true },
+  { id: 'backend-start', label: '启动后端', group: 'backend', risk: 'high', confirm: 'required', params: { noMumu: 'optional' }, enabled: true },
+  { id: 'backend-stop', label: '停掉后端', group: 'backend', risk: 'extreme', confirm: 'required', params: {}, enabled: true },
+  { id: 'backend-status', label: '后端状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
+]
+const CONTROL_SPECS = new Map(CATALOG.map((x) => [x.id, x]))
+const ACTION_STATE = { start: 'running', enable: 'running', stop: 'inactive', disable: 'inactive', restart: 'running' }
+
+function paramList(value) {
+  if (Array.isArray(value)) return value.map((x) => clean(x, 80)).filter(Boolean)
+  if (typeof value === 'string') return value.split(/[\n,，;；]+/).map((x) => x.trim()).filter(Boolean)
+  return []
+}
+
+/** 审计里不存脚本完整路径、token 之类；只留 App 能看懂的参数摘要。 */
+function sanitizeParams(p = {}) {
+  const out = {}
+  if (Array.isArray(p.instances)) out.instances = p.instances.map((x) => clean(x, 80)).filter(Boolean)
+  if (p.task) out.task = clean(p.task, 120)
+  if (typeof p.dryRun === 'boolean') out.dryRun = p.dryRun
+  if (typeof p.apply === 'boolean') out.apply = p.apply
+  if (typeof p.noMumu === 'boolean') out.noMumu = p.noMumu
+  if (p.script) out.script = clean(p.script, 300).split(/[\\/]/).pop()
+  if (Array.isArray(p.args)) out.args = p.args.length
+  if (Array.isArray(p.pairs)) out.pairs = p.pairs.length
+  return out
+}
+
+function clipText(text) {
+  return String(text || '')
+    .replace(/(token|password|secret|api[_-]?key)\s*[:=]\s*\S+/gi, '$1=***')
+    .slice(0, 2000)
+}
 
 function clean(value, max = MAX_TEXT) {
   return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max)
@@ -282,6 +338,8 @@ export default {
     baseUrl: '',
     oasDir: '',
     target: '',
+    mainMode: 'on',
+    routeMode: 'qq',
     receiveEnabled: true,
     pushEnabled: true,
     chatEnabled: true,
@@ -300,9 +358,13 @@ export default {
     confirmControl: false,
     oascScript: '',
     oascShell: '',
+    oasScript: '',
+    oasShell: '',
     controlTimeoutSec: 60,
   },
   settings: [
+    { key: 'mainMode', label: '主开关', type: 'select', options: [{ value: 'on', label: '正常' }, { value: 'paused', label: '暂停（仍记账）' }, { value: 'off', label: '彻底关闭' }], hint: 'App 和面板共用。暂停仍写 alerts.jsonl，彻底关闭才完全不处理' },
+    { key: 'routeMode', label: '分流', type: 'select', options: [{ value: 'qq', label: 'QQ 全部' }, { value: 'app', label: '只进 App' }, { value: 'both', label: '两边都发' }, { value: 'split', label: '智能分流（只推致命/错误）' }], hint: 'App 永远能读到全部；这里只决定 QQ 推不推' },
     { key: 'baseUrl', label: 'OAS 地址', type: 'text', placeholder: 'http://127.0.0.1:22288', hint: '留空就读下面的 OAS 目录里的 config/deploy.yaml；都没有就用 127.0.0.1:22288' },
     { key: 'oasDir', label: 'OAS 项目目录（可选）', type: 'text', placeholder: 'D:\\OnmyojiAutoScript', hint: '填了就自动读 config/deploy.yaml 的 WebuiHost / WebuiPort，也用于找 oasc.ps1' },
     { key: 'target', label: 'OAS 聊天（通知 + 命令）', type: 'text', placeholder: '留空 = 主人私聊', hint: '可填 private:QQ 或 group:群号。通知只发这里；/oas 命令和自然语言也只在这个聊天里生效' },
@@ -346,6 +408,22 @@ export default {
     const pushOn = () => settings().pushEnabled !== false
     const chatOn = () => settings().chatEnabled !== false
     const controlOn = () => settings().controlEnabled !== false
+    // 三态主开关（App 叫 mode，扩展里存 mainMode，避免和通知口吻的 mode 撞名）。
+    const mainMode = () => {
+      const m = String(settings().mainMode || 'on')
+      return MAIN_MODES.has(m) ? m : 'on'
+    }
+    const routeMode = () => {
+      const r = String(settings().routeMode || 'qq')
+      return ROUTE_MODES.has(r) ? r : 'qq'
+    }
+    // qq / both 全推；app 不推；split 只推 fatal/error。App 永远能读到全部。
+    function qqAllowed(kind) {
+      const r = routeMode()
+      if (r === 'app') return false
+      if (r === 'split') return kind === 'fatal' || kind === 'error'
+      return true
+    }
 
     function saveState() {
       const cutoff = Date.now() - 24 * 3600_000
@@ -420,7 +498,7 @@ export default {
       return res.json()
     }
 
-    const fetchStatus = () => fetchJson('/home/status')
+    const fetchStatus = (timeoutMs = 5000) => fetchJson('/home/status', timeoutMs)
 
     async function fetchConfigList() {
       const j = await fetchJson('/config_list')
@@ -446,8 +524,11 @@ export default {
 
     function persistAlert(alert, status, note = '') {
       state.seq = num(state.seq, 0) + 1
+      const route = routeMode()
+      const pushed = status === 'queued' || status === 'escalated' || status === 'sent'
       const row = {
         id: 'a' + state.seq,
+        seq: state.seq,
         at: alert.at,
         sig: alert.sig,
         title: alert.title,
@@ -457,11 +538,14 @@ export default {
         kind: alert.kind,
         eventId: alert.eventId,
         status,
+        route,
+        qqStatus: pushed ? 'sent' : 'skipped',
+        appVisible: true,
       }
       if (note) row.note = note
       appendJsonl(alertsFile, row)
       state.lastAlert = {
-        id: row.id, sig: alert.sig, instance: alert.instance,
+        id: row.id, seq: row.seq, sig: alert.sig, instance: alert.instance,
         task: alert.task, kind: alert.kind, content: alert.content, at: alert.at,
       }
       const all = readAlerts()
@@ -473,7 +557,7 @@ export default {
 
     function recordAction(row) {
       state.actSeq = num(state.actSeq, 0) + 1
-      const out = { id: 'c' + state.actSeq, ...row }
+      const out = { id: 'c' + state.actSeq, seq: state.actSeq, ...row }
       appendJsonl(actionsFile, out)
       const all = readActions()
       if (all.length > MAX_ACTIONS) {
@@ -482,7 +566,8 @@ export default {
       return out
     }
 
-    async function sendText(text) {
+    // 告警/观察/测试走的推送口：受 pushEnabled + routeMode 管。
+    async function sendPush(text) {
       if (!pushOn()) return false
       const to = targetChatId()
       if (!to) {
@@ -513,7 +598,7 @@ export default {
 
     async function sendAlert(alert, extra = '') {
       const text = await compose(alert, extra)
-      return sendText(text)
+      return sendPush(text)
     }
 
     async function flush() {
@@ -534,7 +619,7 @@ export default {
           lines.push(`- ${KIND_LABEL[alert.kind] || '消息'}${alert.task ? ' · ' + alert.task : ''}：${clean(alert.content || alert.title, 300)}`)
         }
       }
-      return sendText(lines.join('\n'))
+      return sendPush(lines.join('\n'))
     }
 
     function enqueue(alert) {
@@ -556,17 +641,20 @@ export default {
     }
 
     async function handleNotify(body) {
+      // off：完全不处理，也不写。paused：仍记录，但不推 QQ（App 恢复后不断档）。
+      const main = mainMode()
+      if (main === 'off') return { ok: true, disabled: true, reason: 'off' }
       const alert = normalizePayload(body)
       if (!allowedInstance(alert.instance)) {
         const row = persistAlert(alert, 'skipped', '实例不在白名单')
         saveState()
-        return { ok: true, skipped: true, id: row.id, reason: 'instance' }
+        return { ok: true, skipped: true, id: row.id, seq: row.seq, reason: 'instance' }
       }
       const muted = matchBlacklist(black.items, alert)
       if (muted) {
         const row = persistAlert(alert, 'muted', muted.id)
         saveState()
-        return { ok: true, muted: true, id: row.id }
+        return { ok: true, muted: true, id: row.id, seq: row.seq }
       }
       const now = Date.now()
       const dedupeSec = num(settings().dedupeSec, 120)
@@ -575,17 +663,27 @@ export default {
       if (decision.action === 'skip') {
         const row = persistAlert(alert, 'deduped')
         saveState()
-        return { ok: true, deduped: true, id: row.id }
+        return { ok: true, deduped: true, id: row.id, seq: row.seq }
+      }
+      if (main === 'paused') {
+        const row = persistAlert(alert, 'paused')
+        saveState()
+        return { ok: true, paused: true, id: row.id, seq: row.seq }
       }
       if (inQuiet(alert.kind)) {
         const row = persistAlert(alert, 'quiet')
         saveState()
-        return { ok: true, quiet: true, id: row.id }
+        return { ok: true, quiet: true, id: row.id, seq: row.seq }
       }
       if (!pushOn()) {
         const row = persistAlert(alert, 'push-off')
         saveState()
-        return { ok: true, id: row.id, pushDisabled: true }
+        return { ok: true, id: row.id, seq: row.seq, pushDisabled: true }
+      }
+      if (!qqAllowed(alert.kind)) {
+        const row = persistAlert(alert, 'app')
+        saveState()
+        return { ok: true, id: row.id, seq: row.seq, appOnly: true }
       }
       const row = persistAlert(alert, decision.action === 'escalate' ? 'escalated' : 'queued')
       saveState()
@@ -594,7 +692,7 @@ export default {
       } else {
         await enqueue(alert)
       }
-      return { ok: true, id: row.id, action: decision.action }
+      return { ok: true, id: row.id, seq: row.seq, action: decision.action }
     }
 
     // ---------- 主动观察 ----------
@@ -623,6 +721,7 @@ export default {
     }
 
     async function tickWatch(now = Date.now()) {
+      if (mainMode() !== 'on') return []
       const sec = num(settings().watchSec, 60)
       if (sec <= 0) return []
       if (num(state.lastWatchAt, 0) && now - num(state.lastWatchAt, 0) < sec * 1000) return []
@@ -638,18 +737,25 @@ export default {
 
     // ---------- 受控执行 ----------
 
-    function oascInvocation() {
-      const script = clean(settings().oascScript, 500)
+    function invocationOf(scriptKey, shellKey, defaultName, launcher) {
+      const script = clean(settings()[scriptKey], 500)
       const dir = clean(settings().oasDir, 500)
-      const file = script || (dir ? join(dir, 'deploy', 'launcher', 'oasc.ps1') : '')
-      const shell = clean(settings().oascShell, 200) || (process.platform === 'win32' ? 'powershell' : 'pwsh')
+      const file = script || (dir ? join(dir, 'deploy', 'launcher', launcher) : '')
+      const shell = clean(settings()[shellKey], 200) || (process.platform === 'win32' ? 'powershell' : 'pwsh')
       if (file && existsSync(file)) return { command: shell, prefix: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file] }
-      return { command: 'oasc', prefix: [] }
+      return { command: defaultName, prefix: [] }
     }
 
-    function runOasc(args) {
+    function oascInvocation() {
+      return invocationOf('oascScript', 'oascShell', 'oasc', 'oasc.ps1')
+    }
+
+    function oasInvocation() {
+      return invocationOf('oasScript', 'oasShell', 'oas', 'oas.ps1')
+    }
+
+    function runCommand(inv, args) {
       const spawnFn = api.spawn || spawn
-      const inv = oascInvocation()
       const timeoutMs = Math.max(5, num(settings().controlTimeoutSec, 60)) * 1000
       return new Promise((resolve) => {
         let out = ''
@@ -685,56 +791,206 @@ export default {
       })
     }
 
-    async function control(action, instances, meta = {}) {
-      if (!controlOn()) return '控制命令已关闭。'
-      if (!instances.length) return '要操作哪个实例？例如 /oas start 御魂1'
-      let names
-      try {
-        names = await fetchConfigList()
-      } catch (error) {
-        return `先确认实例名：查不到 /config_list（${error.message}）`
-      }
-      const bad = instances.filter((name) => !names.includes(name))
-      if (bad.length) return `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`
+    const runOasc = (args) => runCommand(oascInvocation(), args)
+    const runOas = (args) => runCommand(oasInvocation(), args)
 
-      const lines = []
-      for (const name of instances) {
-        const before = state.watch?.[name]?.state || ''
-        let ok = false
-        let message = ''
-        if (action === 'restart') {
-          const stop = await runOasc(['stop', name])
-          if (!stop.ok) {
-            message = '停止失败：' + stop.message
-          } else {
+    function beforeOf(name) {
+      return state.watch?.[name]?.state || ''
+    }
+
+    function collect(result, target, label, before) {
+      target.results.push({ instance: label, ok: result.ok, message: result.ok ? '已提交' : result.message, before })
+      target.stdout = (target.stdout || '') + (result.stdout || '')
+      target.stderr = (target.stderr || '') + (result.stderr || '')
+      return result
+    }
+
+    /** 按动作映射到 oasc / oas，返回逐实例结果；不拼 shell，参数一律数组。 */
+    async function runMapped(action, params, instances, names) {
+      const out = { results: [], stdout: '', stderr: '' }
+      if (action === 'start' || action === 'stop' || action === 'restart' || action === 'disable' || action === 'enable') {
+        const labelOf = { start: '启动完成', stop: '停止完成', disable: '已停用', enable: '已启用' }
+        for (const name of instances) {
+          if (action === 'restart') {
+            const stop = await runOasc(['stop', name])
+            out.stdout += stop.stdout || ''
+            out.stderr += stop.stderr || ''
+            if (!stop.ok) {
+              out.results.push({ instance: name, ok: false, message: '停止失败：' + stop.message, before: beforeOf(name) })
+              continue
+            }
             await sleep(1000)
             const start = await runOasc(['start', name])
-            ok = start.ok
-            message = start.ok ? '重启完成' : '启动失败：' + start.message
+            out.stdout += start.stdout || ''
+            out.stderr += start.stderr || ''
+            out.results.push({ instance: name, ok: start.ok, message: start.ok ? '重启完成' : '启动失败：' + start.message, before: beforeOf(name) })
+          } else {
+            const r = await runOasc([action, name])
+            out.stdout += r.stdout || ''
+            out.stderr += r.stderr || ''
+            out.results.push({ instance: name, ok: r.ok, message: r.ok ? (labelOf[action] || '完成') : r.message, before: beforeOf(name) })
           }
-        } else {
-          const r = await runOasc([action, name])
-          ok = r.ok
-          message = r.ok ? (action === 'start' ? '启动完成' : '停止完成') : r.message
         }
-        recordAction({
+        return out
+      }
+      if (action === 'stopall') {
+        const r = await runOasc(['stopall'])
+        const list = names.length ? names : Object.keys(state.watch || {})
+        if (!list.length) out.results.push({ instance: '', ok: r.ok, message: r.ok ? '已全部停止' : r.message, before: '' })
+        else for (const name of list) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已全部停止' : r.message, before: beforeOf(name) })
+        out.stdout = r.stdout
+        out.stderr = r.stderr
+        return out
+      }
+      if (action.startsWith('solo-')) {
+        const args = [action, ...instances]
+        if (params.dryRun === true) args.push('--dry-run')
+        const r = await runOasc(args)
+        const list = instances.length ? instances : ['']
+        for (const name of list) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
+        out.stdout = r.stdout
+        out.stderr = r.stderr
+        return out
+      }
+      if (action === 'runtask') {
+        const args = ['runtask', clean(params.task, 120), ...instances]
+        if (params.dryRun === true) args.push('--dry-run')
+        const r = await runOasc(args)
+        for (const name of (instances.length ? instances : [''])) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
+        out.stdout = r.stdout
+        out.stderr = r.stderr
+        return out
+      }
+      if (action === 'analyze') {
+        const r = await runOasc(['analyze'])
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '统计完成' : r.message
+        return out
+      }
+      if (action === 'evo-status') {
+        const r = await runOasc(['evo', 'status'])
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '已获取进化状态' : r.message
+        return out
+      }
+      if (action === 'evo-start' || action === 'evo-stop') {
+        const args = ['evo', action === 'evo-start' ? 'start' : 'stop']
+        if (params.dryRun === true) args.push('--dry-run')
+        const r = await runOasc(args)
+        collect(r, out, '', '')
+        return out
+      }
+      if (action === 'evo-set') {
+        const args = ['evo', 'set', ...paramList(params.pairs)]
+        if (params.apply === true) args.push('--apply')
+        const r = await runOasc(args)
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? (params.apply === true ? '已写入' : '已预览') : r.message
+        return out
+      }
+      if (action === 'oas-run') {
+        const r = await runOas(['run', clean(params.script, 300), ...paramList(params.args)])
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '脚本已执行' : r.message
+        return out
+      }
+      if (action === 'backend-start') {
+        const args = ['start']
+        if (params.noMumu === true) args.push('--no-mumu')
+        const r = await runOas(args)
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '已提交' : r.message
+        return out
+      }
+      if (action === 'backend-stop') {
+        const r = await runOas(['stop'])
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '已停止' : r.message
+        return out
+      }
+      if (action === 'backend-status') {
+        const r = await runOas(['status'])
+        collect(r, out, '', '')
+        out.results[0].message = r.ok ? '已获取后端状态' : r.message
+        return out
+      }
+      out.results.push({ instance: '', ok: false, message: '这个动作还没接', before: '' })
+      return out
+    }
+
+    function validScript(script) {
+      const s = clean(script, 300)
+      if (!s || !s.endsWith('.py')) return false
+      if (s.startsWith('/') || /^[A-Za-z]:/.test(s) || s.includes('..')) return false
+      if (/[\s;&|`$<>"'*?]/.test(s)) return false
+      return true
+    }
+
+    /** 给宿主 /open/app/oas/control 用：结构化结果，一行一个实例。 */
+    async function controlAction(action, params = {}, meta = {}) {
+      if (!controlOn()) return { ok: false, code: 400, message: '控制命令已关闭，先在面板打开' }
+      const spec = CONTROL_SPECS.get(action)
+      if (!spec) return { ok: false, code: 400, message: '没有这个控制动作' }
+      if (spec.enabled === false) return { ok: false, code: 400, message: '这个动作在面板里关掉了' }
+      const p = params && typeof params === 'object' ? params : {}
+      const instances = paramList(p.instances)
+      let names = []
+      const needNames = Boolean(spec.params.instances) || action === 'stopall' || action.startsWith('solo-') || action === 'runtask'
+      if (needNames) {
+        try {
+          names = await fetchConfigList()
+        } catch (error) {
+          return { ok: false, code: 400, message: `先确认实例名：查不到 /config_list（${error.message}）` }
+        }
+        if (spec.params.instances === 'required' && !instances.length) {
+          return { ok: false, code: 400, message: '要操作哪个实例？', instances: names }
+        }
+        const bad = instances.filter((name) => !names.includes(name))
+        if (bad.length) return { ok: false, code: 400, message: `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`, instances: names }
+      }
+      if (spec.params.task && !clean(p.task, 120)) return { ok: false, code: 400, message: '要跑哪个任务？' }
+      if (spec.params.script && !validScript(p.script)) {
+        return { ok: false, code: 400, message: '脚本路径要相对 OAS 项目目录、以 .py 结尾，不能是绝对路径或含 ..' }
+      }
+      const { results, stdout, stderr } = await runMapped(action, p, instances, names)
+      const allOk = results.length > 0 && results.every((r) => r.ok !== false)
+      let last = null
+      for (const r of results) {
+        last = recordAction({
           at: Date.now(),
           chatId: clean(meta.chatId, 80),
           userId: clean(meta.userId, 80),
           action,
-          instance: name,
-          before,
-          ok,
-          message,
+          instance: r.instance || '',
+          before: r.before || '',
+          ok: r.ok !== false,
+          message: r.message || '',
+          source: clean(meta.source, 20) || 'app',
+          requestId: clean(meta.requestId, 120),
+          params: sanitizeParams(p),
         })
-        if (ok) {
-          state.watch[name] = { ...(state.watch[name] || {}), state: action === 'stop' ? 'inactive' : 'running', at: Date.now() }
+        if (r.ok !== false && r.instance && ACTION_STATE[action]) {
+          state.watch[r.instance] = { ...(state.watch[r.instance] || {}), state: ACTION_STATE[action], at: Date.now() }
         }
-        lines.push(`${name}：${message}`)
-        if (ok && String(settings().memoryMode) === 'each') rememberAction(action)
+        if (r.ok !== false && CONTROL_ACTIONS.has(action) && String(settings().memoryMode) === 'each') rememberAction(action)
       }
       saveState()
-      return lines.join('\n')
+      const out = { ok: allOk, action, results, ...(last ? { audit: { seq: last.seq, id: last.id } } : {}) }
+      if (action === 'oas-run') {
+        out.stdout = clipText(stdout)
+        out.stderr = clipText(stderr)
+      }
+      if (!allOk) out.message = '有一部分没成'
+      return out
+    }
+
+    /** QQ 的 /oas start|stop|restart：复用 controlAction，返回人话。 */
+    async function control(action, instances, meta = {}) {
+      if (!instances.length) return '要操作哪个实例？例如 /oas start 御魂1'
+      const r = await controlAction(action, { instances }, { ...meta, source: 'qq' })
+      if (r.code === 400 && !r.results) return r.message
+      if (!r.results) return r.message || '没执行'
+      return r.results.map((x) => `${x.instance || 'OAS'}：${x.message}`).join('\n')
     }
 
     function rememberAction(action) {
@@ -841,6 +1097,51 @@ export default {
       return '已从黑名单移除。'
     }
 
+    function seqOfRow(row, index = 0) {
+      const direct = num(row?.seq, 0)
+      if (direct > 0) return Math.floor(direct)
+      const m = /(\d+)\s*$/.exec(String(row?.id || ''))
+      return m ? Number(m[1]) : index + 1
+    }
+
+    /** 给宿主 /open/app/oas/mute 用：按 seq 静音一条，返回 unmute 要用的 id。 */
+    function muteAlert({ seq, scope } = {}) {
+      const rows = readAlerts()
+      const target = rows.find((r, i) => seqOfRow(r, i) === Number(seq))
+      if (!target) return { ok: false, code: 404, message: '没找到这条告警' }
+      const sc = scope === 'all' ? 'all' : 'exact'
+      const hit = black.items.find((x) => (sc === 'all'
+        ? x.scope === 'all' && x.instance === (target.instance || '') && x.kind === (target.kind || '')
+        : x.scope === 'exact' && x.sig === target.sig))
+      if (hit) return { ok: true, item: hit, message: '这条已经在黑名单里了' }
+      state.blSeq = num(state.blSeq, 0) + 1
+      const item = {
+        id: 'bl' + state.blSeq,
+        scope: sc,
+        sig: target.sig || '',
+        instance: target.instance || '',
+        task: target.task || '',
+        kind: target.kind || '',
+        content: target.content || '',
+        at: Date.now(),
+      }
+      black.items.push(item)
+      saveBlack()
+      saveState()
+      return { ok: true, item, message: '已静音' }
+    }
+
+    /** 给宿主 /open/app/oas/unmute 用：失败要给 code + message，不能静默成功。 */
+    function unmuteAlert({ id } = {}) {
+      const key = String(id || '').trim()
+      if (!key) return { ok: false, code: 400, message: '缺少要撤销的 id' }
+      const hit = black.items.find((x) => String(x.id) === key)
+      if (!hit) return { ok: false, code: 404, message: '这条不在黑名单里' }
+      black.items = black.items.filter((x) => String(x.id) !== key)
+      saveBlack()
+      return { ok: true, id: key, message: '已取消静音' }
+    }
+
     function listBlacklist() {
       if (!black.items.length) return '黑名单是空的。'
       return black.items.slice(-20).map((x) => `${x.id} · ${x.scope === 'all' ? '同类' : '精确'} · ${x.instance || 'OAS'}${x.task ? ' · ' + x.task : ''} · ${KIND_LABEL[x.kind] || x.kind || ''}`).join('\n')
@@ -862,6 +1163,8 @@ export default {
     async function handleCommand(arg, msg = {}) {
       if (!inScope(msg)) return ''
       if (!chatOn()) return ''
+      // off 是「完全不处理」；paused 只停主动推送，显式命令/问答仍然回。
+      if (mainMode() === 'off') return ''
       const parts = String(arg || '').trim().split(/\s+/).filter(Boolean)
       const cmd = String(parts.shift() || 'help').toLowerCase()
       const meta = { chatId: msg.chatId || '', userId: msg.userId || '' }
@@ -902,6 +1205,7 @@ export default {
     api.on('message', async (msg) => {
       if (!msg || !api.isOwner(msg.userId)) return false
       if (!inScope(msg) || !chatOn()) return false
+      if (mainMode() === 'off') return false
       const text = String(msg.text || '').trim()
       if (!/\boas\b/i.test(text)) return false
       let reply = ''
@@ -941,10 +1245,13 @@ export default {
     })
     api.route('/flush', async () => { await flush(); return { ok: true } })
     api.route('/test', async () => {
-      if (!pushOn()) return { ok: false, message: '主动推送已关闭，先在面板打开' }
       const alert = normalizePayload({ title: 'OAS 测试', content: '这是一条来自 RimBot 面板的测试通知。', instance: '测试', task: 'Test', kind: 'info' })
-      const sent = await sendAlert(alert)
-      return { ok: sent, message: sent ? '已发送测试通知' : '没有通知目标' }
+      const r = await handleNotify(alert)
+      const pushed = r.action === 'send' || r.action === 'escalate'
+      const message = r.pushDisabled
+        ? '主动推送已关闭，只在 alerts.jsonl 里记了一笔'
+        : pushed ? '已发送测试通知' : '已记录，但当前主开关/分流没有推 QQ'
+      return { ok: true, pushed, ...r, message }
     })
 
     api.every(30_000, () => tickWatch().catch((error) => api.log.warn('OAS 状态观察失败：', error.message)), 'OAS 状态观察')
@@ -971,6 +1278,13 @@ export default {
       tickWatch,
       tickSummary,
       control,
+      controlAction,
+      catalog: () => structuredClone(CATALOG),
+      configList: fetchConfigList,
+      muteAlert,
+      unmuteAlert,
+      mainMode,
+      routeMode,
       flush,
       status: fetchStatus,
       alerts: readAlerts,
