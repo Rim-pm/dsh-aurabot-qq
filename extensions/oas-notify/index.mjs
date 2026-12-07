@@ -379,7 +379,7 @@ export default {
     { key: 'escalateCount', label: '重复几次升级', type: 'number', min: 1, max: 20, step: 1, hint: '去重窗口内重复到这个次数，额外提醒一次，默认 3' },
     { key: 'quietFrom', label: '静默开始（HH:MM）', type: 'text', placeholder: '23:00', hint: '只压 warning/info；fatal/error 不受影响。两个都填才生效' },
     { key: 'quietTo', label: '静默结束（HH:MM）', type: 'text', placeholder: '08:00' },
-    { key: 'watchSec', label: '主动观察间隔（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '轮询 /home/status，运行中变成异常/未运行就提醒；0 = 关。默认 60' },
+    { key: 'watchSec', label: '主动观察间隔（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '轮询 /home/status，运行中变成异常/未运行就提醒；0 = 关。默认 60。连不上时自动退避，最长 6 小时一次，连上即恢复' },
     { key: 'watchRecover', label: '恢复运行时也说一声', type: 'switch', hint: '异常/未运行恢复成运行中时发一条 info' },
     { key: 'memoryMode', label: '行为记忆', type: 'select', options: [{ value: 'off', label: '不记' }, { value: 'daily', label: '每日汇总' }, { value: 'each', label: '每次记一条' }], hint: '只记「帮主人启动/停止/重启了游戏脚本」，不记实例名和报错' },
     { key: 'summaryAt', label: '每日汇总时间（HH:MM）', type: 'text', placeholder: '23:50' },
@@ -697,6 +697,10 @@ export default {
 
     // ---------- 主动观察 ----------
 
+    // 连续失败次数（只在内存里，重启归零）。OAS 没开/连不上时用它做指数退避，
+    // 避免每 30s 刷一条 ECONNREFUSED；一旦连上立刻回到 watchSec 的正常频率。
+    let watchFail = 0
+
     async function applyWatch(json, now = Date.now()) {
       const list = Array.isArray(json?.instances) ? json.instances : []
       const alerts = []
@@ -724,14 +728,21 @@ export default {
       if (mainMode() !== 'on') return []
       const sec = num(settings().watchSec, 60)
       if (sec <= 0) return []
-      if (num(state.lastWatchAt, 0) && now - num(state.lastWatchAt, 0) < sec * 1000) return []
+      // 正常按 watchSec 轮询；连续失败时指数退避（60s → 120s → …），最长 6 小时一次。
+      // 之前失败不更新 lastWatchAt，导致 OAS 一挂就退化成每 30s 重试刷屏，这里一并修掉。
+      const backoff = Math.min(sec * 2 ** Math.min(watchFail, 12), 21600)
+      if (num(state.lastWatchAt, 0) && now - num(state.lastWatchAt, 0) < backoff * 1000) return []
       let json
       try {
         json = await fetchStatus()
       } catch (error) {
+        watchFail += 1
+        state.lastWatchAt = now
+        saveState()
         api.log.debug('OAS 状态轮询失败：', error.message)
         return []
       }
+      watchFail = 0
       return applyWatch(json, now)
     }
 

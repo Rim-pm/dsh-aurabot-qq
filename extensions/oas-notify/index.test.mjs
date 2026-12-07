@@ -328,6 +328,25 @@ test('applyWatch：第一次只建基线，第二次变化才发，恢复也发'
   assert.match(sent[1].text, /恢复了/)
 })
 
+test('tickWatch：OAS 连不上时指数退避，不会每 30s 重试', async () => {
+  const { exp } = makeHost({ settings: { watchSec: 60 } })
+  const realFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls += 1; throw new Error('fetch failed') }
+  try {
+    assert.deepEqual(await exp.tickWatch(1_000), [])          // 首次尝试
+    assert.equal(calls, 1)
+    await exp.tickWatch(1_000 + 30_000)                        // 30s 后还在退避窗口内，不重试
+    assert.equal(calls, 1)
+    await exp.tickWatch(1_000 + 120_000)                       // 退避到 120s 才再试
+    assert.equal(calls, 2)
+    await exp.tickWatch(1_000 + 120_000 + 60_000)              // 下一次退避 240s，不重试
+    assert.equal(calls, 2)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 test('summarizeActions：只数成功动作，文本不出现实例名', () => {
   const text = summarizeActions([
     { action: 'start', ok: true, at: 1 },
