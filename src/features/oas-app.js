@@ -96,7 +96,8 @@ export function appSettingsOf(ext = {}, ownerQQ = '') {
     chatEnabled: s.chatEnabled !== false,
     controlEnabled: s.controlEnabled !== false,
     routeMode: s.routeMode,
-    mode: String(s.mode || 'direct'),
+    // 通知口吻（direct/persona）不是主开关；改叫 notifyMode，避免和顶层 mode=on/paused/off 混读。
+    notifyMode: String(s.mode || 'direct'),
     target: targetView(s.target, ownerQQ),
     dedupeSec: num(s.dedupeSec, 120),
     quiet: { from: String(s.quietFrom || ''), to: String(s.quietTo || '') },

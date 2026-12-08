@@ -1290,7 +1290,18 @@ export default {
       tickSummary,
       control,
       controlAction,
-      catalog: () => structuredClone(CATALOG),
+      // 控制总开关要反映到目录：App 契约是「enabled:false 置灰但不隐藏」，
+      // 只在 POST /control 才拦会让真机出现「按钮全亮、点一个红一条」。
+      catalog: () => {
+        const list = structuredClone(CATALOG)
+        if (!controlOn()) {
+          for (const item of list) {
+            item.enabled = false
+            item.hint = item.hint || '面板里控制命令关着'
+          }
+        }
+        return list
+      },
       configList: fetchConfigList,
       muteAlert,
       unmuteAlert,

@@ -681,6 +681,22 @@ RimBot：
 > - 测试：`test/oas-app.test.js`（数据层 14 条）、`test/oas-app-api.test.js`（路由 13 条）、
 >   `extensions/oas-notify/index.test.mjs`（新增 5 条）。
 
+### 12.2 App 侧验收回执的四条口径（2026-12-08）
+
+> 对应 App 侧 `归档/rimbot协作/RimBot侧-OAS接口实现-验收回执.md` §3。
+
+1. **catalog 反映控制总开关**：`controlEnabled=false` 时 `catalog()` 把 20 项都置为
+   `enabled:false`，并给没有 `hint` 的项补「面板里控制命令关着」。App 零改动就能置灰，
+   不再出现「按钮全亮、点一个红一条」。`POST /control` 仍会先一步 400，属于双保险。
+2. **`counts.unread` 口径写死**：最近 24 小时、`appVisible !== false` 的告警条数，**不是「未被确认」**。
+   App 只用这个数 + 本地游标（读到 `seq.latest` 归零），不参与服务端状态，因此不改实现、只固定口径。
+3. **`settings.mode` 改名 `notifyMode`**：`settings.notifyMode` 是通知口吻（`direct`/`persona`），
+   顶层 `mode` 才是 `on/paused/off`。App 不读这个键，改名不影响现有渲染。
+4. **聚合 `overview` 不带 `oas` 摘要**：本轮不做角标，符合当初退路；将来要加只需
+   `mode` / `backendRunning` / `unread` / `lastAlertAt` 四个字段。
+
+`/open/app/oas/overview` 顶层 `mode`、`settings.routeMode` 等字段不变；`routeMode=both` 仍照常接受。
+
 ## 13. 变更记录
 
 - 2026-12-06：初稿。记录通知、问答、控制三层方向；确认 `oas`/`oasc` 可作为控制层复用；列出待确认问题。
@@ -699,3 +715,5 @@ RimBot：
 - 2026-12-06：App 侧交接并入第一轮反馈：收益两者都要（资源掉落由 OAS 侧后续量化）、`paused` 仍记账、默认 `routeMode=qq` 不改变现状、控制完整目录 + 风险分级强制确认、后台推送 v1 用前台轮询 + QQ 兜底。
 - 2026-12-06：App 侧交接评审通过（v3）。用户确认后台推送 A + D、控制全部开放（App 端封装，服务端确认/审计/限流保留）；文档定稿，待实现，本轮未改代码。
 - 2026-12-06：App 侧接口实现。宿主新增 `src/features/oas-app.js` 与 `/open/app/oas/*` 九条路由；扩展增加 `mainMode/routeMode`、告警 `seq/route`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`；`paused` 仍记账、`off` 完全不处理、`split` 只推 fatal/error；测试新增 `test/oas-app.test.js`、`test/oas-app-api.test.js` 与扩展 5 条用例。
+- 2026-12-08：按 App 侧验收回执处理四条口径：`catalog()` 合入 `controlEnabled`（关闭时全项 `enabled:false` + hint）；`counts.unread` 口径写死为「最近 24 小时 App 可见告警数」；`settings.mode` 改名 `notifyMode`；聚合 `overview` 仍不带 `oas` 摘要（本轮不做角标）。
+- 2026-12-08：真机控制验证通过。主人在 RimBotApp 里对「御魂1」启动→停止，`actions.jsonl` 审计 `c3 start`（inactive→running）、`c7 stop`（running→停止）均为 `source:"app"`、`ok:true`；`overview` 已回 `settings.notifyMode`，说明新代码在线上生效。

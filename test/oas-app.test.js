@@ -48,6 +48,8 @@ test('targetView：只回 kind + label，不回完整群号/QQ 号', () => {
   assert.equal(targetView('', ''), undefined)
   const s = appSettingsOf({ target: 'group:123456789' }, '1')
   assert.equal(s.target.label, '群 7438')
+  assert.equal(s.notifyMode, 'direct')
+  assert.equal(s.mode, undefined, 'settings 不再复用顶层 mode 的名字')
   assert.equal(JSON.stringify(s).includes('123456789'), false, '设置里不能出现完整群号')
 })
 

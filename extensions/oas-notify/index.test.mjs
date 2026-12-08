@@ -499,6 +499,16 @@ test('控制目录：20 项、六个分组、backend-start 也开放', () => {
   assert.notEqual(host.exp.catalog()[0].label, '改了', 'catalog 返回副本')
 })
 
+test('控制目录：controlEnabled 关掉时全部 enabled:false + hint（App 置灰不隐藏）', () => {
+  const off = makeHost({ settings: { controlEnabled: false } })
+  const list = off.exp.catalog()
+  assert.equal(list.length, 20)
+  assert.ok(list.every((x) => x.enabled === false), '20 项都要置灰')
+  assert.ok(list.every((x) => typeof x.hint === 'string' && x.hint.length > 0), '每项都有置灰说明')
+  assert.equal(list.find((x) => x.id === 'start').hint, '没在跑的实例', '原有 hint 不被覆盖')
+  assert.equal(list.find((x) => x.id === 'stop').hint, '面板里控制命令关着', '没有 hint 的补上说明')
+})
+
 test('controlAction：实例校验、stopall 逐实例、oas-run 路径校验、审计带 source/requestId', async () => {
   const spawnFn = fakeSpawn()
   const host = makeHost({ spawn: spawnFn })
