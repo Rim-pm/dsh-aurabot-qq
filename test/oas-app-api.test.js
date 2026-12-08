@@ -52,7 +52,7 @@ export default {
       { id: 'start', label: '启动', group: 'instance', risk: 'medium', confirm: 'optional', params: { instances: 'required' }, enabled: true },
       { id: 'stop', label: '停止', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
       { id: 'oas-run', label: '执行脚本', group: 'console', risk: 'extreme', confirm: 'required', params: { script: 'required', args: 'optional' }, enabled: true },
-      { id: 'backend-status', label: '后端状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
+      { id: 'backend-status', label: '环境状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
     ]
     return {
       catalog: () => structuredClone(catalog),

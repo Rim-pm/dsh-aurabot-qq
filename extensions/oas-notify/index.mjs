@@ -46,9 +46,10 @@ export const CATALOG = [
   { id: 'evo-stop', label: '停止进化', group: 'evo', risk: 'high', confirm: 'required', params: { dryRun: 'optional' }, enabled: true },
   { id: 'evo-set', label: '改进化参数', group: 'evo', risk: 'high', confirm: 'required', params: { pairs: 'optional', apply: 'optional' }, enabled: true },
   { id: 'oas-run', label: '执行脚本', group: 'console', risk: 'extreme', confirm: 'required', params: { script: 'required', args: 'optional' }, enabled: true },
-  { id: 'backend-start', label: '启动后端', group: 'backend', risk: 'high', confirm: 'required', params: { noMumu: 'optional' }, enabled: true },
-  { id: 'backend-stop', label: '停掉后端', group: 'backend', risk: 'extreme', confirm: 'required', params: {}, enabled: true },
-  { id: 'backend-status', label: '后端状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
+  // 「后端」在面板里指 RimBot 自己的服务，这三条实际动的是 mumu + OAS，label 不能照抄「后端」。
+  { id: 'backend-start', label: '启动环境', group: 'backend', risk: 'high', confirm: 'required', params: { noMumu: 'optional' }, enabled: true },
+  { id: 'backend-stop', label: '收尾', group: 'backend', risk: 'extreme', confirm: 'required', params: {}, enabled: true, confirmText: '会中断正在跑的场次，然后关掉 OAS 和 YYS；mumu 保留，下次从这里启动就行' },
+  { id: 'backend-status', label: '环境状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
 ]
 const CONTROL_SPECS = new Map(CATALOG.map((x) => [x.id, x]))
 const ACTION_STATE = { start: 'running', enable: 'running', stop: 'inactive', disable: 'inactive', restart: 'running' }
@@ -922,7 +923,7 @@ export default {
       if (action === 'backend-status') {
         const r = await runOas(['status'])
         collect(r, out, '', '')
-        out.results[0].message = r.ok ? '已获取后端状态' : r.message
+        out.results[0].message = r.ok ? '已获取环境状态' : r.message
         return out
       }
       out.results.push({ ok: false, message: '这个动作还没接', before: '' })
