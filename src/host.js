@@ -3248,41 +3248,8 @@ export function apply(ctx) {
     oasStatusCache = { at: Date.now(), p }
     return p
   }
-  const oasLastError = (value) => {
-    if (!value) return null
-    if (typeof value === 'string') return value
-    if (typeof value === 'object') return String(value.message || value.title || value.kind || '') || null
-    return null
-  }
-  const oasInstances = (status, now = Date.now()) => {
-    const list = Array.isArray(status?.instances) ? status.instances : []
-    return list.filter((it) => it && typeof it === 'object').map((it) => {
-      const startedAt = Number(it.startedAt) || 0
-      const elapsedSec = Number.isFinite(Number(it.elapsedSec))
-        ? Number(it.elapsedSec)
-        : (startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : undefined)
-      return {
-        name: String(it.name || ''),
-        state: String(it.state || ''),
-        stateCode: Number.isFinite(Number(it.stateCode)) ? Number(it.stateCode) : undefined,
-        runningTask: String(it.runningTask || ''),
-        startedAt: startedAt || undefined,
-        elapsedSec,
-        nextRun: it.nextRun ? String(it.nextRun) : undefined,
-        lastError: oasLastError(it.lastError),
-        progress: it.progress && typeof it.progress === 'object' ? {
-          task: it.progress.task ? String(it.progress.task) : undefined,
-          startedAt: Number(it.progress.startedAt) || undefined,
-          elapsedSec: Number(it.progress.elapsedSec) || undefined,
-          battles: it.progress.battles && typeof it.progress.battles === 'object' ? {
-            started: Number(it.progress.battles.started) || 0,
-            won: Number(it.progress.battles.won) || 0,
-            lost: Number(it.progress.battles.lost) || 0,
-          } : undefined,
-        } : undefined,
-      }
-    })
-  }
+  // 实例状态不再在 RimBot 里重塑：OAS 的 /home/status 就是契约，原样透传。
+  // 之前在这里按字段白名单裁剪，导致 schedule/progress 新字段被悄悄丢掉。见 docs/INSTANCE-STATUS-DESIGN.md。
   const oasCheckParams = async (mod, spec, params) => {
     const p = params && typeof params === 'object' ? params : {}
     const specParams = spec.params && typeof spec.params === 'object' ? spec.params : {}
@@ -3340,12 +3307,22 @@ export function apply(ctx) {
       mode: oasApp.modeOf(oasExt()),
       settings: oasSettings(),
       backend,
-      instances: oasInstances(status, now),
+      instances: Array.isArray(status?.instances) ? status.instances : [],
       counts: oasApp.countsOf(alerts, actions, now),
       seq: oasApp.seqOfAlerts(alerts),
       rev: oasRev(),
       updatedAt: now,
     }
+  })
+
+  // 实例状态：原样透传 OAS /home/status（含 statusVersion/schedule/progress），
+  // RimBot 只做鉴权与远程可达，不改形状——App 直接消费 OAS 契约。
+  open('/app/oas/status', async () => {
+    const off = oasOff()
+    if (off) return { ok: false, moduleOff: true, message: off }
+    const status = await oasStatusOnce()
+    if (!status || status.ok === false) return { ok: false, reason: 'oas-offline', message: 'OAS 没连上' }
+    return status
   })
 
   open('/app/oas/alerts', async (req) => {

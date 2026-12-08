@@ -1,7 +1,7 @@
 # OAS × RimBot 集成方案
 
-> 状态：**P1 + P2 两端已实现**（`extensions/oas-notify` + 核心 `noMemory`；OAS `GET /home/status` 与 `progress.battles` 已可用）；本机已完成面板配置、测试通知与 `oasc` 调用联调，`progress` 需实机跑 Exploration / RealmRaid 才会增长。
-> 最后更新：2026-12-06
+> 状态：**P1 + P2 两端已实现**（`extensions/oas-notify` + 核心 `noMemory`；OAS `GET /home/status` 已到 `statusVersion: 2`，实例状态含 uptime/队列/`progress.done/limit`）；RimBot 已收敛为观察者 + 透明代理（见 §12.3）。
+> 最后更新：2026-12-08
 > 相关仓库：
 > - RimBot：`<RimBot 仓库>`
 > - OAS：`<OAS 目录>`
@@ -673,7 +673,7 @@ RimBot：
 > **2026-12-06 实现落地**：
 > - 宿主数据层 `src/features/oas-app.js`：设置哈希/脱敏目标、alerts 正序/倒序/gap/静音过滤、
 >   actions 游标、runs.csv 统计（没有就退化为 live + actions，不拿 0 冒充）。
-> - 宿主路由 `src/host.js`：`/open/app/oas/{overview,alerts,stats,settings,mute,unmute,control/catalog,control,actions}`，
+> - 宿主路由 `src/host.js`：`/open/app/oas/{overview,status,alerts,stats,settings,mute,unmute,control/catalog,control,actions}`，
 >   Bearer、限流（settings 20/分、mute 30/分、控制按风险 30/10/5/2）、`requestId` 60 秒幂等。
 > - 扩展 `extensions/oas-notify`：`mainMode`（on/paused/off，避免和通知口吻 `mode` 撞名）、
 >   `routeMode`、告警行补 `seq/route/qqStatus/appVisible`、20 项控制目录、通用 `controlAction`、
@@ -702,6 +702,15 @@ RimBot：
 `/open/app/oas/actions` 的全局动作（`backend-status`、`stopall` 无实例等）**不再回 `instance:""`**，
 而是整行省略 `instance` 键；App 按 `a.instance ?? ''` 渲染不受影响。
 
+### 12.3 角色收敛与实例状态透传（2026-12-08）
+
+> 背景：App 已能直连承载通知/控制，RimBot 继续做「App↔OAS 交接员」会持续有损转译（如 `oasInstances` 曾丢掉 `schedule`）。设计见 `docs/INSTANCE-STATUS-DESIGN.md`。
+
+- **OAS 已出 `statusVersion: 2`**（OAS 仓 `23cb3bb3`）：`instanceStartedAt/instanceElapsedSec`、`taskStartedAt/taskElapsedSec`、`schedule`、`progress.kind/done/limit`，并额外给 Exploration 的 `timeLimitSec/timeRemainingSec`、RealmRaid 的 `tickets/ticketTotal`。
+- **RimBot 只做透明代理**：新增 `GET /open/app/oas/status`，原样返回 OAS `/home/status`（Bearer + 2s TTL），不改形状。
+- **`overview.instances` 改为原样透传**：删掉字段白名单式 `oasInstances`/`oasLastError`；`lastError` 不再归一成人话（对象原样回），`schedule` 等新字段不再丢。该字段标记为**过渡保留**，App 迁到 `/status` 后在 P4 移除。
+- 观察者职责（watch/告警/审计/历史/记忆）不变；网关只保留鉴权、远程可达与 host 级 `oas start/stop`。
+
 ## 13. 变更记录
 
 - 2026-12-06：初稿。记录通知、问答、控制三层方向；确认 `oas`/`oasc` 可作为控制层复用；列出待确认问题。
@@ -723,3 +732,4 @@ RimBot：
 - 2026-12-08：按 App 侧验收回执处理四条口径：`catalog()` 合入 `controlEnabled`（关闭时全项 `enabled:false` + hint）；`counts.unread` 口径写死为「最近 24 小时 App 可见告警数」；`settings.mode` 改名 `notifyMode`；聚合 `overview` 仍不带 `oas` 摘要（本轮不做角标）。
 - 2026-12-08：真机控制验证通过。主人在 RimBotApp 里对「御魂1」启动→停止，`actions.jsonl` 审计 `c3 start`（inactive→running）、`c7 stop`（running→停止）均为 `source:"app"`、`ok:true`；`overview` 已回 `settings.notifyMode`，说明新代码在线上生效。
 - 2026-12-08：收口 App 验收回执剩余两项。`/alerts` 读时合入黑名单，静音行 `status:'muted'` + 原状态留 `deliveryStatus`，`alerts.jsonl` 不回改；`/actions` 全局动作省略 `instance` 键（扩展 `recordAction`/results 与宿主 `normalizeAction` 同步），不再回空串。补 `applyBlacklist` 与全局动作用例。
+- 2026-12-08：RimBot 角色收敛。OAS 出 `statusVersion:2` 后新增 `/open/app/oas/status` 透明代理，`overview.instances` 改为原样透传（删 `oasInstances`/`oasLastError` 裁剪），观察者职责不变；待 App 迁到 `/status` 后移除 `overview.instances`。

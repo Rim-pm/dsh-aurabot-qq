@@ -59,12 +59,21 @@ export default {
       configList: async () => ['御魂1', '御魂2'],
       status: async () => ({
         ok: true,
+        statusVersion: 2,
         backend: { running: true, version: '0.4.2', startedAt: Date.now() - 3600e3 },
         instances: [{
           name: '御魂1', state: 'running', stateCode: 1, runningTask: 'Exploration',
           startedAt: Date.now() - 120e3, elapsedSec: 120,
+          taskStartedAt: Date.now() - 120e3, taskElapsedSec: 120,
+          instanceStartedAt: Date.now() - 7200e3, instanceElapsedSec: 7200,
+          nextRun: '2026-12-08 22:00:00',
+          schedule: {
+            running: { name: 'Exploration', next_run: null },
+            pending: [{ name: 'Restart', next_run: '2026-12-08 22:00:00' }],
+            waiting: [],
+          },
           lastError: { kind: 'error', task: 'Orochi', message: '卡住' },
-          progress: { task: 'Exploration', battles: { started: 4, won: 3, lost: 1 } },
+          progress: { task: 'Exploration', kind: 'battle', done: 4, limit: 30, battles: { started: 4, won: 3, lost: 1 } },
         }],
       }),
       controlAction: async (action, params, meta) => {
@@ -132,13 +141,27 @@ test('overview：主开关/设置/目标脱敏/后端/实例/counts/seq/rev', as
   assert.equal(JSON.stringify(r).includes('123456789'), false, '不返回完整群号')
   assert.equal(r.backend.running, true)
   assert.equal(r.instances[0].name, '御魂1')
-  assert.equal(r.instances[0].lastError, '卡住', 'lastError 对象归一成人话')
+  assert.equal(r.instances[0].lastError.message, '卡住', 'instances 原样透传，不再把 lastError 归一成人话')
   assert.equal(r.instances[0].elapsedSec, 120)
+  assert.equal(r.instances[0].schedule.pending[0].name, 'Restart', 'schedule 不再被裁掉')
+  assert.equal(r.instances[0].progress.done, 4)
   assert.equal(r.counts.alertsToday, 3)
   assert.equal(r.counts.errorsToday, 2)
   assert.equal(r.seq.latest, 3)
   assert.equal(r.seq.oldest, 1)
   assert.match(r.rev, /^sha1:/)
+})
+
+test('status：原样透传 OAS /home/status（含 statusVersion/schedule/progress）', async () => {
+  const r = (await fake.call('/open/app/oas/status', null, auth(), '203.0.113.7')).json()
+  assert.equal(r.ok, true)
+  assert.equal(r.statusVersion, 2)
+  assert.equal(r.instances[0].schedule.pending[0].name, 'Restart')
+  assert.equal(r.instances[0].instanceElapsedSec, 7200)
+  assert.equal(r.instances[0].progress.kind, 'battle')
+  assert.equal(r.instances[0].progress.done, 4)
+  assert.equal(r.instances[0].progress.limit, 30)
+  assert.equal(r.instances[0].progress.battles.won, 3)
 })
 
 test('alerts：首屏倒序、after 正序、gap、muted 默认过滤', async () => {

@@ -113,6 +113,13 @@ App 已经能直接承载通知、控制等核心能力，RimBot 继续作为「
 
 每阶段可独立上线；P1 之前 App 不受影响。
 
+## 7.1 落地记录（2026-12-08）
+
+- **P1 已完成**（OAS 仓 `23cb3bb3`）：`statusVersion:2`、`instanceStartedAt/instanceElapsedSec`、`taskStartedAt/taskElapsedSec`、`schedule`、`progress.kind/done/limit`；额外给 Exploration `timeLimitSec/timeRemainingSec`、RealmRaid `tickets/ticketTotal`。
+- **P2 已完成**：RimBot 新增 `GET /open/app/oas/status` 原样透传；`overview.instances` 改为原样透传（删 `oasInstances`/`oasLastError` 裁剪），标记过渡保留，P4 移除。
+- **待办 P3**：App 消费 `/status`、渲染队列与 `done/limit`、撤 `ENV_LABELS`/`OAS_ENV_START`。
+- **待办 P4**：App 迁完后移除 `overview.instances`。
+
 ## 8. 取舍与风险
 
 - 透明代理仍是单点，但换来零数据漂移，且鉴权/远程有落点。
