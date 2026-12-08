@@ -810,7 +810,7 @@ export default {
     }
 
     function collect(result, target, label, before) {
-      target.results.push({ instance: label, ok: result.ok, message: result.ok ? '已提交' : result.message, before })
+      target.results.push({ ...(label ? { instance: label } : {}), ok: result.ok, message: result.ok ? '已提交' : result.message, before })
       target.stdout = (target.stdout || '') + (result.stdout || '')
       target.stderr = (target.stderr || '') + (result.stderr || '')
       return result
@@ -847,7 +847,7 @@ export default {
       if (action === 'stopall') {
         const r = await runOasc(['stopall'])
         const list = names.length ? names : Object.keys(state.watch || {})
-        if (!list.length) out.results.push({ instance: '', ok: r.ok, message: r.ok ? '已全部停止' : r.message, before: '' })
+        if (!list.length) out.results.push({ ok: r.ok, message: r.ok ? '已全部停止' : r.message, before: '' })
         else for (const name of list) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已全部停止' : r.message, before: beforeOf(name) })
         out.stdout = r.stdout
         out.stderr = r.stderr
@@ -858,7 +858,7 @@ export default {
         if (params.dryRun === true) args.push('--dry-run')
         const r = await runOasc(args)
         const list = instances.length ? instances : ['']
-        for (const name of list) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
+        for (const name of list) out.results.push({ ...(name ? { instance: name } : {}), ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
         out.stdout = r.stdout
         out.stderr = r.stderr
         return out
@@ -867,7 +867,7 @@ export default {
         const args = ['runtask', clean(params.task, 120), ...instances]
         if (params.dryRun === true) args.push('--dry-run')
         const r = await runOasc(args)
-        for (const name of (instances.length ? instances : [''])) out.results.push({ instance: name, ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
+        for (const name of (instances.length ? instances : [''])) out.results.push({ ...(name ? { instance: name } : {}), ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })
         out.stdout = r.stdout
         out.stderr = r.stderr
         return out
@@ -925,7 +925,7 @@ export default {
         out.results[0].message = r.ok ? '已获取后端状态' : r.message
         return out
       }
-      out.results.push({ instance: '', ok: false, message: '这个动作还没接', before: '' })
+      out.results.push({ ok: false, message: '这个动作还没接', before: '' })
       return out
     }
 
@@ -972,7 +972,7 @@ export default {
           chatId: clean(meta.chatId, 80),
           userId: clean(meta.userId, 80),
           action,
-          instance: r.instance || '',
+          ...(r.instance ? { instance: r.instance } : {}),
           before: r.before || '',
           ok: r.ok !== false,
           message: r.message || '',

@@ -3354,7 +3354,10 @@ export function apply(ctx) {
     const q = query(req)
     return {
       ok: true,
-      ...oasApp.listAlerts(oasApp.readOasAlerts(oasDir()), {
+      ...oasApp.listAlerts(oasApp.applyBlacklist(
+        oasApp.readOasAlerts(oasDir()),
+        oasApp.readOasBlacklist(oasDir()),
+      ), {
         after: q.after,
         before: q.before,
         limit: q.limit,

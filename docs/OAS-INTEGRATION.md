@@ -694,8 +694,13 @@ RimBot：
    顶层 `mode` 才是 `on/paused/off`。App 不读这个键，改名不影响现有渲染。
 4. **聚合 `overview` 不带 `oas` 摘要**：本轮不做角标，符合当初退路；将来要加只需
    `mode` / `backendRunning` / `unread` / `lastAlertAt` 四个字段。
+5. **静音在读时合并**：`/alerts` 读取时用 `blacklist.json` 覆盖 `status:'muted'`，原始投递状态保留在
+   `deliveryStatus`（如 `queued`/`push-off`）。`alerts.jsonl` 不回改历史，撤销静音只删黑名单一条，
+   该行随即回到默认列表。`counts.unread` 口径不变，静音行仍计入 24 小时未读。
 
 `/open/app/oas/overview` 顶层 `mode`、`settings.routeMode` 等字段不变；`routeMode=both` 仍照常接受。
+`/open/app/oas/actions` 的全局动作（`backend-status`、`stopall` 无实例等）**不再回 `instance:""`**，
+而是整行省略 `instance` 键；App 按 `a.instance ?? ''` 渲染不受影响。
 
 ## 13. 变更记录
 
@@ -717,3 +722,4 @@ RimBot：
 - 2026-12-06：App 侧接口实现。宿主新增 `src/features/oas-app.js` 与 `/open/app/oas/*` 九条路由；扩展增加 `mainMode/routeMode`、告警 `seq/route`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`；`paused` 仍记账、`off` 完全不处理、`split` 只推 fatal/error；测试新增 `test/oas-app.test.js`、`test/oas-app-api.test.js` 与扩展 5 条用例。
 - 2026-12-08：按 App 侧验收回执处理四条口径：`catalog()` 合入 `controlEnabled`（关闭时全项 `enabled:false` + hint）；`counts.unread` 口径写死为「最近 24 小时 App 可见告警数」；`settings.mode` 改名 `notifyMode`；聚合 `overview` 仍不带 `oas` 摘要（本轮不做角标）。
 - 2026-12-08：真机控制验证通过。主人在 RimBotApp 里对「御魂1」启动→停止，`actions.jsonl` 审计 `c3 start`（inactive→running）、`c7 stop`（running→停止）均为 `source:"app"`、`ok:true`；`overview` 已回 `settings.notifyMode`，说明新代码在线上生效。
+- 2026-12-08：收口 App 验收回执剩余两项。`/alerts` 读时合入黑名单，静音行 `status:'muted'` + 原状态留 `deliveryStatus`，`alerts.jsonl` 不回改；`/actions` 全局动作省略 `instance` 键（扩展 `recordAction`/results 与宿主 `normalizeAction` 同步），不再回空串。补 `applyBlacklist` 与全局动作用例。

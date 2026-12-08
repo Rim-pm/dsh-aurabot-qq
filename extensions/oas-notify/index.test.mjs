@@ -550,6 +550,16 @@ test('controlAction：实例校验、stopall 逐实例、oas-run 路径校验、
   }
 })
 
+test('全局动作（backend-status）的 results / 审计行都不带 instance 键', async () => {
+  const host = makeHost({ spawn: fakeSpawn() })
+  const r = await host.exp.controlAction('backend-status', {}, { source: 'app', requestId: 'rb' })
+  assert.equal(r.ok, true)
+  assert.equal('instance' in r.results[0], false, '结果里不要空串实例')
+  const last = host.exp.actions().at(-1)
+  assert.equal(last.action, 'backend-status')
+  assert.equal('instance' in last, false, '审计行也不带 instance 键')
+})
+
 test('muteAlert / unmuteAlert：按 seq 静音、按 id 撤销、失败给 code', async () => {
   const host = makeHost()
   await host.exp.handleNotify({ content: '卡住', instance: '御魂1', task: 'Orochi', kind: 'fatal', eventId: 'e1' })

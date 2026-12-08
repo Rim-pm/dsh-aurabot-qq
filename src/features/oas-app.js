@@ -165,6 +165,20 @@ export function readOasBlacklist(root) {
   return Array.isArray(v.items) ? v.items : []
 }
 
+/**
+ * 把黑名单合进告警行：命中就把 status 覆盖成 'muted'，原始投递状态留在 deliveryStatus。
+ * exact → 比 sig；all → 比 instance + kind（与 extensions/oas-notify matchBlacklist 同义）。
+ * 只在读时合并，不改 alerts.jsonl：撤销只需删黑名单一条。
+ */
+export function applyBlacklist(rows, items = []) {
+  const list = Array.isArray(items) ? items : []
+  if (!list.length) return rows
+  const hit = (a) => list.some((x) => (x.scope === 'all'
+    ? (x.instance || '') === (a.instance || '') && (x.kind || '') === (a.kind || '')
+    : (x.sig || '') !== '' && x.sig === a.sig))
+  return rows.map((a) => (hit(a) ? { ...a, deliveryStatus: a.status, status: 'muted' } : a))
+}
+
 /** 老数据没有 seq：从 id（a12 / c44）的数字部分推；再不行用行号。 */
 export function seqOf(row, index = 0) {
   const direct = num(row?.seq, 0)
@@ -191,6 +205,7 @@ export function normalizeAlert(row, index = 0) {
   }
   if (row?.route) out.route = String(row.route)
   if (row?.qqStatus) out.qqStatus = String(row.qqStatus)
+  if (row?.deliveryStatus) out.deliveryStatus = String(row.deliveryStatus)
   return out
 }
 
@@ -207,7 +222,7 @@ export function normalizeAction(row, index = 0) {
     id: String(row?.id || 'c' + seq),
     at: num(row?.at, 0),
     action: String(row?.action || ''),
-    instance: String(row?.instance || ''),
+    ...(row?.instance ? { instance: String(row.instance) } : {}),
     before: String(row?.before || ''),
     ok: row?.ok !== false,
     message: String(row?.message || ''),

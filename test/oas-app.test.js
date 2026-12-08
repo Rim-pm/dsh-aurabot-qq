@@ -8,8 +8,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  appSettingsOf, computeStats, countsOf, dayOf, listActions, listAlerts,
-  modeOf, parseRunsCsv, readRuns, revOf, seqOfAlerts, settingsOf, targetView,
+  appSettingsOf, applyBlacklist, computeStats, countsOf, dayOf, listActions, listAlerts,
+  modeOf, normalizeAction, parseRunsCsv, readRuns, revOf, seqOfAlerts, settingsOf, targetView,
 } from '../src/features/oas-app.js'
 
 const NOW = new Date(2026, 11, 6, 12, 0, 0).getTime()
@@ -91,6 +91,37 @@ test('listAlerts：kind/instance 过滤，muted 默认不返回、includeMuted �
   assert.equal(inc.nextAfter, 4, '但游标要越过 3')
 })
 
+test('applyBlacklist：命中覆盖 status、保留 deliveryStatus，未命中原样；读时合并后能过滤', () => {
+  const rows = [
+    alert(1, { sig: 's1', status: 'queued' }),
+    alert(2, { sig: 's2', kind: 'fatal', instance: '御魂2', status: 'push-off' }),
+    alert(3, { sig: 's3', status: 'deduped' }),
+  ]
+  const merged = applyBlacklist(rows, [
+    { id: 'bl1', scope: 'exact', sig: 's1' },
+    { id: 'bl2', scope: 'all', instance: '御魂2', kind: 'fatal' },
+  ])
+  assert.equal(merged[0].status, 'muted')
+  assert.equal(merged[0].deliveryStatus, 'queued')
+  assert.equal(merged[1].status, 'muted')
+  assert.equal(merged[1].deliveryStatus, 'push-off')
+  assert.equal(merged[2].status, 'deduped')
+  assert.equal(merged[2].deliveryStatus, undefined, '没命中的行不凭空加字段')
+
+  assert.deepEqual(listAlerts(merged, {}).items.map((x) => x.seq), [3], '默认列表不返回静音行')
+  const inc = listAlerts(merged, { includeMuted: true })
+  assert.equal(inc.items.find((x) => x.seq === 1).status, 'muted')
+  assert.equal(inc.items.find((x) => x.seq === 1).deliveryStatus, 'queued', '归一化后仍保留原始投递状态')
+})
+
+test('applyBlacklist：空黑名单不改变行，sig 为空不误命中', () => {
+  const rows = [alert(1, { sig: '' }), alert(2, { sig: 's2' })]
+  assert.equal(applyBlacklist(rows, []), rows)
+  const out = applyBlacklist(rows, [{ id: 'bl1', scope: 'exact', sig: '' }])
+  assert.equal(out[0].status, 'queued')
+  assert.equal(out[1].status, 'queued')
+})
+
 test('listAlerts：老数据没有 seq 时从 id 数字推', () => {
   const out = listAlerts([{ id: 'a12', at: at(9), kind: 'info' }, { id: 'a13', at: at(10), kind: 'info' }], {})
   assert.deepEqual(out.items.map((x) => x.seq), [13, 12])
@@ -111,6 +142,8 @@ test('listActions：一行一个 seq，after/before 游标与 source 缺省 qq',
   const page = listActions(rows, { limit: 2 })
   assert.deepEqual(page.items.map((x) => x.seq), [3, 2])
   assert.equal(page.hasMore, true)
+  const global = normalizeAction({ id: 'c9', at: 9, action: 'backend-status', ok: true })
+  assert.equal('instance' in global, false, '全局动作不带 instance 键，而不是空串')
 })
 
 test('countsOf：今日计数 + 24 小时未读；不依赖 latest-lastSeen', () => {
