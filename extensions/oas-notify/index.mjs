@@ -24,6 +24,12 @@ const ROUTE_MODES = new Set(['qq', 'app', 'both', 'split'])
 const MAX_TEXT = 2000
 const MAX_ALERTS = 1000
 const MAX_ACTIONS = 2000
+// 收工提示：下次执行必须明显在将来，才算「今天的都做完了」；连续两次空闲才确认，
+// 避开任务之间的空档。只聚合本轮真正跑过任务的实例，没跑过的不参与，避免被闲置实例卡住。
+const DONE_FUTURE_MS = 60 * 60_000
+const DONE_CONFIRM_MS = 20_000
+const DONE_RECENT_ERROR_MS = 10 * 60_000
+const DONE_MAX_AGE_MS = 24 * 3600_000
 
 // App 控制目录（契约 §3.6 / 交接 §3.6）。App 没有硬编码动作，全靠这份清单渲染；
 // 以后加指令只要参数形态是 instances / task / script / args / pairs 之一，App 零改动。
@@ -210,6 +216,57 @@ export function buildWatchAlert(name, prev, next, now = Date.now(), { recover = 
   return null
 }
 
+/** OAS 的 nextRun 是 `YYYY-MM-DD HH:MM[:SS]` 本地时间，按本地时区解析。 */
+function parseRunAt(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/.exec(String(value || '').trim())
+  if (!m) return null
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0))
+  return Number.isNaN(d.getTime()) ? null : d.getTime()
+}
+
+/** 当前是否处于收工状态：没有任务在跑、没有到期任务、下次执行明显在将来。 */
+export function isDoneIdle(next, now = Date.now(), { futureMs = DONE_FUTURE_MS } = {}) {
+  if (!next || typeof next !== 'object') return false
+  if (next.state !== 'running' && next.state !== 'inactive') return false
+  if (clean(next.runningTask, 80)) return false
+  if (next.pending != null && num(next.pending, 0) > 0) return false
+  if (num(next.lastErrorAt, 0) && now - num(next.lastErrorAt, 0) < DONE_RECENT_ERROR_MS) return false
+  // pending 已经为空，nextRun 可能是旧的（OAS 在 inactive 时会取 pending[0]），
+  // 所以取 nextRun / waiting 里更晚的那个来判断真正的下次执行。
+  const times = [parseRunAt(next.nextRun), parseRunAt(next.waitingNext)].filter((x) => x != null)
+  if (times.length) return Math.max(...times) > now + futureMs
+  // 没有下次执行时间：只有确认过调度为空才算收工；缺 schedule 时宁可不报。
+  return next.pending === 0
+}
+
+/** 今天晚些时候还有排期（waiting 里的 next_run 是今天且尚未到点）。 */
+function scheduledLaterToday(value, now = Date.now()) {
+  const at = parseRunAt(value)
+  return at != null && at > now && dayKey(at) === dayKey(now)
+}
+
+/** 本轮所有跑过任务的实例都收工后合成一条汇总，避免每个实例各推一条。 */
+export function buildDoneSummary(finished, now = Date.now()) {
+  const entries = Object.entries(finished && typeof finished === 'object' ? finished : {})
+    .filter(([name]) => clean(name, 80))
+    .sort(([a], [b]) => a.localeCompare(b, 'zh'))
+  if (!entries.length) return null
+  const lines = entries.map(([name, info]) => {
+    const nextRun = clean(info?.nextRun, 40)
+    return `- ${name}${nextRun ? ' · 下次 ' + nextRun : ''}`
+  })
+  return {
+    title: 'OAS 今天的任务都做完了',
+    content: `今天的任务都做完了：\n${lines.join('\n')}`,
+    instance: '',
+    task: '',
+    kind: 'info',
+    eventId: `oas-watch-done-all-${now}`,
+    at: now,
+    done: true,
+  }
+}
+
 /** 控制审计的每日汇总：只数成功的 start/stop/restart，不写实例名和报错。 */
 export function summarizeActions(rows, day = '') {
   const counts = { start: 0, stop: 0, restart: 0 }
@@ -358,6 +415,7 @@ export default {
     quietTo: '',
     watchSec: 60,
     watchRecover: true,
+    doneNotify: true,
     memoryMode: 'daily',
     summaryAt: '23:50',
     confirmControl: false,
@@ -386,6 +444,7 @@ export default {
     { key: 'quietTo', label: '静默结束（HH:MM）', type: 'text', placeholder: '08:00' },
     { key: 'watchSec', label: '主动观察间隔（秒）', type: 'number', min: 0, max: 3600, step: 10, hint: '轮询 /home/status，运行中变成异常/未运行就提醒；0 = 关。默认 60。连不上时自动退避，最长 6 小时一次，连上即恢复' },
     { key: 'watchRecover', label: '恢复运行时也说一声', type: 'switch', hint: '异常/未运行恢复成运行中时发一条 info' },
+    { key: 'doneNotify', label: '全部任务跑完说一声', type: 'switch', hint: '本轮跑过任务的实例全部空闲、且下次执行都在将来（通常是明天）时只推一条汇总；今天晚些还有排期的会等它跑完；有实例异常结束就不报。主动观察关着也会单独轮询状态，约 60 秒一次' },
     { key: 'memoryMode', label: '行为记忆', type: 'select', options: [{ value: 'off', label: '不记' }, { value: 'daily', label: '每日汇总' }, { value: 'each', label: '每次记一条' }], hint: '只记「帮主人启动/停止/重启了游戏脚本」，不记实例名和报错' },
     { key: 'summaryAt', label: '每日汇总时间（HH:MM）', type: 'text', placeholder: '23:50' },
     { key: 'confirmControl', label: '控制前二次确认', type: 'switch', hint: '默认关；开着时先回确认码，30 秒内发 /oas confirm <码> 才执行' },
@@ -399,11 +458,17 @@ export default {
     const alertsFile = api.dataDir('alerts.jsonl')
     const actionsFile = api.dataDir('actions.jsonl')
     const blackFile = api.dataDir('blacklist.json')
-    const state = loadJson(stateFile, { seq: 0, blSeq: 0, actSeq: 0, recent: {}, lastAlert: null, watch: {}, lastWatchAt: 0, lastSummaryDay: '', pendingConfirm: null })
+    const state = loadJson(stateFile, { seq: 0, blSeq: 0, actSeq: 0, recent: {}, lastAlert: null, watch: {}, donePending: {}, doneSession: { active: {}, finished: {}, failed: {} }, doneSummaryAt: 0, lastWatchAt: 0, lastSummaryDay: '', pendingConfirm: null })
     const black = loadJson(blackFile, { items: [] })
     if (!Array.isArray(black.items)) black.items = []
     if (!state.recent || typeof state.recent !== 'object') state.recent = {}
     if (!state.watch || typeof state.watch !== 'object') state.watch = {}
+    if (!state.donePending || typeof state.donePending !== 'object') state.donePending = {}
+    if (!state.doneSession || typeof state.doneSession !== 'object') state.doneSession = { active: {}, finished: {}, failed: {} }
+    for (const key of ['active', 'finished', 'failed']) {
+      if (!state.doneSession[key] || typeof state.doneSession[key] !== 'object') state.doneSession[key] = {}
+    }
+    state.doneSummaryAt = num(state.doneSummaryAt, 0)
     const policyFile = api.dataDir('instance-policy.json')
     // 每次读盘，面板/手改文件都能立刻生效；文件不存在/解析失败 = 空策略 = 不限制。
     function policyMap() {
@@ -668,7 +733,7 @@ export default {
       return undefined
     }
 
-    async function handleNotify(body) {
+    async function handleNotify(body, { forceQq = false } = {}) {
       // off：完全不处理，也不写。paused：仍记录，但不推 QQ（App 恢复后不断档）。
       const main = mainMode()
       if (main === 'off') return { ok: true, disabled: true, reason: 'off' }
@@ -708,7 +773,8 @@ export default {
         saveState()
         return { ok: true, id: row.id, seq: row.seq, pushDisabled: true }
       }
-      if (!qqAllowed(alert.kind)) {
+      // 收工提示是主人明确要的完成通知，split 模式下也推 QQ；app 模式仍然只进 App。
+      if (!qqAllowed(alert.kind) && !forceQq) {
         const row = persistAlert(alert, 'app')
         saveState()
         return { ok: true, id: row.id, seq: row.seq, appOnly: true }
@@ -729,36 +795,150 @@ export default {
     // 避免每 30s 刷一条 ECONNREFUSED；一旦连上立刻回到 watchSec 的正常频率。
     let watchFail = 0
 
-    async function applyWatch(json, now = Date.now()) {
+    async function applyWatch(json, now = Date.now(), { down = true, done = true } = {}) {
       const list = Array.isArray(json?.instances) ? json.instances : []
       const alerts = []
       for (const it of list) {
         if (!it || !clean(it.name, 80)) continue
         const name = clean(it.name, 80)
         const prev = state.watch[name]
+        const schedule = it.schedule && typeof it.schedule === 'object' ? it.schedule : null
         const next = {
           state: clean(it.state, 40),
           runningTask: clean(it.runningTask, 80),
-          startedAt: num(it.startedAt, 0),
+          startedAt: num(it.taskStartedAt ?? it.startedAt, 0),
+          instanceStartedAt: num(it.instanceStartedAt, 0),
+          nextRun: clean(it.nextRun, 40),
+          pending: schedule && Array.isArray(schedule.pending) ? schedule.pending.length : null,
+          waitingNext: schedule && Array.isArray(schedule.waiting) && schedule.waiting[0]
+            ? clean(schedule.waiting[0].next_run, 40)
+            : '',
+          lastErrorAt: num(it.lastError?.at, 0),
           at: now,
         }
-        const payload = buildWatchAlert(name, prev, next, now, { recover: settings().watchRecover !== false })
-        if (payload) alerts.push(payload)
+        if (down) {
+          const payload = buildWatchAlert(name, prev, next, now, { recover: settings().watchRecover !== false })
+          if (payload) alerts.push(payload)
+        }
+        if (done) {
+          // 全局聚合：只把本轮真正跑过任务的实例算进来；还没跑、但今天晚些时候
+          // 还有排期的实例也先占住，避免提前报「全部完成」。
+          const session = state.doneSession
+          const running = Boolean(next.runningTask)
+          const scheduledToday = scheduledLaterToday(next.waitingNext, now)
+          if (running) {
+            const entry = session.active[name] || { since: now }
+            entry.lastRunAt = now
+            delete entry.scheduled
+            session.active[name] = entry
+            delete session.finished[name]
+            delete session.failed[name]
+            delete state.donePending[name]
+          } else {
+            const active = session.active[name]
+            if (active && !active.scheduled) {
+              // 真正跑过任务的实例
+              if (isDoneIdle(next, now) && !scheduledToday) {
+                if (now - num(active.lastRunAt, 0) > DONE_MAX_AGE_MS) {
+                  // 太久没跑过才空闲：静默丢弃，不补报「完成」。
+                  delete state.donePending[name]
+                  delete session.active[name]
+                } else {
+                  // 连续两次空闲才确认，避开任务之间的短暂空档；又开始跑任务会撤销候选。
+                  const waiting = state.donePending[name]
+                  if (!waiting) {
+                    state.donePending[name] = { at: now, nextRun: next.nextRun || next.waitingNext }
+                  } else if (now - num(waiting.at, 0) >= DONE_CONFIRM_MS) {
+                    delete state.donePending[name]
+                    delete session.active[name]
+                    session.finished[name] = { at: now, nextRun: next.nextRun || next.waitingNext }
+                  }
+                }
+              } else {
+                delete state.donePending[name]
+                if (!scheduledToday) {
+                  const recentError = num(next.lastErrorAt, 0) && now - num(next.lastErrorAt, 0) < DONE_RECENT_ERROR_MS
+                  // 异常/停止就结束本轮，避免永远等；任务之间的空档（仍在 running）继续等。
+                  if (next.state === 'warning' || next.state === 'inactive' || recentError) {
+                    delete session.active[name]
+                    session.failed[name] = { at: now }
+                  }
+                }
+                // scheduledToday：今天还有任务，继续等，不算失败。
+              }
+            } else if (scheduledToday) {
+              // 还没跑、但今天晚些有排期：占住等待集合，等它真正跑完。
+              if (!active) session.active[name] = { since: now, scheduled: true, lastRunAt: 0 }
+              delete state.donePending[name]
+            } else if (active && active.scheduled) {
+              // 排期时间已过：仍显示「已到期且进程在跑」才继续等，否则放弃这条计划。
+              const stillExpected = num(next.pending, 0) > 0 && next.state === 'running'
+              if (!stillExpected) {
+                delete state.donePending[name]
+                delete session.active[name]
+              }
+            }
+          }
+        }
         state.watch[name] = next
+      }
+      if (done && list.length) {
+        // 实例从 /home/status 里消失时不能让它一直占着「还没结束」。
+        const present = new Set(list.map((it) => clean(it?.name, 80)).filter(Boolean))
+        for (const name of Object.keys(state.doneSession.active)) {
+          if (!present.has(name)) {
+            const wasScheduled = state.doneSession.active[name]?.scheduled
+            delete state.doneSession.active[name]
+            delete state.donePending[name]
+            // 只是「今天有排期」的实例消失不算失败，别因此压掉本轮汇总。
+            if (!wasScheduled) state.doneSession.failed[name] = { at: now }
+          }
+        }
+        const session = state.doneSession
+        const finished = Object.keys(session.finished)
+        const failed = Object.keys(session.failed)
+        // 等最后一个在跑的实例也收工后，只合成一条；有实例异常结束就不报「全部完成」。
+        if (Object.keys(session.active).length === 0 && (finished.length || failed.length)) {
+          if (finished.length && !failed.length) {
+            // 最后再等一个轮询窗口，防止刚确认完又有实例晚一步启动。
+            if (!state.doneSummaryAt) {
+              state.doneSummaryAt = now
+            } else if (now - num(state.doneSummaryAt, 0) >= DONE_CONFIRM_MS) {
+              const summary = buildDoneSummary(session.finished, now)
+              if (summary) alerts.push(summary)
+              state.doneSession = { active: {}, finished: {}, failed: {} }
+              state.donePending = {}
+              state.doneSummaryAt = 0
+            }
+          } else {
+            // 有异常结束：错误已单独报过，不再补「全部完成」，直接清掉本轮。
+            state.doneSession = { active: {}, finished: {}, failed: {} }
+            state.donePending = {}
+            state.doneSummaryAt = 0
+          }
+        } else {
+          state.doneSummaryAt = 0
+        }
       }
       state.lastWatchAt = now
       saveState()
-      for (const payload of alerts) await handleNotify(payload)
+      for (const payload of alerts) await handleNotify(payload, { forceQq: payload.done === true })
       return alerts
     }
 
     async function tickWatch(now = Date.now()) {
       if (mainMode() !== 'on') return []
       const sec = num(settings().watchSec, 60)
-      if (sec <= 0) return []
+      // 主动观察关了也可能要收工提示：单独用 60 秒轮询，只判完成，不发异常告警。
+      const doneOn = settings().doneNotify !== false
+      if (sec <= 0 && !doneOn) return []
+      const baseSec = sec > 0 ? sec : 60
       // 正常按 watchSec 轮询；连续失败时指数退避（60s → 120s → …），最长 6 小时一次。
       // 之前失败不更新 lastWatchAt，导致 OAS 一挂就退化成每 30s 重试刷屏，这里一并修掉。
-      const backoff = Math.min(sec * 2 ** Math.min(watchFail, 12), 21600)
+      // 只靠收工提示轮询时把上限压到 15 分钟：否则 OAS 停机几小时后重新上线，
+      // 可能要等很久才恢复轮询，错过「刚跑完」的窗口。
+      const maxBackoff = sec > 0 ? 21600 : 900
+      const backoff = Math.min(baseSec * 2 ** Math.min(watchFail, 12), maxBackoff)
       if (num(state.lastWatchAt, 0) && now - num(state.lastWatchAt, 0) < backoff * 1000) return []
       let json
       try {
@@ -771,7 +951,7 @@ export default {
         return []
       }
       watchFail = 0
-      return applyWatch(json, now)
+      return applyWatch(json, now, { down: sec > 0, done: doneOn })
     }
 
     // ---------- 受控执行 ----------
@@ -1327,6 +1507,8 @@ export default {
       matchBlacklist,
       decideAlert,
       buildWatchAlert,
+      isDoneIdle,
+      buildDoneSummary,
       summarizeActions,
       parseControl,
       formatStatus,
