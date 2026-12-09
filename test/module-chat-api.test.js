@@ -167,6 +167,33 @@ test('外部 WAV 直接走既有 DSH 识别，不调用 QQ 音频接口；撤销
   assert.ok(!s.rows.some((r) => r.text.includes('迟到输入'))); assert.ok(!s.fake.turns.some((r) => r.userText.includes('迟到输入')))
 })
 
+test('message 钩子返回 noMemory 时不写聊天流水，普通接管仍然写', async (t) => {
+  const s = setup(t, { hooks: { message: (msg) => {
+    if (msg.text === '别记这条') return { handled: true, noMemory: true }
+    if (msg.text === '记这条') return true
+    return false
+  } } })
+  const push = (text, id) => s.hub.onMessage({
+    post_type: 'message', message_type: 'private', sub_type: 'friend',
+    self_id: 20002, user_id: Number(OWNER), message_id: id,
+    sender: { user_id: Number(OWNER), nickname: '主人' },
+    message: [{ type: 'text', data: { text } }],
+  })
+  await push('别记这条', 7001)
+  assert.equal(s.rows.some((r) => r.text === '别记这条'), false, 'noMemory 接管后不写流水')
+  await push('记这条', 7002)
+  assert.equal(s.rows.some((r) => r.text === '记这条'), true, '普通接管仍写流水')
+  // { handled: false } 不算接管，后面的模块还能拿到；没有模块接管时照常写流水
+  const other = setup(t, { hooks: { message: () => ({ handled: false }) } })
+  await other.hub.onMessage({
+    post_type: 'message', message_type: 'private', sub_type: 'friend',
+    self_id: 20002, user_id: Number(OWNER), message_id: 7003,
+    sender: { user_id: Number(OWNER), nickname: '主人' },
+    message: [{ type: 'text', data: { text: '没被接管' } }],
+  })
+  assert.equal(other.rows.some((r) => r.text === '没被接管'), true)
+})
+
 test('异步 prompt 准备期间撤销身份，投递前再次鉴权；旧主人在途输入不能交给新主人会话', async (t) => {
   let block = false
   const entered = deferred(), gate = deferred()

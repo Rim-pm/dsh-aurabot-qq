@@ -3217,9 +3217,13 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     // 扩展模块可以先接管这条消息（关键词回复、转给自己的服务……）
     if (hooks?.message) {
       try {
-        if (await hooks.message({ ...msg, raw: event })) {
+        const claimed = await hooks.message({ ...msg, raw: event })
+        if (claimed) {
           if (disposed) return
-          logIncoming()
+          // 模块可以返回 { handled: true, noMemory: true }：这条照常接管，但不写聊天流水。
+          // 用于 OAS 告警/调试这类「要回，但不能进记忆」的交互。
+          const noMemory = Boolean(claimed && typeof claimed === 'object' && claimed.noMemory === true)
+          if (!noMemory) logIncoming()
           return
         }
       } catch (error) {

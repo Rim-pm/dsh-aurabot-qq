@@ -222,3 +222,44 @@ test('tick：日记失败不吞档，先重试、成功后才记 done', async ()
   assert.equal(saved.plan.retry[0], undefined)
   assert.equal(calls, 2)
 })
+
+test('tick：短重试耗尽后进待补队列，恢复后补上（不永久跳过）', async () => {
+  const d = new Date()
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  writeJson(dataDir('diary.json'), { plan: { day, times: [0], done: [], retry: {}, backlog: [] }, history: [] })
+  let calls = 0
+  const hub = {
+    chatLogOf: () => [],
+    async runSystemTurn() {
+      calls++
+      if (calls <= 4) throw new Error('这一轮没正常结束：error')
+      return '恢复以后补上的日记。'
+    },
+  }
+  const cfg = { enabled: true, dryRun: false, diary: { enabled: true, visibility: 'all', minChars: 8, maxChars: 60, attachImage: false } }
+  const onebot = mockOnebot([{ tid: 't1' }])
+  const qzone = createQzone({ getConfig: () => cfg, onebot, hub, log: noopLog })
+
+  // 初始 1 次 + 3 次短重试都失败
+  for (let i = 0; i < 4; i++) {
+    const saved = readJson(dataDir('diary.json'), () => ({}))
+    if (saved.plan.retry?.[0]) saved.plan.retry[0].at = Date.now() - 1000
+    if (Array.isArray(saved.plan.backlog)) for (const b of saved.plan.backlog) b.at = Date.now() - 1000
+    writeJson(dataDir('diary.json'), saved)
+    await qzone.tick()
+  }
+  let saved = readJson(dataDir('diary.json'), () => ({}))
+  assert.deepEqual(saved.plan.done, [0], '槽位标 done，避免每分钟重复排')
+  assert.equal(saved.plan.backlog.length, 1, '短重试耗尽后进待补队列')
+  assert.equal(saved.plan.backlog[0].count, 0)
+  assert.equal(calls, 4)
+
+  // 模型恢复，待补到点 → 补上并从队列移除
+  saved.plan.backlog[0].at = Date.now() - 1000
+  writeJson(dataDir('diary.json'), saved)
+  await qzone.tick()
+  saved = readJson(dataDir('diary.json'), () => ({}))
+  assert.equal(saved.plan.backlog.length, 0, '补上后移出队列')
+  assert.equal(calls, 5)
+  assert.equal(saved.history[0].ok, true)
+})

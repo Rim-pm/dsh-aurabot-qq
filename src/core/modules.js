@@ -1019,10 +1019,15 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
       try { const r = fn(...args); if (r && typeof r.catch === 'function') r.catch(() => {}) } catch (error) {}
     }
   }
-  /** 依次问每个模块，第一个返回真值的接管（收到消息时用）。 */
+  /** 依次问每个模块，第一个返回真值的接管（收到消息时用）。
+   *  返回值原样透传：消息钩子可以用 `{ handled: true, noMemory: true }` 让宿主跳过聊天流水。
+   *  `{ handled: false }` 不算接管，继续问下一个模块（老模块返回 true/false 仍然有效）。 */
   async function claim(event, ...args) {
     for (const { fn } of listeners.get(event) || []) {
-      try { if (await fn(...args)) return true } catch (error) {}
+      try {
+        const r = await fn(...args)
+        if (r && !(typeof r === 'object' && r.handled === false)) return r
+      } catch (error) {}
     }
     return false
   }

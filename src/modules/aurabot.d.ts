@@ -162,10 +162,17 @@ export interface MediaAccess {
   toMono16k(bytes: Buffer): Buffer
 }
 
+/** `message` 钩子的接管结果：noMemory 为 true 时宿主跳过聊天流水。 */
+export interface MessageHookResult {
+  handled?: boolean
+  /** 接管这条消息，但不写聊天流水（告警、调试等不想进记忆的交互）。 */
+  noMemory?: boolean
+}
+
 /** 事件 → 监听函数的样子。返回值的意义见 API.md「事件」。 */
 export interface Events {
-  /** 返回 true = 接管这条消息，她不再处理 */
-  message: (msg: Message) => boolean | void | Promise<boolean | void>
+  /** 返回 true = 接管这条消息，她不再处理；返回 { handled: true, noMemory: true } = 接管但不写流水 */
+  message: (msg: Message) => boolean | MessageHookResult | void | Promise<boolean | MessageHookResult | void>
   /** 她要说的整段话：返回新文字改写，null 不发 */
   reply: (text: string, info: { chatId: ChatId; userText: string }) => string | null | void | Promise<string | null | void>
   /** 拆好的每一条（已经决定了哪条发语音、配不配表情）：返回新数组改写，null 不发 */

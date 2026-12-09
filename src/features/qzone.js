@@ -59,7 +59,7 @@ export function stripPromptLeak(text, parts = []) {
 
 export function createQzone({ getConfig, onebot, hub, log, onDiary, pickImage, composeDiary }) {
   const file = () => dataDir('diary.json')
-  const state = () => readJson(file(), () => ({ plan: { day: '', times: [], done: [] }, history: [] }))
+  const state = () => readJson(file(), () => ({ plan: { day: '', times: [], done: [], backlog: [] }, history: [] }))
   const save = (s) => writeJson(file(), s)
   let busy = false
 
@@ -259,45 +259,105 @@ export function createQzone({ getConfig, onebot, hub, log, onDiary, pickImage, c
     }
   }
 
-  // 日记没写成（网络抖动 / 模型报错）不能把这一档直接吞掉：2/5/15 分钟后各重试一次，连续 3 次才放弃
+  // 日记没写成（网络抖动 / 模型报错）不能把这一档直接吞掉：2/5/15 分钟后各重试一次。
   const RETRY_DELAY_MIN = [2, 5, 15]
+  // 短重试都失败后进「待补队列」：不永久跳过，按更长的间隔继续试，模型恢复后补上。
+  // 队列写进 diary.json，重启不丢；跨天也保留（最多 24 小时），一次 tick 只补一篇，避免故障恢复后连发。
+  const BACKLOG_DELAY_MIN = [15, 30, 60, 120, 240, 360]
+  const BACKLOG_MAX_AGE_MS = 24 * 3600_000
+
+  function pruneBacklog(s, at) {
+    const list = Array.isArray(s.plan.backlog) ? s.plan.backlog : (s.plan.backlog = [])
+    const kept = list.filter((x) => at - Number(x.createdAt || at) <= BACKLOG_MAX_AGE_MS)
+    if (kept.length !== list.length) {
+      log.warn(`待补的日记超过 24 小时，丢弃 ${list.length - kept.length} 篇`)
+      s.plan.backlog = kept
+      save(s)
+    }
+    return kept
+  }
+
+  // writeDiary 会自己读一遍 state 并更新 history；tick 改 plan 前必须重读，
+  // 否则拿写日记之前的旧快照 save 会把刚写进去的 history 覆盖掉（#历史丢失）。
+  function freshPlan() {
+    const s = state()
+    if (!s.plan || typeof s.plan !== 'object') s.plan = { day: '', times: [], done: [], retry: {}, backlog: [] }
+    if (!Array.isArray(s.plan.backlog)) s.plan.backlog = []
+    if (!Array.isArray(s.plan.done)) s.plan.done = []
+    if (!s.plan.retry || typeof s.plan.retry !== 'object') s.plan.retry = {}
+    return s
+  }
 
   /** 每分钟调一次。 */
   async function tick() {
     const cfg = getConfig()
     if (!cfg.enabled || !cfg.diary.enabled) return
-    const s = state()
     const today = dayKey()
-    if (s.plan.day !== today) {
-      s.plan = { day: today, times: planDiaryTimes(cfg.diary), done: [], retry: {} }
-      save(s)
-      log.info(`今天的日记时间：${s.plan.times.map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`).join('、') || '（不写）'}`)
+    {
+      const s = state()
+      if (s.plan.day !== today) {
+        // 换天时保留待补队列：昨天的故障没补上，今天继续一篇篇补
+        const backlog = Array.isArray(s.plan.backlog) ? s.plan.backlog : []
+        s.plan = { day: today, times: planDiaryTimes(cfg.diary), done: [], retry: {}, backlog }
+        save(s)
+        log.info(`今天的日记时间：${s.plan.times.map((m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`).join('、') || '（不写）'}`)
+      }
+      pruneBacklog(s, Date.now())
+    }
+    const nowMs = Date.now()
+    // 先补之前没写成的：一次只补一篇，避免故障恢复后连发
+    const dueBacklog = freshPlan().plan.backlog.find((x) => Number(x.at || 0) <= nowMs)
+    if (dueBacklog) {
+      log.info(`补一篇之前没写成的日记（第 ${(dueBacklog.count || 0) + 1} 次）`)
+      const r = await writeDiary()
+      const s = freshPlan() // 保住 writeDiary 刚写的 history
+      const item = s.plan.backlog.find((x) => x.id === dueBacklog.id)
+      if (item) {
+        if (r && (r.ok || r.preview)) {
+          s.plan.backlog = s.plan.backlog.filter((x) => x !== item)
+        } else {
+          item.count = (item.count || 0) + 1
+          const delay = BACKLOG_DELAY_MIN[item.count - 1]
+          if (!delay) {
+            s.plan.backlog = s.plan.backlog.filter((x) => x !== item)
+            log.warn(`待补的日记连续失败 ${item.count} 次，放弃这一篇`)
+          } else {
+            item.at = Date.now() + delay * 60_000
+          }
+        }
+        save(s)
+      }
+      return
     }
     const now = new Date()
     const nowMin = now.getHours() * 60 + now.getMinutes()
-    const due = s.plan.times.find((m) => m <= nowMin && !s.plan.done.includes(m))
+    const s0 = freshPlan()
+    const due = s0.plan.times.find((m) => m <= nowMin && !s0.plan.done.includes(m))
     if (due === undefined) return
-    const retry = s.plan.retry && s.plan.retry[due]
+    const retry = s0.plan.retry[due]
     if (retry && retry.at > Date.now()) return
     log.info(retry ? `写日记没成功，再试一次（第 ${retry.count + 1} 次）` : '到点了，写一篇空间日记')
     const r = await writeDiary()
+    const s = freshPlan() // 同上：保住 history
     if (r && (r.ok || r.preview)) {
-      s.plan.done.push(due)
-      if (s.plan.retry) delete s.plan.retry[due]
+      if (!s.plan.done.includes(due)) s.plan.done.push(due)
+      delete s.plan.retry[due]
       save(s)
       return
     }
     // writeDiary 内部已经记过 warn；这里只负责重试节奏
-    const count = (retry && retry.count || 0) + 1
+    const count = (s.plan.retry[due] && s.plan.retry[due].count || 0) + 1
     const delayMin = RETRY_DELAY_MIN[count - 1]
     if (!delayMin) {
-      s.plan.done.push(due)
-      if (s.plan.retry) delete s.plan.retry[due]
+      if (!s.plan.done.includes(due)) s.plan.done.push(due)
+      delete s.plan.retry[due]
+      // 不永久跳过：挪进待补队列，按更长间隔继续试（模型恢复后补上）
+      s.plan.backlog.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, due, createdAt: Date.now(), at: Date.now() + BACKLOG_DELAY_MIN[0] * 60_000, count: 0 })
       save(s)
-      log.warn(`写日记连续失败 ${count} 次，今天这一篇先跳过`)
+      log.warn(`写日记连续失败 ${count} 次，先放进待补队列，过一会儿再补`)
       return
     }
-    s.plan.retry = { ...(s.plan.retry || {}), [due]: { at: Date.now() + delayMin * 60_000, count } }
+    s.plan.retry[due] = { at: Date.now() + delayMin * 60_000, count }
     save(s)
     log.warn(`写日记失败，${delayMin} 分钟后再试（${r && r.message ? r.message : '未知错误'}）`)
   }
