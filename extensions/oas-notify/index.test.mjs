@@ -1,7 +1,7 @@
 // 离线测试：不联网、不发 QQ、不启动定时器。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -549,6 +549,50 @@ test('controlAction：实例校验、stopall 逐实例、oas-run 路径校验、
     assert.equal(last.source, 'app')
     assert.equal(last.requestId, 'r4')
     assert.equal(last.seq, host.exp.actions().length)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('实例策略：applyInstancePolicy 只加字段不改旧字段，越界动作整批拒绝', async () => {
+  const host = makeHost({ spawn: fakeSpawn() })
+  writeFileSync(join(host.dir, 'instance-policy.json'), JSON.stringify({
+    instances: {
+      '大号早起': { actions: ['start', 'stop', 'restart'] },
+      '御魂3': { hidden: true },
+      '只读号': { actions: [] },
+    },
+  }))
+  const list = host.exp.applyInstancePolicy([
+    { name: '大号早起', state: 'running' },
+    { name: '御魂3', state: 'inactive' },
+    { name: '只读号', state: 'inactive' },
+    { name: '御魂1', state: 'inactive' },
+  ])
+  assert.deepEqual(list[0].actions, ['start', 'stop', 'restart'])
+  assert.equal(list[0].state, 'running', '旧字段保留')
+  assert.equal(list[1].hidden, true)
+  assert.equal('actions' in list[1], false, '没配 actions 就不加')
+  assert.deepEqual(list[2].actions, [], '空数组是只读，不能当缺省')
+  assert.equal('actions' in list[3], false, '没配的实例原样返回')
+  assert.equal('hidden' in list[3], false)
+
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['大号早起', '御魂3', '只读号', '御魂1'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    const denied = await host.exp.controlAction('solo-raid', { instances: ['大号早起'] }, { source: 'app' })
+    assert.equal(denied.ok, false)
+    assert.equal(denied.code, 400)
+    assert.equal(denied.error, 'instance-action-not-allowed')
+    assert.equal(denied.instance, '大号早起')
+    assert.match(denied.message, /只跑结界/)
+    const emptyDenied = await host.exp.controlAction('start', { instances: ['只读号'] }, { source: 'app' })
+    assert.equal(emptyDenied.error, 'instance-action-not-allowed')
+    const ok = await host.exp.controlAction('start', { instances: ['御魂1'] }, { source: 'app' })
+    assert.equal(ok.ok, true)
   } finally {
     globalThis.fetch = realFetch
   }

@@ -400,6 +400,29 @@ export default {
     if (!Array.isArray(black.items)) black.items = []
     if (!state.recent || typeof state.recent !== 'object') state.recent = {}
     if (!state.watch || typeof state.watch !== 'object') state.watch = {}
+    const policyFile = api.dataDir('instance-policy.json')
+    // 每次读盘，面板/手改文件都能立刻生效；文件不存在/解析失败 = 空策略 = 不限制。
+    function policyMap() {
+      const p = loadJson(policyFile, { instances: {} })
+      return p && typeof p.instances === 'object' && p.instances ? p.instances : {}
+    }
+    // 只加 actions/hidden 字段，不改任何旧字段；没配的实例原样返回。
+    // 返回新对象/新数组，宿主对 status 做了缓存，原地改会串到别的路由。
+    function applyInstancePolicy(instances) {
+      if (!Array.isArray(instances)) return instances
+      const map = policyMap()
+      return instances.map((it) => {
+        if (!it || typeof it !== 'object') return it
+        if (!Object.hasOwn(map, it.name)) return it
+        const entry = map[it.name]
+        if (!entry || typeof entry !== 'object') return it
+        const out = { ...it }
+        // 空数组 = 一条都不给（只读），故意跟「没配」区分开。
+        if (Array.isArray(entry.actions)) out.actions = entry.actions.map((x) => clean(x, 40)).filter(Boolean)
+        if (entry.hidden === true) out.hidden = true
+        return out
+      })
+    }
     let pending = []
     let flushTimer = null
 
@@ -959,6 +982,26 @@ export default {
         }
         const bad = instances.filter((name) => !names.includes(name))
         if (bad.length) return { ok: false, code: 400, message: `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`, instances: names }
+        // 白名单越界：一批里只要有一个不允许就整批拒绝，别执行一半。
+        const policy = policyMap()
+        const denied = instances.filter((name) => {
+          if (!Object.hasOwn(policy, name)) return false
+          const entry = policy[name]
+          if (!entry || typeof entry !== 'object' || !Array.isArray(entry.actions)) return false
+          return !entry.actions.includes(action)
+        })
+        if (denied.length) {
+          const name = denied[0]
+          return {
+            ok: false,
+            code: 400,
+            error: 'instance-action-not-allowed',
+            instance: name,
+            action,
+            allowed: Array.isArray(policy[name]?.actions) ? policy[name].actions : [],
+            message: `${name}不支持「${spec.label || action}」`,
+          }
+        }
       }
       if (spec.params.task && !clean(p.task, 120)) return { ok: false, code: 400, message: '要跑哪个任务？' }
       if (spec.params.script && !validScript(p.script)) {
@@ -1304,6 +1347,7 @@ export default {
         return list
       },
       configList: fetchConfigList,
+      applyInstancePolicy,
       muteAlert,
       unmuteAlert,
       mainMode,

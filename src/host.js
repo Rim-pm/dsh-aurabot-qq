@@ -3296,6 +3296,7 @@ export function apply(ctx) {
       }
     }
     const { alerts, actions } = oasPayload()
+    const mod = oasModule()
     const status = await oasStatusOnce()
     const backend = status?.backend && typeof status.backend === 'object'
       ? { running: status.backend.running !== false, version: status.backend.version ? String(status.backend.version) : undefined, startedAt: Number(status.backend.startedAt) || undefined }
@@ -3307,7 +3308,9 @@ export function apply(ctx) {
       mode: oasApp.modeOf(oasExt()),
       settings: oasSettings(),
       backend,
-      instances: Array.isArray(status?.instances) ? status.instances : [],
+      instances: Array.isArray(status?.instances)
+        ? (typeof mod?.applyInstancePolicy === 'function' ? mod.applyInstancePolicy(status.instances) : status.instances)
+        : [],
       counts: oasApp.countsOf(alerts, actions, now),
       seq: oasApp.seqOfAlerts(alerts),
       rev: oasRev(),
@@ -3322,7 +3325,10 @@ export function apply(ctx) {
     if (off) return { ok: false, moduleOff: true, message: off }
     const status = await oasStatusOnce()
     if (!status || status.ok === false) return { ok: false, reason: 'oas-offline', message: 'OAS 没连上' }
-    return status
+    const mod = oasModule()
+    return typeof mod?.applyInstancePolicy === 'function' && Array.isArray(status.instances)
+      ? { ...status, instances: mod.applyInstancePolicy(status.instances) }
+      : status
   })
 
   open('/app/oas/alerts', async (req) => {
