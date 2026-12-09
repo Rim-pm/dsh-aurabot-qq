@@ -245,14 +245,13 @@ test('群公共记忆压缩后仍是该群可见，别的群看不到', async ()
 // ---------- 峰谷省钱：峰时压缩推迟到谷时，不花模型调用 ----------
 test('峰谷省钱：峰时 compressDetails 不调模型、返回 deferred；谷时照常压缩', async () => {
   const { cfg, asked, mem } = setup('offpeak-compress', { memory: { compress: true } })
-  const peakNow = Date.UTC(2026, 10, 2, 2, 0) // 北京时间周一 10:00 → 峰时
+  // 「现在」固定成谷时那一刻，候选的 saidAt 也以它为基准（别挂真实时钟：超过 40−14 天后整簇会被当成不够旧）
   const valleyNow = Date.UTC(2026, 10, 7, 2, 0) // 北京时间周六 10:00 → 谷时
-  // saidAt 必须跟固定的 now 配套：用 Date.now() 的话，真实日期越往后这两条就越「新」，
-  // 早晚会掉出 14 天压缩窗口，让这个用例在无关的日子里突然变红。
-  for (let i = 0; i < 4; i++) addOld(mem, `DETAIL_${i}`, { saidAt: peakNow - 20 * DAY })
+  for (let i = 0; i < 4; i++) addOld(mem, `DETAIL_${i}`, { saidAt: valleyNow - 40 * DAY })
   cfg.cost.offPeak = true
   cfg.cost.offPeakHolidays = []
   const callsBefore = compressCalls(asked)
+  const peakNow = Date.UTC(2026, 10, 2, 2, 0) // 北京时间周一 10:00 → 峰时
   const d = await mem.compressDetails({ now: peakNow })
   assert.equal(d.deferred, true, '峰时要标记推迟')
   assert.equal(d.calls, 0)
