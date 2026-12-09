@@ -109,7 +109,7 @@ GET  /alerts              after 正序 / before 倒序 / gap / includeMuted
 GET  /stats               days=7&detail=summary；runs.csv 优先
 POST /settings            只写 mainMode / 四个开关 / routeMode，带 rev 乐观并发
 POST /mute | /unmute      seq 静音、id 撤销
-GET  /control/catalog     20 项动作目录（App 不硬编码）
+GET  /control/catalog     21 项动作目录（App 不硬编码）
 POST /control             needConfirm + token + requestId 60 秒幂等
 GET  /actions             控制审计，一行一个实例
 ```
@@ -124,7 +124,7 @@ cd extensions\oas-notify
 npm test
 ```
 
-测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总，以及 `mainMode`/`routeMode`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`。
+测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总，以及 `mainMode`/`routeMode`、21 项控制目录、通用 `controlAction`、实例策略、`muteAlert/unmuteAlert`。
 
 ## 文件
 

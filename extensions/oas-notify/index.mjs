@@ -36,9 +36,11 @@ export const CATALOG = [
   { id: 'disable', label: '停用', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
   { id: 'enable', label: '启用', group: 'instance', risk: 'high', confirm: 'required', params: { instances: 'required' }, enabled: true },
   { id: 'solo-explore', label: '只跑探索', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
-  { id: 'solo-raid', label: '只跑结界', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  { id: 'solo-raid', label: '只跑突破', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
   { id: 'solo-climb', label: '只爬塔', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
   { id: 'solo-evo', label: '只跑进化', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true },
+  // 适用范围交给 instance-policy.json，源码不写死实例名；命令名 explor-raid 见 SOLO_COMMAND。
+  { id: 'solo-explor-raid', label: '探索+突破连跑', group: 'solo', risk: 'high', confirm: 'required', params: { instances: 'optional' }, enabled: true, hint: '先探索、再突破（oasc explor-raid）' },
   { id: 'runtask', label: '跑指定任务', group: 'task', risk: 'high', confirm: 'required', params: { task: { required: true, options: ['Exploration', 'RealmRaid', 'Awake'] }, instances: 'required' }, enabled: true, hint: '任务名 + 实例' },
   { id: 'analyze', label: '分析', group: 'task', risk: 'low', confirm: 'none', params: {}, enabled: true },
   { id: 'evo-status', label: '进化状态', group: 'evo', risk: 'low', confirm: 'none', params: {}, enabled: true },
@@ -52,6 +54,8 @@ export const CATALOG = [
   { id: 'backend-status', label: '环境状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },
 ]
 const CONTROL_SPECS = new Map(CATALOG.map((x) => [x.id, x]))
+// id 是给 App 看的，命令名是 OAS 的。只有不一致的才登记，别把整张表抄一遍。
+const SOLO_COMMAND = { 'solo-explor-raid': 'explor-raid' }
 const ACTION_STATE = { start: 'running', enable: 'running', stop: 'inactive', disable: 'inactive', restart: 'running' }
 
 function paramList(value) {
@@ -878,8 +882,10 @@ export default {
         return out
       }
       if (action.startsWith('solo-')) {
-        const args = [action, ...instances]
-        if (params.dryRun === true) args.push('--dry-run')
+        const command = SOLO_COMMAND[action] || action
+        const args = [command, ...instances]
+        // explor-raid 的脚本不收 --dry-run，别给它塞。
+        if (params.dryRun === true && command !== 'explor-raid') args.push('--dry-run')
         const r = await runOasc(args)
         const list = instances.length ? instances : ['']
         for (const name of list) out.results.push({ ...(name ? { instance: name } : {}), ok: r.ok, message: r.ok ? '已提交' : r.message, before: beforeOf(name) })

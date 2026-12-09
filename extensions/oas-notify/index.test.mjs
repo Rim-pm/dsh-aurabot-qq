@@ -487,8 +487,8 @@ test('分流：app 不推 QQ，split 只推 fatal/error，记录带 route', asyn
   assert.equal(split.exp.alerts()[1].route, 'split')
 })
 
-test('控制目录：20 项、六个分组、backend-start 也开放', () => {
-  assert.equal(CATALOG.length, 20)
+test('控制目录：21 项、六个分组、backend-start 也开放', () => {
+  assert.equal(CATALOG.length, 21)
   const groups = new Set(CATALOG.map((x) => x.group))
   assert.deepEqual([...groups].sort(), ['backend', 'console', 'evo', 'instance', 'solo', 'task'])
   assert.equal(CATALOG.find((x) => x.id === 'backend-start').enabled, true)
@@ -498,7 +498,7 @@ test('控制目录：20 项、六个分组、backend-start 也开放', () => {
   assert.equal(CATALOG.find((x) => x.id === 'backend-status').label, '环境状态')
   const host = makeHost()
   const copy = host.exp.catalog()
-  assert.equal(copy.length, 20)
+  assert.equal(copy.length, 21)
   copy[0].label = '改了'
   assert.notEqual(host.exp.catalog()[0].label, '改了', 'catalog 返回副本')
 })
@@ -506,8 +506,8 @@ test('控制目录：20 项、六个分组、backend-start 也开放', () => {
 test('控制目录：controlEnabled 关掉时全部 enabled:false + hint（App 置灰不隐藏）', () => {
   const off = makeHost({ settings: { controlEnabled: false } })
   const list = off.exp.catalog()
-  assert.equal(list.length, 20)
-  assert.ok(list.every((x) => x.enabled === false), '20 项都要置灰')
+  assert.equal(list.length, 21)
+  assert.ok(list.every((x) => x.enabled === false), '21 项都要置灰')
   assert.ok(list.every((x) => typeof x.hint === 'string' && x.hint.length > 0), '每项都有置灰说明')
   assert.equal(list.find((x) => x.id === 'start').hint, '没在跑的实例', '原有 hint 不被覆盖')
   assert.equal(list.find((x) => x.id === 'stop').hint, '面板里控制命令关着', '没有 hint 的补上说明')
@@ -554,6 +554,29 @@ test('controlAction：实例校验、stopall 逐实例、oas-run 路径校验、
   }
 })
 
+test('探索+突破连跑：id 映射到 explor-raid，源码不写死实例名', async () => {
+  const item = CATALOG.find((x) => x.id === 'solo-explor-raid')
+  assert.ok(item)
+  assert.equal(item.label, '探索+突破连跑')
+  assert.equal('instances' in item, false, '适用范围由 instance-policy.json 下发')
+  assert.deepEqual(item.params, { instances: 'optional' })
+  assert.equal(CATALOG.find((x) => x.id === 'solo-raid').label, '只跑突破')
+  const spawnFn = fakeSpawn()
+  const host = makeHost({ spawn: spawnFn })
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('/config_list')) return { ok: true, json: async () => ['御魂1', '御魂2'] }
+    throw new Error('unexpected ' + url)
+  }
+  try {
+    const r = await host.exp.controlAction('solo-explor-raid', { instances: ['御魂1'] }, { source: 'app', requestId: 'rx' })
+    assert.equal(r.ok, true)
+    assert.deepEqual(spawnFn.calls.at(-1).args, ['explor-raid', '御魂1'], 'id 要映射成 OAS 的命令名')
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
 test('实例策略：applyInstancePolicy 只加字段不改旧字段，越界动作整批拒绝', async () => {
   const host = makeHost({ spawn: fakeSpawn() })
   writeFileSync(join(host.dir, 'instance-policy.json'), JSON.stringify({
@@ -588,7 +611,7 @@ test('实例策略：applyInstancePolicy 只加字段不改旧字段，越界动
     assert.equal(denied.code, 400)
     assert.equal(denied.error, 'instance-action-not-allowed')
     assert.equal(denied.instance, '大号早起')
-    assert.match(denied.message, /只跑结界/)
+    assert.match(denied.message, /只跑突破/)
     const emptyDenied = await host.exp.controlAction('start', { instances: ['只读号'] }, { source: 'app' })
     assert.equal(emptyDenied.error, 'instance-action-not-allowed')
     const ok = await host.exp.controlAction('start', { instances: ['御魂1'] }, { source: 'app' })
