@@ -137,7 +137,7 @@ test('overview：主开关/设置/目标脱敏/后端/实例/counts/seq/rev', as
   assert.equal(r.settings.routeMode, 'qq')
   assert.equal(r.settings.notifyMode, 'direct', 'settings.notifyMode 是通知口吻，不是主开关')
   assert.equal(r.settings.mode, undefined, '顶层 mode 才是 on/paused/off，settings 里不再放同名 mode')
-  assert.deepEqual(r.settings.target, { kind: 'group', label: '群 7438' })
+  assert.deepEqual(r.settings.target, { kind: 'group', label: '群 6789' })
   assert.equal(JSON.stringify(r).includes('123456789'), false, '不返回完整群号')
   assert.equal(r.backend.running, true)
   assert.equal(r.instances[0].name, '御魂1')
