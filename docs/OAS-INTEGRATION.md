@@ -414,8 +414,6 @@ OAS 没有真正的暂停：
 - 测试：`extensions/oas-notify/index.test.mjs` 10 条离线用例；核心 `test/module-chat-api.test.js` 增加 noMemory 用例。
 - 未做：P2 的 `progress`/场次胜场、控制命令、行为记忆每日汇总。
 
-> 本机冒烟：pm2 实例 `rimbot` 在 `<面板地址>`，安装扩展后只读 `GET /aurabot/api/ext/oas-notify/status` 返回 200；当时 OAS 后端未启动（`127.0.0.1:22288` 拒绝连接），所以返回 `{ ok: false, message: 'fetch failed' }`，没有发 QQ。
-
 ### 6.2 RimBot 侧 P2 已实现（2026-12-06）
 
 - **主动观察**：`api.every` 轮询 `GET /home/status`，第一次只建基线；实例从 `running` 变成 `warning/inactive` 时合成告警走现有 webhook 管线（去重/黑名单/静默都生效）；恢复成 `running` 时可选发一条 info。
@@ -424,15 +422,6 @@ OAS 没有真正的暂停：
 - **行为记忆**：`memoryMode = off/daily/each`，默认 `daily` 23:50 汇总；只记「帮主人启动/停止/重启了几次游戏脚本」，不写实例名和报错。
 - **progress 展示**：`/home/status` 的 `instances[].progress.battles` 有值就展示场次/胜负；OAS 侧 P2 已提供该字段（仅 Exploration / RealmRaid），无值（其他任务或未运行）时自动跳过。
 - **未开放**：`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run` 等高风险命令。
-
-### 6.3 本机联调记录（2026-12-06）
-
-- OAS 后端 `127.0.0.1:22288` 运行中；`GET /config_list` 返回 5 个字符串实例名（大号早起 / 小号早起 / 御魂1 / 御魂2 / 御魂3），`GET /home/status` 返回 `ok=true`、`progress` 字段存在（未跑任务时为 `null`）。
-- RimBot 面板配置：`ext.oas-notify.oasDir = <OAS 目录>`（读 `config/deploy.yaml` 得 `127.0.0.1:22288`，并用于定位 `oasc.ps1`）；`baseUrl` 留空；`target = group:<群号>`（OAS 通知、命令、自然语言都只在这个群）。
-- 测试实例：`御魂1` 的 `script.error.notify_enable = true`，`notify_config` custom `url` 改为 `http://<面板地址>/aurabot/api/ext/oas-notify/notify`（原 `127.0.0.1:8866/onepush` 已无监听）。
-- 端到端：`POST /aurabot/api/ext/oas-notify/notify` 返回 `{ok:true,action:"send"}`，`alerts.jsonl` 写入 `#a1`；当天 `chatlog/*.jsonl` 未新增测试文本（告警走 `sendText`，不落流水）。
-- 控制入口：按模块同款参数调用 `powershell -NoProfile -ExecutionPolicy Bypass -File <OAS目录>/deploy/launcher/oasc.ps1 stop 御魂1`，`exit=0`、输出「御魂1 未运行，跳过」，与反馈第 14.1 节一致。
-- 进度：当前实例均 `inactive`，`progress` 为 `null`；用合成 `progress.battles` 校验 `formatStatus` 输出「场次 42 · 胜 40 · 负 2」。真实增长需启动 MuMu + 游戏跑一次 Exploration / RealmRaid，属实机验证，未在本次执行。
 
 ## 7. 记忆边界（记忆防火墙）
 
@@ -722,7 +711,6 @@ RimBot：
 - 2026-12-06：按 OAS 侧反馈（`.local/OAS-ADAPTER-FEEDBACK.md`）更新对接假设：端口以 `config/deploy.yaml`（22288）为准；REST start/stop 不可用、控制走 `oasc`；SSE 占位不消费；状态走 `GET /home/status`（`state_queue` 的 `status` 帧）；P2 缩减为 Exploration/RealmRaid 的时长/场次/胜场；`progress` 并入 `/home/status`；`kind`/`eventId` 按反馈定稿。
 - 2026-12-06：P1 实现。核心 `message` 钩子支持 `{ handled: true, noMemory: true }`；新增 `extensions/oas-notify`（webhook、去重/升级/合并、黑名单、`/oas status|errors|mute|unmute|blacklist`、状态查询、面板、README、离线测试）；安装到用户模块副本并做只读冒烟。
 - 2026-12-06：RimBot 侧 P2 实现。主动观察 `RUNNING → WARNING/INACTIVE`、`/oas start|stop|restart` 调 `oasc` + `actions.jsonl` 审计、二次确认（默认关）、行为记忆 `off/daily/each`（默认 23:50 汇总）、`progress` 容错展示；高风险命令未开放。
-- 2026-12-06：OAS P2 完成并本机联调。`/home/status` 的 `instances[].progress`（Exploration / RealmRaid 的 `battles {started,won,lost}`）已可用；面板填入 OAS 目录、`御魂1` custom URL 指向 RimBot、测试通知送达且未污染聊天流水；`oasc stop` 入口验证通过；真实 `progress.battles` 增长待启动 MuMu 跑任务。
 - 2026-12-06：通知、命令、自然语言统一到 `target`（OAS 聊天）。当前改用群 `<群号>`：通知只发该群，`/oas` 命令和自然语言也只在该群生效；仍支持 `private:QQ` 或留空回退主人私聊。
 - 2026-12-06：面板增加四个独立开关（默认全开）：接收 OAS 通知（关掉后 webhook 仍返回成功但不处理）、主动推送（关掉后只写 `alerts.jsonl`，状态记 `push-off`）、QQ 交互、控制命令。
 - 2026-12-06：App 侧交接文档完成（`RimBotAppStart/归档/rimbot协作/RimBot侧-OAS联动App接口-交接.md`）。提出 `/open/app/oas/*` 宿主适配、三态主开关、四档分流、`seq` 游标、控制幂等与统计口径；**只出文档，未改代码**，待用户与 App 评审。
@@ -730,6 +718,5 @@ RimBot：
 - 2026-12-06：App 侧交接评审通过（v3）。用户确认后台推送 A + D、控制全部开放（App 端封装，服务端确认/审计/限流保留）；文档定稿，待实现，本轮未改代码。
 - 2026-12-06：App 侧接口实现。宿主新增 `src/features/oas-app.js` 与 `/open/app/oas/*` 九条路由；扩展增加 `mainMode/routeMode`、告警 `seq/route`、20 项控制目录、通用 `controlAction`、`muteAlert/unmuteAlert`；`paused` 仍记账、`off` 完全不处理、`split` 只推 fatal/error；测试新增 `test/oas-app.test.js`、`test/oas-app-api.test.js` 与扩展 5 条用例。
 - 2026-12-08：按 App 侧验收回执处理四条口径：`catalog()` 合入 `controlEnabled`（关闭时全项 `enabled:false` + hint）；`counts.unread` 口径写死为「最近 24 小时 App 可见告警数」；`settings.mode` 改名 `notifyMode`；聚合 `overview` 仍不带 `oas` 摘要（本轮不做角标）。
-- 2026-12-08：真机控制验证通过。主人在 RimBotApp 里对「御魂1」启动→停止，`actions.jsonl` 审计 `c3 start`（inactive→running）、`c7 stop`（running→停止）均为 `source:"app"`、`ok:true`；`overview` 已回 `settings.notifyMode`，说明新代码在线上生效。
 - 2026-12-08：收口 App 验收回执剩余两项。`/alerts` 读时合入黑名单，静音行 `status:'muted'` + 原状态留 `deliveryStatus`，`alerts.jsonl` 不回改；`/actions` 全局动作省略 `instance` 键（扩展 `recordAction`/results 与宿主 `normalizeAction` 同步），不再回空串。补 `applyBlacklist` 与全局动作用例。
 - 2026-12-08：RimBot 角色收敛。OAS 出 `statusVersion:2` 后新增 `/open/app/oas/status` 透明代理，`overview.instances` 改为原样透传（删 `oasInstances`/`oasLastError` 裁剪），观察者职责不变；待 App 迁到 `/status` 后移除 `overview.instances`。
