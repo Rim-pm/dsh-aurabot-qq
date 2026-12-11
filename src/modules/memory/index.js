@@ -186,14 +186,7 @@ export default {
     }
     api.route('/memories', async (req) => memoriesPage(req))
 
-    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
-    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
-    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
-    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
-    api.route('/open/app/memories', async (req) => {
-      if (!appAuthed(req)) return APP_401
-      return memoriesPage(req)
-    }, { access: 'open' })
+    api.openRoute?.('/memories', async (req) => memoriesPage(req))
     // 面板「联想预览」：走真正的 recall 路径，能看见 A→B→C 到底带出了什么、第几跳、打了几折。
     // /memories 用的是 list()，不经过联想扩散，所以那边看不到跳数。
     api.route('/memory/assoc/preview', async (req) => {
@@ -498,11 +491,7 @@ export default {
         }
       }
       api.route('/memory/graph/state', async () => graphState())
-      // 手机 App 远端只读：路径按 App 契约用 graph-state（旧面板路由 /memory/graph/state 不动）。
-      api.route('/open/app/memory/graph-state', async (req) => {
-        if (!appAuthed(req)) return APP_401
-        return graphState()
-      }, { access: 'open' })
+      api.openRoute?.('/memory/graph-state', async () => graphState())
       api.route('/memory/graph/autorecall', async (req) => {
         let body = {}
         try { body = (await http.body(req)) || {} } catch {}
@@ -510,11 +499,7 @@ export default {
       })
     }
     api.route('/persona/overview', async () => ({ ok: true, list: memory.personaOverview() }))
-    // 手机 App 远端只读：复用同一份 personaOverview，只新增不改旧路径。
-    api.route('/open/app/persona/overview', async (req) => {
-      if (!appAuthed(req)) return APP_401
-      return { ok: true, list: memory.personaOverview() }
-    }, { access: 'open' })
+    api.openRoute?.('/persona/overview', async () => ({ ok: true, list: memory.personaOverview() }))
     api.route('/persona/graph', async () => ({ ok: true, ...memory.personaGraph() }))
     api.route('/memory/platforms', async () => ({ ok: true, list: memory.platformStats() }))
     api.route('/memory/related', async (req) => {

@@ -252,27 +252,10 @@ export default {
     api.route('/stickers', async (req) => stickerPage(req))
     api.route('/sticker/image', async (req, res) => stickerImage(req, res))
 
-    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
-    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
-    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
-    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
-    const APP_RATE = { ok: false, code: 429, message: '操作太频繁，请稍后再试' }
     const APP_UPLOAD_MAX_BYTES = 8 * 1024 * 1024
     // rev 缺失 = 不校验（兼容旧客户端）；传了就必须是数字，非法值按冲突处理。
     const revOf = (b) => (b && b.rev !== undefined && b.rev !== null && b.rev !== '' ? Number(b.rev) : undefined)
     const APP_CONFLICT = (r) => ({ ok: false, code: 409, message: '表情已被别处修改', item: r.item, conflicts: r.conflicts, rev: r.rev })
-
-    // 写接口限流按 IP 滑窗：改名/删除 30 次/分，上传单独 5 次/分。
-    const appHits = new Map()
-    const appAllow = (bucket, req, max) => {
-      const key = bucket + ':' + String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
-      const now = Date.now()
-      const list = (appHits.get(key) || []).filter((t) => now - t < 60_000)
-      if (list.length >= max) { appHits.set(key, list); return false }
-      list.push(now)
-      appHits.set(key, list)
-      return true
-    }
 
     // 缩略图转码只做一次：thumbs/ 命中后就是纯读文件；同一张并发请求也共用一次转码。
     let sharpPromise = null
@@ -313,17 +296,9 @@ export default {
       return job
     }
 
-    api.route('/open/app/stickers', async (req) => {
-      if (!appAuthed(req)) return APP_401
-      return stickerPage(req)
-    }, { access: 'open' })
-    api.route('/open/app/sticker/image', async (req, res) => {
-      // 图片失败 App 只表现为图裂；这里用 HTTP 401 空体，与 JSON 的 {ok:false,code:401} 语义一致。
-      if (!appAuthed(req)) return http.send(res, 401, '')
-      return stickerImage(req, res, true)
-    }, { access: 'open' })
-    api.route('/open/app/sticker/thumb', async (req, res) => {
-      if (!appAuthed(req)) return http.send(res, 401, '')
+    api.openRoute?.('/stickers', async (req) => stickerPage(req))
+    api.openRoute?.('/sticker/image', async (req, res) => stickerImage(req, res, true), { binary: true })
+    api.openRoute?.('/sticker/thumb', async (req, res) => {
       const q = http.query(req)
       const md5 = String(q.md5 || '')
       const it = store.library().items.find((i) => i.md5 === md5)
@@ -349,16 +324,11 @@ export default {
         res.setHeader?.('etag', etag)
       }
       res.end?.(out.buf)
-    }, { access: 'open' })
+    }, { binary: true })
 
-    // App 编辑接口：只挂在 /open/app/* 下，旧面板路由不改；Bearer 头不是浏览器自动带的，不需要 CSRF 例外。
-    const appWrite = (path, handler, { upload = false } = {}) => api.route(path, async (req) => {
-      if (!appAuthed(req)) return APP_401
-      if (!appAllow(upload ? 'upload' : 'write', req, upload ? 5 : 30)) return APP_RATE
-      return handler(req)
-    }, { access: 'open' })
-
-    appWrite('/open/app/sticker/rename', async (req) => {
+    // 旧客户端会省略 Content-Type，改名和删除沿用同一份配额。
+    const appEditOpts = { write: true, json: false, max: 30, bucket: 'stickers:write' }
+    api.openRoute?.('/sticker/rename', async (req) => {
       const b = await http.body(req)
       const md5 = String(b?.md5 || '').trim()
       if (!md5) return { ok: false, code: 400, message: '缺少 md5' }
@@ -370,8 +340,8 @@ export default {
       if (!r.ok) return { ok: false, code: 404, message: '表情不存在' }
       api.log.info('手机端改名 %s → %s', md5.slice(0, 8), r.item.name || '')
       return { ok: true, item: r.item, rev: r.rev }
-    })
-    appWrite('/open/app/sticker/delete', async (req) => {
+    }, appEditOpts)
+    api.openRoute?.('/sticker/delete', async (req) => {
       const b = await http.body(req)
       const md5 = String(b?.md5 || '').trim()
       if (!md5) return { ok: false, code: 400, message: '缺少 md5' }
@@ -382,8 +352,8 @@ export default {
       if (r.ok) api.log.info('手机端删除表情 %s（QQ 收藏%s）', md5.slice(0, 8), fromQQ ? '一起删' : '保留')
       // 对不存在的 md5 也回 ok：客户端重试安全。
       return { ok: true, rev: r.rev }
-    })
-    appWrite('/open/app/sticker/delete-batch', async (req) => {
+    }, appEditOpts)
+    api.openRoute?.('/sticker/delete-batch', async (req) => {
       const b = await http.body(req)
       const list = Array.isArray(b?.md5s) ? b.md5s.map((x) => String(x || '').trim()).filter(Boolean) : []
       if (!list.length) return { ok: false, code: 400, message: '没选表情' }
@@ -393,8 +363,8 @@ export default {
       if (!r.ok) return { ok: true, removed: 0, message: r.message }
       api.log.info('手机端批量删除表情 %s 张（QQ 收藏%s）', r.removed, fromQQ ? '一起删' : '保留')
       return { ok: true, removed: r.removed, rev: r.rev }
-    })
-    appWrite('/open/app/sticker/upload', async (req) => {
+    }, appEditOpts)
+    api.openRoute?.('/sticker/upload', async (req) => {
       const b = await http.body(req)
       const buf = Buffer.from(String(b?.data || '').replace(/^data:[^,]+,/, ''), 'base64')
       if (!buf.length) return { ok: false, code: 400, message: '图片是空的' }
@@ -415,7 +385,7 @@ export default {
       if (!r.ok) return { ok: false, code: 400, message: r.reason || '没存成' }
       api.log.info('手机端上传表情 %s%s', r.item.md5.slice(0, 8), r.existed ? '（已有）' : '')
       return { ok: true, existed: Boolean(r.existed), item: r.item, rev: r.rev, toQQ }
-    }, { upload: true })
+    }, { write: true, json: false, max: 5, bucket: 'stickers:upload' })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)
       return store.rename(b.md5, b.name, Array.isArray(b.tags) ? b.tags : undefined)

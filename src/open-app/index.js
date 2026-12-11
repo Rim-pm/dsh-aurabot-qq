@@ -2,8 +2,11 @@ import { createOpenAppKit } from './kit.js'
 import { mountCoreOpenApp } from './core.js'
 import { mountLittleNotesAdapter } from './adapters/little-notes.js'
 
-export function mountOpenApp({ getBridge, getConfig, setConfig, readBody, send, route, ...deps }) {
-  const kit = createOpenAppKit({ getBridge, getConfig, readBody, send, route })
+export function mountOpenApp({
+  getBridge, getConfig, setConfig, readBody, send, route,
+  kit = createOpenAppKit({ getBridge, getConfig, readBody, send, route }),
+  ...deps
+}) {
   mountCoreOpenApp(kit, { getConfig, setConfig, readBody, ...deps })
   mountLittleNotesAdapter(kit, { getConfig, readBody, ...deps })
   return kit

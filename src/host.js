@@ -66,6 +66,7 @@ import { BUILTINS } from './modules/index.js'
 import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
 import { mountOpenApp } from './open-app/index.js'
+import { createOpenAppKit } from './open-app/kit.js'
 import * as oasApp from './features/oas-app.js'
 
 export const name = 'aurabot'
@@ -933,6 +934,8 @@ export function apply(ctx) {
     },
     getConfig,
   }
+  const openAppKit = createOpenAppKit({ getBridge: () => core.bridge, getConfig, readBody, send, route })
+  core.openApp = openAppKit
   mods = createModules({ ctx, core, getConfig, setConfig, logger, version: VERSION, builtins: BUILTINS, personaMemoryRuntime })
   const replyStatus = createReplyStatus({ chatOfSession: id => hub.chatOfSession(id), log })
   mods.listen('reply/status', value => replyStatus.report(value))
@@ -3023,8 +3026,8 @@ export function apply(ctx) {
   // 开放接口：都要带密钥。/open/* 给外部程序（curl/脚本）用，跨机 + 自定义 Host 是正常用法，
   // 且有自己的 Bearer 鉴权——跳过管理面的 Host 允许名单（复审 2·P1-2 的豁免原则同理）。
   const openApp = mountOpenApp({
-    getBridge: () => core.bridge,
-    getConfig, setConfig, readBody, send, route,
+    kit: openAppKit,
+    getConfig, setConfig, readBody,
     query, use, hub, overview, readPersona, safeId, listBackups, redactTokens, groupResponseMode, logger, log,
     dataDir, mods, backup: { state: () => backupJob, start: startBackupJob },
   })
