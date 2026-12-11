@@ -18,6 +18,7 @@ import { createOasClient } from './lib/client.mjs'
 import { createAlertService, decideAlert, matchBlacklist, normalizePayload } from './lib/alerts.mjs'
 import { buildDoneSummary, buildWatchAlert, createWatchService, isDoneIdle } from './lib/watch.mjs'
 import { createControlService } from './lib/control.mjs'
+import { mountOasAppRoutes } from './lib/app-routes.mjs'
 
 export { CATALOG } from './lib/constants.mjs'
 export { decideAlert, inferKind, matchBlacklist, normalizePayload } from './lib/alerts.mjs'
@@ -27,6 +28,7 @@ export { formatActions, formatAlert, formatErrors, formatStatus, parseControl, s
 /** @type {import('../../src/modules/aurabot').AurabotModule} */
 export default {
   id: 'oas-notify',
+  openNamespace: 'oas',
   name: 'OAS 联动',
   version: '0.2.0',
   api: 1,
@@ -204,6 +206,24 @@ export default {
       tickSummary().catch(() => {})
     })
 
+    // 控制总开关也要反映到目录，App 据此把按钮置灰。
+    const catalog = () => {
+      const list = structuredClone(CATALOG)
+      if (!controlOn()) {
+        for (const item of list) {
+          item.enabled = false
+          item.hint = item.hint || '面板里控制命令关着'
+        }
+      }
+      return list
+    }
+    if (typeof api.openRoute === 'function') {
+      mountOasAppRoutes(api, {
+        settings, ownerQQ, fetchStatus, fetchConfigList, applyInstancePolicy, catalog,
+        controlAction, muteAlert, unmuteAlert,
+      })
+    }
+
     return {
       normalizePayload,
       matchBlacklist,
@@ -224,18 +244,7 @@ export default {
       tickSummary,
       control,
       controlAction,
-      // 控制总开关要反映到目录：App 契约是「enabled:false 置灰但不隐藏」，
-      // 只在 POST /control 才拦会让真机出现「按钮全亮、点一个红一条」。
-      catalog: () => {
-        const list = structuredClone(CATALOG)
-        if (!controlOn()) {
-          for (const item of list) {
-            item.enabled = false
-            item.hint = item.hint || '面板里控制命令关着'
-          }
-        }
-        return list
-      },
+      catalog,
       configList: fetchConfigList,
       applyInstancePolicy,
       muteAlert,

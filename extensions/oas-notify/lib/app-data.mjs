@@ -1,48 +1,19 @@
-// OAS 联动 App 宿主适配数据层（/open/app/oas/*）。
-//
-// 只做「读扩展落盘的数据 + 算统计 + 算设置哈希」，不重复实现通知/控制：
-//   · alerts.jsonl / actions.jsonl / state.json 由 extensions/oas-notify 维护；
-//   · 控制与实时状态由宿主转给扩展导出的函数；
-//   · 设置写回 ext.oas-notify 的白名单键，由宿主 setConfig 完成。
-//
-// 口径（契约 §3）：
-//   · 时间戳统一毫秒；日期按服务端本地时区；
-//   · 缺省字段 = 不知道，不拿 0 冒充；
-//   · alerts 的 seq 缺失时从 id 的数字部分推（老数据兼容），不保证清理后仍连续。
+// OAS App 视图基于扩展自己的落盘数据；统计以服务端本地日期与毫秒时间戳为准。
+// 老告警缺 seq 时用 id 或行号补齐，清理后不保证连续。
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { KINDS as ALERT_KINDS, MAIN_MODES, MAX_ACTIONS, MAX_ALERTS, ROUTE_MODES, defaults } from './constants.mjs'
+import { loadJson, num, readJsonl, seqOfRow as seqOf } from './utils.mjs'
 
-export const KINDS = ['fatal', 'error', 'warning', 'info']
-export const MAIN_MODES = new Set(['on', 'paused', 'off'])
-export const ROUTE_MODES = new Set(['qq', 'app', 'both', 'split'])
+export { MAIN_MODES, MAX_ACTIONS, MAX_ALERTS, ROUTE_MODES, seqOf }
+export const KINDS = [...ALERT_KINDS]
 export const RISK_LIMITS = { low: 30, medium: 10, high: 5, extreme: 2 }
-export const MAX_ALERTS = 1000
-export const MAX_ACTIONS = 2000
-
-// 扩展默认值 + App 新增的两个键。mainMode 是 App 的三态主开关（扩展里叫 mainMode，
-// 避免和已有的 mode=通知口吻 direct/persona 撞名）。
-export const DEFAULT_SETTINGS = {
-  mainMode: 'on',
-  routeMode: 'qq',
-  receiveEnabled: true,
-  pushEnabled: true,
-  chatEnabled: true,
-  controlEnabled: true,
-  mode: 'direct',
-  target: '',
-  dedupeSec: 120,
-  quietFrom: '',
-  quietTo: '',
-  watchSec: 60,
-  confirmControl: false,
-}
-
-function num(value, fallback) {
-  const n = Number(value)
-  return Number.isFinite(n) ? n : fallback
-}
+export const DEFAULT_SETTINGS = Object.fromEntries([
+  'mainMode', 'routeMode', 'receiveEnabled', 'pushEnabled', 'chatEnabled', 'controlEnabled',
+  'mode', 'target', 'dedupeSec', 'quietFrom', 'quietTo', 'watchSec', 'confirmControl',
+].map((key) => [key, defaults[key]]))
 
 function clamp(value, fallback, min, max) {
   const n = Math.floor(num(value, fallback))
@@ -120,48 +91,24 @@ export function revOf(ext = {}) {
   return 'sha1:' + createHash('sha1').update(JSON.stringify(payload)).digest('hex').slice(0, 16)
 }
 
-function readText(file) {
-  try { return readFileSync(file, 'utf8') } catch (error) { return '' }
-}
-
-function readJson(file, fallback) {
-  try {
-    const v = JSON.parse(readText(file))
-    return v && typeof v === 'object' ? v : fallback
-  } catch (error) {
-    return fallback
-  }
-}
-
-function readJsonl(file) {
-  const text = readText(file)
-  if (!text) return []
-  const out = []
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue
-    try { out.push(JSON.parse(line)) } catch (error) {}
-  }
-  return out
-}
-
 export function oasDataDir(root) {
   return join(String(root || ''), '')
 }
 
 export function readOasAlerts(root) {
-  return readJsonl(join(root, 'alerts.jsonl'))
+  return readJsonl(join(root, 'alerts.jsonl'), { includeFalsy: true })
 }
 
 export function readOasActions(root) {
-  return readJsonl(join(root, 'actions.jsonl'))
+  return readJsonl(join(root, 'actions.jsonl'), { includeFalsy: true })
 }
 
 export function readOasState(root) {
-  return readJson(join(root, 'state.json'), {})
+  return loadJson(join(root, 'state.json'), {})
 }
 
 export function readOasBlacklist(root) {
-  const v = readJson(join(root, 'blacklist.json'), { items: [] })
+  const v = loadJson(join(root, 'blacklist.json'), { items: [] })
   return Array.isArray(v.items) ? v.items : []
 }
 
@@ -177,15 +124,6 @@ export function applyBlacklist(rows, items = []) {
     ? (x.instance || '') === (a.instance || '') && (x.kind || '') === (a.kind || '')
     : (x.sig || '') !== '' && x.sig === a.sig))
   return rows.map((a) => (hit(a) ? { ...a, deliveryStatus: a.status, status: 'muted' } : a))
-}
-
-/** 老数据没有 seq：从 id（a12 / c44）的数字部分推；再不行用行号。 */
-export function seqOf(row, index = 0) {
-  const direct = num(row?.seq, 0)
-  if (direct > 0) return Math.floor(direct)
-  const m = /(\d+)\s*$/.exec(String(row?.id || ''))
-  if (m) return Number(m[1])
-  return index + 1
 }
 
 export function normalizeAlert(row, index = 0) {

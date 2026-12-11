@@ -53,12 +53,18 @@ export function appendJsonl(file, row) {
   try { appendFileSync(file, JSON.stringify(row) + '\n') } catch (error) {}
 }
 
-export function readJsonl(file) {
+export function readJsonl(file, { includeFalsy = false } = {}) {
   try {
     if (!existsSync(file)) return []
-    return readFileSync(file, 'utf8').split('\n').filter((line) => line.trim()).map((line) => {
-      try { return JSON.parse(line) } catch (error) { return null }
-    }).filter(Boolean)
+    const rows = []
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const row = JSON.parse(line)
+        if (row || includeFalsy) rows.push(row)
+      } catch (error) {}
+    }
+    return rows
   } catch (error) {
     return []
   }

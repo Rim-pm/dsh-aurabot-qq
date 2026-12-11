@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { createOpenAppKit } from '../src/open-app/kit.js'
+import { createOpenAppFallback } from '../src/open-app/fallback.js'
 
 const dataDir = mkdtempSync(join(tmpdir(), 'aurabot-open-app-kit-'))
 process.env.AURABOT_DATA_DIR = dataDir
@@ -114,4 +115,37 @@ test('open 默认不限流，openWrite 默认每分钟允许十次', async () =>
   const denied = (await kit.call('/open/app/write', req)).body
   assert.deepEqual(denied, { ok: false, code: 429, message: '操作太频繁，请稍后再试', retryAfter: denied.retryAfter })
   assert.ok(denied.retryAfter >= 1 && denied.retryAfter <= 60)
+})
+
+test('开放接口兜底先鉴权，再按扩展状态返回降级响应', (t) => {
+  const now = 1_000
+  t.mock.method(Date, 'now', () => now)
+  const kit = setup()
+  const status = t.mock.fn(() => [
+    { id: 'disabled', name: '示例', enabled: false, running: null },
+    { id: 'installed', name: '示例', enabled: true, running: null },
+    { id: 'working', enabled: true, running: 'user', routes: ['/open/app/alias/status'] },
+  ])
+  const base = '/aurabot/api/open/app'
+  const { handleFallback } = createOpenAppFallback({
+    kit, getConfig: () => ({}), mods: {
+      status, routeAccess: (path) => path === `${base}/alias/status` ? 'open' : null,
+    },
+  })
+  const req = { headers: auth }
+  assert.equal(handleFallback('/aurabot/api/ext/disabled/status', req), undefined)
+  assert.equal(handleFallback(`${base}/alias/status`, req), undefined)
+  assert.deepEqual(handleFallback(`${base}/disabled/overview`, {}), kit.unauthorizedBody())
+  assert.equal(status.mock.callCount(), 0)
+  assert.deepEqual(handleFallback(`${base}/disabled/overview`, req), {
+    ok: true, moduleOff: true, reason: '示例 模块没加载', instances: [], counts: {},
+    seq: { latest: 0, oldest: 0, lastAlertAt: 0 }, updatedAt: now,
+  })
+  assert.deepEqual(handleFallback(`${base}/installed/nested/status`, req), {
+    ok: false, moduleOff: true, message: '示例 模块没在运行',
+  })
+  assert.deepEqual(handleFallback(`${base}/missing/status`, req), {
+    ok: false, moduleOff: true, message: 'missing 模块没装',
+  })
+  assert.deepEqual(handleFallback(`${base}/alias/typo`, req), { ok: false, message: '开放接口不存在' })
 })
