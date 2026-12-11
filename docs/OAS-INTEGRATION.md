@@ -421,6 +421,7 @@ OAS 没有真正的暂停：
 - **二次确认**：`confirmControl` 默认关；开着时先回 `/oas confirm <码>`，30 秒内有效。
 - **行为记忆**：`memoryMode = off/daily/each`，默认 `daily` 23:50 汇总；只记「帮主人启动/停止/重启了几次游戏脚本」，不写实例名和报错。
 - **progress 展示**：`/home/status` 的 `instances[].progress.battles` 有值就展示场次/胜负；OAS 侧 P2 已提供该字段（仅 Exploration / RealmRaid），无值（其他任务或未运行）时自动跳过。
+- **收工提示**（2026-12-09）：全局聚合。只统计本轮真正跑过任务的实例，先后进入空闲先记着，等最后一个也确认空闲（`schedule.pending` 为空且下次执行在将来，通常是明天）后只推一条汇总；今天晚些还有排期（`schedule.waiting` 是今天）的实例会等它跑完，没跑过也没排期的实例不参与，避免闲置实例卡住；有实例异常结束时不报「全部完成」。`split` 模式下也推 QQ，可用面板「全部任务跑完说一声」关闭。主动观察关闭时单独按 60 秒轮询，只判完成、不发异常告警。
 - **未开放**：`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run` 等高风险命令。
 
 ## 7. 记忆边界（记忆防火墙）
@@ -720,3 +721,4 @@ RimBot：
 - 2026-12-08：按 App 侧验收回执处理四条口径：`catalog()` 合入 `controlEnabled`（关闭时全项 `enabled:false` + hint）；`counts.unread` 口径写死为「最近 24 小时 App 可见告警数」；`settings.mode` 改名 `notifyMode`；聚合 `overview` 仍不带 `oas` 摘要（本轮不做角标）。
 - 2026-12-08：收口 App 验收回执剩余两项。`/alerts` 读时合入黑名单，静音行 `status:'muted'` + 原状态留 `deliveryStatus`，`alerts.jsonl` 不回改；`/actions` 全局动作省略 `instance` 键（扩展 `recordAction`/results 与宿主 `normalizeAction` 同步），不再回空串。补 `applyBlacklist` 与全局动作用例。
 - 2026-12-08：RimBot 角色收敛。OAS 出 `statusVersion:2` 后新增 `/open/app/oas/status` 透明代理，`overview.instances` 改为原样透传（删 `oasInstances`/`oasLastError` 裁剪），观察者职责不变；待 App 迁到 `/status` 后移除 `overview.instances`。
+- 2026-12-09：新增收工提示。只聚合本轮跑过任务的实例，等最后一个也空闲（`schedule.pending` 为空且 `nextRun` 在将来）后合成一条汇总，避免逐实例刷屏；有实例异常结束不报「全部完成」。`split` 也推 QQ，`doneNotify` 可关；主动观察关闭时按 60 秒单独轮询，只判完成。`buildDoneSummary`/`isDoneIdle` 与离线用例同步。

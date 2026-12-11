@@ -65,8 +65,8 @@ import { setSsrpMode, assertPublicUrl, fetchGuarded } from './core/net.js'
 import { BUILTINS } from './modules/index.js'
 import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
-import * as littleNotes from './features/little-notes-open.js'
-import * as oasApp from './features/oas-app.js'
+import { mountOpenApp } from './open-app/index.js'
+import { createOpenAppKit } from './open-app/kit.js'
 
 export const name = 'aurabot'
 export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
@@ -846,21 +846,6 @@ export function apply(ctx) {
       return handler(req, res)
     }),
   }), `aurabot: 路由 ${path}`)
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'prefix',
-    path: PREFIX, // DSH 按「路径 = 前缀 或 以 前缀/ 开头」匹配，前缀本身不带结尾的 /
-    handler: (req, res) => answer(req, res, () => {
-      let path = ''
-      try { path = new URL(req.url, 'http://x').pathname } catch (error) {}
-      // 【复审 2·P1-2】模块 prefix 路由也过 CSRF：实测本机 socket + 恶意 Origin 能跨站打
-      // POST /aurabot/api/heybox/run、/ext/phone/run 等无 token 的模块路由（真实触发逛/ADB）。
-      // 模块路由有自己的 Host 闸与鉴权，但同样缺跨站防护；桌宠 native 客户端不带 Origin，
-      // 不受影响；桌面面板的 fetch 是同源，也不受影响。
-      if (csrfBlocked(req, res)) return undefined
-      if (moduleRouteBlocked(path, req, res)) return undefined
-      return mods.handle(path, req, res)
-    }),
-  }), 'aurabot: 模块接口')
 
   // ---------- 主动发言出站策略（docs/OUTBOUND-POLICY-DESIGN.md） ----------
   // 宿主统一发送服务：模块快捷 API / scoped hub / pet 回落全部经它判定，识别「主动私聊主人」
@@ -933,6 +918,8 @@ export function apply(ctx) {
     },
     getConfig,
   }
+  const openAppKit = createOpenAppKit({ getBridge: () => core.bridge, getConfig, readBody, send, route })
+  core.openApp = openAppKit
   mods = createModules({ ctx, core, getConfig, setConfig, logger, version: VERSION, builtins: BUILTINS, personaMemoryRuntime })
   const replyStatus = createReplyStatus({ chatOfSession: id => hub.chatOfSession(id), log })
   mods.listen('reply/status', value => replyStatus.report(value))
@@ -1189,6 +1176,31 @@ export function apply(ctx) {
 
   let unloaded = false
   const community = createCommunity({ mods, getConfig, setConfig, log, version: VERSION, alive: () => !unloaded })
+  const openApp = mountOpenApp({
+    kit: openAppKit,
+    getConfig, setConfig, readBody,
+    query, use, hub, overview, readPersona, safeId, listBackups, redactTokens, groupResponseMode, logger, log,
+    dataDir, mods, backup: { state: () => backupJob, start: startBackupJob },
+  })
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: PREFIX, // DSH 按「路径 = 前缀 或 以 前缀/ 开头」匹配，前缀本身不带结尾的 /
+    handler: (req, res) => answer(req, res, () => {
+      let path = ''
+      try { path = new URL(req.url, 'http://x').pathname } catch (error) {}
+      // 【复审 2·P1-2】模块 prefix 路由也过 CSRF：实测本机 socket + 恶意 Origin 能跨站打
+      // POST /aurabot/api/heybox/run、/ext/phone/run 等无 token 的模块路由（真实触发逛/ADB）。
+      // 模块路由有自己的 Host 闸与鉴权，但同样缺跨站防护；桌宠 native 客户端不带 Origin，
+      // 不受影响；桌面面板的 fetch 是同源，也不受影响。
+      if (csrfBlocked(req, res)) return undefined
+      if (path.startsWith(PREFIX + '/open/app/') && !mods.routeAccess(path)) {
+        const fallback = openApp.handleFallback(path, req, res)
+        if (fallback !== undefined) return fallback
+      }
+      if (moduleRouteBlocked(path, req, res)) return undefined
+      return mods.handle(path, req, res)
+    }),
+  }), 'aurabot: 模块接口')
   const booted = mods.boot()
   booted.then(() => { modsReady = true /* 模块目录就绪：bootstrap 的 modulesReady 转 true */ }).catch(() => {})
   booted.then(() => injectPetPort()).catch(() => {})
@@ -2629,14 +2641,15 @@ export function apply(ctx) {
     return run(req)
   }
   route('/backup/state', async () => ({ ok: true, job: backupJob, list: listBackups(), pending: pendingRestore(), modules: pendingModules(), dir: dataDir('backups') }))
-  route('/backup/create', backupAction(async () => {
+  function startBackupJob() {
     if (backupJob?.running) return { ok: false, message: '上一个备份还在打包' }
     backupJob = { running: true, done: 0, total: 0 }
     createBackup({ version: VERSION, workspaceDir: workspaceDirOf(getConfig()), onProgress: (p) => { backupJob = { ...backupJob, ...p } } })
       .then((result) => { backupJob = { running: false, result }; log.info(`备份完成：${result.name}，${result.files} 个文件`) })
       .catch((error) => { backupJob = { running: false, error: error.message }; log.error('备份失败：', error.message) })
     return { ok: true, message: '开始打包了' }
-  }))
+  }
+  route('/backup/create', backupAction(async () => startBackupJob()))
   route('/backup/open', backupAction(async () => openFolder(dataDir('backups'))))
   route('/backup/upload', backupAction(async (req) => {
     const buf = await readRaw(req, 2 * 1024 * 1024 * 1024 - 1)
@@ -3021,656 +3034,12 @@ export function apply(ctx) {
   route('/bridge/examples', async (req) => ({ ok: true, ...bridge.examples(String(query(req).base || 'http://127.0.0.1:端口')) }))
   // 开放接口：都要带密钥。/open/* 给外部程序（curl/脚本）用，跨机 + 自定义 Host 是正常用法，
   // 且有自己的 Bearer 鉴权——跳过管理面的 Host 允许名单（复审 2·P1-2 的豁免原则同理）。
-  const open = (path, fn) => route('/open' + path, async (req) => {
-    if (!bridge.authorized(req)) return { ok: false, code: 401, message: cfg.bridge.http ? '密钥不对（请求头 Authorization: Bearer 密钥）' : '开放接口没打开（面板「扩展」→ 联动）' }
-    return fn(req)
-  }, { skipHostCheck: true })
+  const { open } = openApp
   open('/info', async () => bridge.ops.info())
   open('/send', async (req) => bridge.ops.send(await readBody(req)))
   open('/think', async (req) => bridge.ops.think(await readBody(req)))
   open('/call', async (req) => bridge.ops.call(await readBody(req)))
   open('/events', async (req) => bridge.ops.events(query(req)))
-
-  // 写接口统一要求 POST（默认 JSON）+ 按 IP 滑窗限流；Bearer 已由 open() 校验。
-  const openHits = new Map()
-  const openAllow = (bucket, req, max) => {
-    const key = bucket + ':' + String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
-    const now = Date.now()
-    const list = (openHits.get(key) || []).filter((t) => now - t < 60_000)
-    if (list.length >= max) {
-      openHits.set(key, list)
-      return { ok: false, retryAfter: Math.max(1, Math.ceil((list[0] + 60_000 - now) / 1000)) }
-    }
-    list.push(now)
-    openHits.set(key, list)
-    return { ok: true }
-  }
-  const openWrite = (path, fn, { max = 10, json = true, bucket = path } = {}) => open(path, async (req) => {
-    if (req.method !== 'POST') return { ok: false, code: 400, message: '需要 POST 请求' }
-    if (json && !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) {
-      return { ok: false, code: 400, message: '需要 POST JSON 请求' }
-    }
-    const gate = openAllow(bucket, req, max)
-    if (!gate.ok) return { ok: false, code: 429, message: '操作太频繁，请稍后再试', retryAfter: gate.retryAfter }
-    return fn(req)
-  })
-
-  // 切换人设（写）：与面板 /persona/use 同口径——人格不存在、或她正忙时不切。
-  openWrite('/app/persona/use', async (req) => {
-    const b = await readBody(req)
-    const id = safeId(b.id)
-    if (!readPersona(id)) return { ok: false, message: '没有这个人格' }
-    if (id !== safeId(cfg.persona.current) && hub.busy()) return { ok: false, message: '她正在回复或在忙后台的事，等这一轮结束再切' }
-    setConfig({ ...cfg, persona: { ...cfg.persona, current: id } })
-    log.info(`手机端切换人格 → ${id}`)
-    return { ok: true, current: id, message: '切换好了，下一轮回复起生效' }
-  }, { max: 6 })
-
-  // 创建备份（写）：异步打包，立刻返回；进度/结果用 /open/app/system 的 backup.last 看。
-  openWrite('/app/backup/create', async () => {
-    if (backupJob?.running) return { ok: false, message: '上一个备份还在打包' }
-    backupJob = { running: true, done: 0, total: 0 }
-    createBackup({ version: VERSION, workspaceDir: workspaceDirOf(getConfig()), onProgress: (p) => { backupJob = { ...backupJob, ...p } } })
-      .then((result) => { backupJob = { running: false, result }; log.info(`备份完成：${result.name}，${result.files} 个文件`) })
-      .catch((error) => { backupJob = { running: false, error: error.message }; log.error('备份失败：', error.message) })
-    return { ok: true, message: '开始打包了' }
-  }, { max: 3, json: false })
-
-  // ---------- 手机 App：小本本（little-notes）----------
-  // 模块是社区模块，只提供面板本地路由；这里按 docs/MOBILE-APP-CONSOLE.md 方案 B
-  // 在宿主侧开 /open/app/little-notes/*，读写同一份 notes.json，社区模块一行不改。
-  const littleNotesDir = () => dataDir('modules-data', 'little-notes')
-  const littleNotesSettings = () => littleNotes.settingsOf(getConfig().ext?.['little-notes'])
-  const littleNotesInstalled = () => ['index.mjs', 'index.js']
-    .some((name) => existsSync(join(dataDir('modules'), 'little-notes', name)))
-  const littleNotesOff = () => {
-    const c = getConfig()
-    if (c.modules?.['little-notes']?.enabled === false) return '小本本模块没加载'
-    if (littleNotesSettings().enabled === false) return '小本本功能没开'
-    if (!littleNotesInstalled()) return '小本本模块没装'
-    if (!mods?.has?.('little-notes')) return '小本本模块没在运行'
-    return ''
-  }
-  // 群名优先用 hub 缓存；取不到先用「群 后4位」，后台再 warm 一次（不阻塞 overview）。
-  const littleNotesWarming = new Set()
-  const littleNotesGroupLabel = (gid) => {
-    const cached = hub?.groupNames?.get?.(gid)
-    if (cached) return cached
-    if (gid && !littleNotesWarming.has(gid)) {
-      littleNotesWarming.add(gid)
-      try {
-        Promise.resolve(hub?.groupName?.(gid)).catch(() => {}).finally(() => littleNotesWarming.delete(gid))
-      } catch (error) {
-        littleNotesWarming.delete(gid)
-      }
-    }
-    return `群 ${String(gid).slice(-4)}`
-  }
-  const littleNotesNotebooks = (db) => littleNotes.notebookStats(db, {
-    ownerName: String(getConfig().ownerName || '主人'),
-    labelOf: littleNotesGroupLabel,
-  })
-  const littleNotesDefaultChatId = (db) => {
-    const owner = String(getConfig().ownerQQ || '')
-    if (owner) return `private:${owner}`
-    return Object.keys(db).find((id) => id.startsWith('private:')) || ''
-  }
-  const littleNotesInt = (value, fallback, min, max) => {
-    const n = Math.floor(Number(value))
-    if (!Number.isFinite(n)) return fallback
-    return Math.max(min, Math.min(max, n))
-  }
-  const littleNotesBool = (value) => value === true || value === '1' || value === 'true' || value === 'yes'
-
-  open('/app/little-notes/overview', async () => {
-    const off = littleNotesOff()
-    const settings = littleNotesSettings()
-    const { db, rev } = littleNotes.readState(littleNotesDir())
-    const notebooks = off ? [] : littleNotesNotebooks(db)
-    return {
-      ok: true,
-      enabled: !off,
-      moduleOff: Boolean(off),
-      ...(off ? { reason: off } : {}),
-      settings: {
-        maxPerChat: settings.maxPerChat,
-        nightlyTidy: settings.nightlyTidy !== false,
-        tidyHour: settings.tidyHour,
-        dueRemind: settings.dueRemind !== false,
-      },
-      notebooks,
-      total: notebooks.reduce((n, item) => n + item.count, 0),
-      rev,
-    }
-  })
-
-  open('/app/little-notes/notes', async (req) => {
-    const off = littleNotesOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const q = query(req)
-    const { db, rev } = littleNotes.readState(littleNotesDir())
-    const chatId = String(q.chatId || '').trim() || littleNotesDefaultChatId(db)
-    if (!chatId) return { ok: false, code: 400, message: '缺少 chatId' }
-    const offset = littleNotesInt(q.offset, 0, 0, Number.MAX_SAFE_INTEGER)
-    const { items, total } = littleNotes.listNotes(db, {
-      chatId,
-      keyword: String(q.q || '').trim(),
-      kind: String(q.kind || '').trim(),
-      about: String(q.about || '').trim(),
-      day: String(q.day || '').trim(),
-      includeDeleted: littleNotesBool(q.includeDeleted),
-      limit: littleNotesInt(q.limit, 40, 1, 100),
-      offset,
-    })
-    return { ok: true, items, total, hasMore: offset + items.length < total, rev }
-  })
-
-  const littleNotesWrite = (path, fn, { max = 30, bucket = 'little-notes:write' } = {}) => openWrite(path, fn, { max, bucket })
-  const littleNotesBody = async (req) => {
-    const b = await readBody(req)
-    return b && typeof b === 'object' ? b : {}
-  }
-  const littleNotesConflict = (db, chatId, id, rev) => {
-    const current = littleNotes.findEntry(db, chatId, id)
-    const item = current ? littleNotes.entryView(current, chatId) : undefined
-    return { ok: false, code: 409, message: '本子刚被别处改过', ...(item ? { item } : {}), rev }
-  }
-  const littleNotesEntryResult = (db, chatId, id, rev, patch = {}) => {
-    const current = littleNotes.findEntry(db, chatId, id)
-    return { ok: true, ...patch, rev, ...(current ? { item: littleNotes.entryView(current, chatId) } : {}) }
-  }
-
-  littleNotesWrite('/app/little-notes/add', async (req) => {
-    const off = littleNotesOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const b = await littleNotesBody(req)
-    const chatId = String(b.chatId || '').trim()
-    const text = String(b.text || '').trim()
-    if (!chatId) return { ok: false, code: 400, message: '缺少 chatId' }
-    if (!text) return { ok: false, code: 400, message: '内容是空的' }
-    const { db } = littleNotes.readState(littleNotesDir())
-    const out = littleNotes.addNote(db, { ...b, chatId, text }, { max: littleNotesSettings().maxPerChat })
-    if (!out) return { ok: false, code: 400, message: '内容是空的' }
-    const rev = littleNotes.writeDb(littleNotesDir(), db)
-    log.info(`[little-notes] App 记了一笔（${chatId}）`)
-    return { ok: true, entry: littleNotes.entryView(out.entry, chatId), rev, evicted: out.evicted }
-  }, { max: 20, bucket: 'little-notes:add' })
-
-  const littleNotesEntryWrite = (path, mutate, patchOf) => littleNotesWrite(path, async (req) => {
-    const off = littleNotesOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const b = await littleNotesBody(req)
-    const chatId = String(b.chatId || '').trim()
-    const id = String(b.id || '').trim()
-    if (!chatId || !id) return { ok: false, code: 400, message: '缺少 chatId 或 id' }
-    const { db, rev: currentRev } = littleNotes.readState(littleNotesDir())
-    const sentRev = b.rev === undefined || b.rev === null ? '' : String(b.rev)
-    if (sentRev && sentRev !== currentRev) return littleNotesConflict(db, chatId, id, currentRev)
-    const entry = mutate(db, chatId, id)
-    if (!entry) return { ok: false, code: 404, message: '没找到这条' }
-    const rev = littleNotes.writeDb(littleNotesDir(), db)
-    return littleNotesEntryResult(db, chatId, id, rev, patchOf ? patchOf(entry) : {})
-  })
-
-  littleNotesEntryWrite('/app/little-notes/delete', (db, chatId, id) => littleNotes.setDeleted(db, chatId, id, true), () => ({ gone: true }))
-  littleNotesEntryWrite('/app/little-notes/restore', (db, chatId, id) => littleNotes.setDeleted(db, chatId, id, false), () => ({ gone: false }))
-  littleNotesEntryWrite('/app/little-notes/pin', (db, chatId, id) => littleNotes.togglePin(db, chatId, id), (e) => ({ important: e.important === true }))
-  littleNotesEntryWrite('/app/little-notes/lock', (db, chatId, id) => littleNotes.toggleLock(db, chatId, id), (e) => ({ locked: e.locked === true }))
-
-  // ---------- 手机 App：OAS 联动（/open/app/oas/*）----------
-  // 数据层在 src/features/oas-app.js：读写扩展落盘的 alerts.jsonl / actions.jsonl / state.json。
-  // 实时状态和控制转给 oas-notify 扩展导出的函数；设置只写 ext.oas-notify 的白名单键。
-  const oasDir = () => dataDir('modules-data', 'oas-notify')
-  const oasExt = () => getConfig().ext?.['oas-notify'] || {}
-  const oasModule = () => use('oas-notify')
-  const oasInstalled = () => ['index.mjs', 'index.js']
-    .some((name) => existsSync(join(dataDir('modules'), 'oas-notify', name)))
-  const oasOff = () => {
-    const c = getConfig()
-    if (c.modules?.['oas-notify']?.enabled === false) return 'OAS 联动模块没加载'
-    if (oasModule()) return ''
-    if (!oasInstalled()) return 'OAS 联动模块没装'
-    return 'OAS 联动模块没在运行'
-  }
-  const oasSettings = () => oasApp.appSettingsOf(oasExt(), getConfig().ownerQQ)
-  const oasRev = () => oasApp.revOf(oasExt())
-  const oasPayload = () => ({
-    alerts: oasApp.normalizeAlerts(oasApp.readOasAlerts(oasDir())),
-    actions: oasApp.normalizeActions(oasApp.readOasActions(oasDir())),
-  })
-  // overview 与 stats 首屏并发；2 秒 TTL 避免把 /home/status 打两遍，也保证 3 秒内返回。
-  let oasStatusCache = { at: 0, p: null }
-  const oasStatusOnce = () => {
-    const mod = oasModule()
-    if (!mod?.status) return Promise.resolve(null)
-    if (oasStatusCache.p && Date.now() - oasStatusCache.at < 2000) return oasStatusCache.p
-    const p = Promise.resolve().then(() => mod.status(2500)).catch(() => null)
-    oasStatusCache = { at: Date.now(), p }
-    return p
-  }
-  // 实例状态不再在 RimBot 里重塑：OAS 的 /home/status 就是契约，原样透传。
-  // 之前在这里按字段白名单裁剪，导致 schedule/progress 新字段被悄悄丢掉。见 docs/INSTANCE-STATUS-DESIGN.md。
-  const oasCheckParams = async (mod, spec, params) => {
-    const p = params && typeof params === 'object' ? params : {}
-    const specParams = spec.params && typeof spec.params === 'object' ? spec.params : {}
-    const instances = Array.isArray(p.instances) ? p.instances.map(String).filter(Boolean) : []
-    if (specParams.instances && typeof mod.configList === 'function') {
-      let names
-      try {
-        names = await mod.configList()
-      } catch (error) {
-        return { ok: false, code: 400, message: `先确认实例名：查不到 OAS 实例列表（${error.message}）` }
-      }
-      if (specParams.instances === 'required' && !instances.length) {
-        return { ok: false, code: 400, message: '要操作哪个实例？', instances: names }
-      }
-      const bad = instances.filter((name) => !names.includes(name))
-      if (bad.length) return { ok: false, code: 400, message: `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`, instances: names }
-    }
-    if (specParams.task && !String(p.task || '').trim()) return { ok: false, code: 400, message: '要跑哪个任务？' }
-    if (specParams.script) {
-      const script = String(p.script || '').trim()
-      if (!script) return { ok: false, code: 400, message: '要执行哪个脚本？' }
-      if (!script.endsWith('.py') || script.startsWith('/') || /^[A-Za-z]:/.test(script) || script.includes('..') || /[\s;&|`$<>"'*?]/.test(script)) {
-        return { ok: false, code: 400, message: '脚本路径要相对 OAS 项目目录、以 .py 结尾，不能是绝对路径或含 ..' }
-      }
-    }
-    return null
-  }
-
-  open('/app/oas/overview', async () => {
-    const off = oasOff()
-    const now = Date.now()
-    if (off) {
-      return {
-        ok: true,
-        moduleOff: true,
-        reason: off,
-        mode: oasApp.modeOf(oasExt()),
-        settings: oasSettings(),
-        instances: [],
-        counts: {},
-        seq: { latest: 0, oldest: 0, lastAlertAt: 0 },
-        rev: oasRev(),
-        updatedAt: now,
-      }
-    }
-    const { alerts, actions } = oasPayload()
-    const mod = oasModule()
-    const status = await oasStatusOnce()
-    const backend = status?.backend && typeof status.backend === 'object'
-      ? { running: status.backend.running !== false, version: status.backend.version ? String(status.backend.version) : undefined, startedAt: Number(status.backend.startedAt) || undefined }
-      : { running: false }
-    return {
-      ok: true,
-      moduleOff: false,
-      ...(status && status.ok !== false ? {} : { reason: 'oas-offline' }),
-      mode: oasApp.modeOf(oasExt()),
-      settings: oasSettings(),
-      backend,
-      instances: Array.isArray(status?.instances)
-        ? (typeof mod?.applyInstancePolicy === 'function' ? mod.applyInstancePolicy(status.instances) : status.instances)
-        : [],
-      counts: oasApp.countsOf(alerts, actions, now),
-      seq: oasApp.seqOfAlerts(alerts),
-      rev: oasRev(),
-      updatedAt: now,
-    }
-  })
-
-  // 实例状态：原样透传 OAS /home/status（含 statusVersion/schedule/progress），
-  // RimBot 只做鉴权与远程可达，不改形状——App 直接消费 OAS 契约。
-  open('/app/oas/status', async () => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const status = await oasStatusOnce()
-    if (!status || status.ok === false) return { ok: false, reason: 'oas-offline', message: 'OAS 没连上' }
-    const mod = oasModule()
-    return typeof mod?.applyInstancePolicy === 'function' && Array.isArray(status.instances)
-      ? { ...status, instances: mod.applyInstancePolicy(status.instances) }
-      : status
-  })
-
-  open('/app/oas/alerts', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const q = query(req)
-    return {
-      ok: true,
-      ...oasApp.listAlerts(oasApp.applyBlacklist(
-        oasApp.readOasAlerts(oasDir()),
-        oasApp.readOasBlacklist(oasDir()),
-      ), {
-        after: q.after,
-        before: q.before,
-        limit: q.limit,
-        kind: q.kind,
-        instance: q.instance,
-        includeMuted: oasApp.boolOf(q.includeMuted),
-      }),
-    }
-  })
-
-  open('/app/oas/stats', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const q = query(req)
-    const { alerts, actions } = oasPayload()
-    const runs = oasApp.readRuns(oasExt().oasDir)
-    const status = await oasStatusOnce()
-    return oasApp.computeStats({
-      alerts,
-      actions,
-      runs: runs.rows,
-      runsUpdatedAt: runs.updatedAt,
-      days: q.days,
-      detail: q.detail || 'summary',
-      runsLimit: q.runs,
-      now: Date.now(),
-      timezone: (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai' } catch (error) { return 'Asia/Shanghai' } })(),
-      live: status,
-    })
-  })
-
-  openWrite('/app/oas/settings', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const b = await readBody(req)
-    const ext = oasExt()
-    const currentRev = oasApp.revOf(ext)
-    if (b.rev !== undefined && b.rev !== null && String(b.rev) && String(b.rev) !== currentRev) {
-      return { ok: false, code: 409, message: '设置刚在别处改过，已按新的显示', settings: oasSettings(), rev: currentRev }
-    }
-    const patch = {}
-    const changed = []
-    if (b.mode !== undefined) {
-      const mode = String(b.mode)
-      if (!oasApp.MAIN_MODES.has(mode)) return { ok: false, code: 400, message: 'mode 只能是 on / paused / off' }
-      if (mode !== oasApp.modeOf(ext)) { patch.mainMode = mode; changed.push('mode') }
-    }
-    for (const key of ['receiveEnabled', 'pushEnabled', 'chatEnabled', 'controlEnabled']) {
-      if (typeof b[key] === 'boolean') {
-        const nowOn = ext[key] !== false
-        if (b[key] !== nowOn) { patch[key] = b[key]; changed.push(key) }
-      }
-    }
-    if (b.routeMode !== undefined) {
-      const route = String(b.routeMode)
-      if (!oasApp.ROUTE_MODES.has(route)) return { ok: false, code: 400, message: 'routeMode 只能是 qq / app / both / split' }
-      if (route !== oasApp.settingsOf(ext).routeMode) { patch.routeMode = route; changed.push('routeMode') }
-    }
-    if (changed.length) {
-      const c = getConfig()
-      setConfig({ ...c, ext: { ...c.ext, 'oas-notify': { ...(c.ext?.['oas-notify'] || {}), ...patch } } })
-      log.info(`[oas] App 改了设置：${changed.join(', ')}`)
-    }
-    const next = oasExt()
-    return {
-      ok: true,
-      settings: oasApp.appSettingsOf(next, getConfig().ownerQQ),
-      mode: oasApp.modeOf(next),
-      rev: oasApp.revOf(next),
-      changed,
-      message: changed.length ? '已保存' : '没有改动',
-    }
-  }, { max: 20, bucket: 'oas:settings' })
-
-  openWrite('/app/oas/mute', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const mod = oasModule()
-    if (typeof mod?.muteAlert !== 'function') return { ok: false, message: 'OAS 联动模块没提供静音接口' }
-    const b = await readBody(req)
-    return mod.muteAlert({ seq: b.seq, scope: b.scope })
-  }, { max: 30, bucket: 'oas:mute' })
-
-  openWrite('/app/oas/unmute', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const mod = oasModule()
-    if (typeof mod?.unmuteAlert !== 'function') return { ok: false, message: 'OAS 联动模块没提供取消静音接口' }
-    const b = await readBody(req)
-    return mod.unmuteAlert({ id: b.id })
-  }, { max: 30, bucket: 'oas:mute' })
-
-  open('/app/oas/control/catalog', async () => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const mod = oasModule()
-    return { ok: true, actions: typeof mod?.catalog === 'function' ? mod.catalog() : [] }
-  })
-
-  // 控制：按风险限流；非 low 第一次回 needConfirm，App 自动带同一 requestId + token 再提交；
-  // requestId 60 秒幂等，弱网重试不会执行两次。执行结果一行一个实例。
-  const oasControlTokens = new Map()
-  const oasControlIdem = new Map()
-  openWrite('/app/oas/control', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    if (oasApp.settingsOf(oasExt()).controlEnabled === false) {
-      return { ok: false, code: 400, message: '控制命令已关闭，先在面板打开' }
-    }
-    const mod = oasModule()
-    const b = await readBody(req)
-    const action = String(b.action || '').trim()
-    const spec = (typeof mod?.catalog === 'function' ? mod.catalog() : []).find((x) => x.id === action)
-    if (!spec) return { ok: false, code: 400, message: '没有这个控制动作' }
-    if (spec.enabled === false) return { ok: false, code: 400, message: '这个动作在面板里关掉了' }
-    const risk = ['low', 'medium', 'high', 'extreme'].includes(String(spec.risk)) ? String(spec.risk) : 'high'
-    const now = Date.now()
-    for (const [key, hit] of oasControlIdem) if (now - hit.at > 60_000) oasControlIdem.delete(key)
-    for (const [key, hit] of oasControlTokens) if (hit.expiresAt < now) oasControlTokens.delete(key)
-    const requestId = String(b.requestId || '').trim()
-    // 幂等重放先于限流：App 重试同一 requestId 不该被算成新操作。
-    if (requestId && oasControlIdem.has(requestId)) return oasControlIdem.get(requestId).result
-    const params = b.params && typeof b.params === 'object' ? b.params : {}
-    if (risk === 'extreme' && b.acknowledgeRisk !== true) {
-      return { ok: false, code: 400, message: '这个操作要先确认风险（acknowledgeRisk）' }
-    }
-    const gate = openAllow('oas:control:' + risk, req, oasApp.RISK_LIMITS[risk] || 5)
-    if (!gate.ok) return { ok: false, code: 429, message: '操作太频繁，请稍后再试', retryAfter: gate.retryAfter }
-    if (risk !== 'low' && !b.confirm) {
-      const bad = await oasCheckParams(mod, spec, params)
-      if (bad) return bad
-      const token = String(Math.floor(100000 + Math.random() * 900000))
-      oasControlTokens.set(token, { action, paramsKey: JSON.stringify(params), requestId, expiresAt: now + 30_000 })
-      return { ok: true, needConfirm: true, token, expiresAt: now + 30_000, message: `要${spec.label || action}？30 秒内自动确认提交` }
-    }
-    if (risk !== 'low') {
-      const token = oasControlTokens.get(String(b.confirm))
-      if (!token || token.expiresAt < now) return { ok: false, code: 400, message: '确认凭证过期了，请重新操作' }
-      if (token.action !== action) return { ok: false, code: 400, message: '确认凭证和动作对不上' }
-      if (token.paramsKey !== JSON.stringify(params)) return { ok: false, code: 400, message: '确认凭证和参数对不上' }
-      if (requestId && token.requestId && token.requestId !== requestId) return { ok: false, code: 400, message: '确认凭证和请求对不上' }
-      oasControlTokens.delete(String(b.confirm))
-    }
-    if (typeof mod?.controlAction !== 'function') return { ok: false, message: 'OAS 联动模块没提供控制接口' }
-    const result = await mod.controlAction(action, params, { source: 'app', requestId })
-    if (requestId) oasControlIdem.set(requestId, { at: now, result })
-    return result
-  }, { max: 60, bucket: 'oas:control' })
-
-  open('/app/oas/actions', async (req) => {
-    const off = oasOff()
-    if (off) return { ok: false, moduleOff: true, message: off }
-    const q = query(req)
-    return {
-      ok: true,
-      ...oasApp.listActions(oasApp.readOasActions(oasDir()), {
-        after: q.after,
-        before: q.before,
-        limit: q.limit,
-      }),
-    }
-  })
-
-  // ---------- 手机端 App：七个只读聚合接口 ----------
-  // 全部走 open()：自动带 Bearer 鉴权与 skipHostCheck，鉴权失败是 HTTP 200 + {ok:false, code:401}。
-  // 这些是只读聚合；写操作只有 /open/send 和上面显式注册的 persona/backup 两个 openWrite。
-  //
-  // overview() 很贵（内部 await snowluma.running()，已连接时还会 get_login_info 5s 超时），
-  // 六个接口都要用它——App 首屏并发拉六个接口不能把 get_login_info 打六遍，所以加 2s TTL 缓存。
-  // 2 秒窗口对首屏够用，下拉刷新间隔必然 > 2s，不会读到明显陈旧的数据。
-  let ovCache = { at: 0, p: null }
-  const overviewOnce = () => {
-    if (ovCache.p && Date.now() - ovCache.at < 2000) return ovCache.p
-    ovCache = { at: Date.now(), p: overview().catch((e) => { ovCache = { at: 0, p: null }; throw e }) }
-    return ovCache.p
-  }
-  // 权限位只认三档，没设过的按默认「仅主人」——与 profilePermDefault 同口径。
-  const permLevel = (v) => (v === 'off' || v === 'owner' || v === 'all' ? v : 'owner')
-  const DOUYIN_APP_PERMS = [['douyinBrowse', 'browse'], ['douyinLike', 'like'], ['douyinComment', 'comment'], ['douyinShareOwner', 'shareOwner'], ['douyinDm', 'dm']]
-  const HEYBOX_APP_PERMS = [['heyboxBrowse', 'browse'], ['heyboxLike', 'like'], ['heyboxComment', 'comment'], ['heyboxPost', 'post']]
-  const appPerms = (perms, pairs) => Object.fromEntries(pairs.map(([k, out]) => [out, permLevel(perms[k])]))
-
-  open('/app/overview', async () => {
-    const o = await overviewOnce()
-    const m = o.mood || {}
-    const s = o.stats || {}
-    const b = o.outbox || {}
-    return {
-      ok: true,
-      mood: { value: m.value ?? 0, label: m.label ?? '', reason: m.reason ?? '', emotionTop: m.emotionTop ?? null },
-      outbox: { count: b.count ?? 0, oldestAt: b.oldestAt ?? 0 },
-      stats: { received: s.received ?? 0, sent: s.sent ?? 0, voice: s.voice ?? 0, stickers: s.stickers ?? 0, errors: s.errors ?? 0, day: s.day ?? '' },
-    }
-  })
-
-  open('/app/self', async () => {
-    const o = await overviewOnce()
-    const p = readPersona(o.persona?.current)
-    // 人格文件不存在时回空态错误，别抛——answer() 会把抛错转成 {ok:false,message}
-    if (!p) return { ok: false, message: '当前人格不存在' }
-    const body = String(p.body || '')
-    const mem = use('memory')?.stats?.()
-    return {
-      ok: true,
-      // 只回 App 用得上的字段；raw 是整份 md 原文（含 frontmatter），体积翻倍且用不上
-      persona: { id: p.id, name: p.name, tags: p.tags || [], chars: body.length, body },
-      prefs: { voiceEngine: o.config?.voice?.engine || 'auto' },
-      memory: { count: mem?.count ?? 0, lastConsolidate: o.memory?.lastConsolidate ?? 0 },
-    }
-  })
-
-  open('/app/memory', async () => {
-    const o = await overviewOnce()
-    const s = use('memory')?.stats?.() || {}
-    // archived 用 stats.outdated（= items.length - live.length）；不要调 memory.archived()，那个会 map 全部过期全文
-    return {
-      ok: true,
-      count: s.count ?? 0,
-      archived: s.outdated ?? 0,
-      auto: s.auto ?? 0,
-      events: s.events ?? 0,
-      lastConsolidate: o.memory?.lastConsolidate ?? 0,
-      vectorReady: Boolean(s.vectorReady),
-      vectorMode: s.vectorMode || '',
-      assoc: s.assoc ?? 0,
-    }
-  })
-
-  open('/app/expression', async () => {
-    const o = await overviewOnce()
-    const sg = o.song
-    // 生图状态只回答「现在能不能画」，不泄漏服务地址/密钥；enabled=false 时 reason 是面板同款人话。
-    const img = use('imagegen')
-    let imageEnabled = false
-    let imageReason = '生图模块没开'
-    if (img) {
-      try {
-        imageEnabled = Boolean(img.enabled?.())
-        imageReason = imageEnabled ? '' : String(img.notReadyReason?.() || '')
-      } catch (error) { imageReason = '' }
-    }
-    // 「模块没装/没启用」与「装了但 song.enabled=false」归一成同一个空态
-    return {
-      ok: true,
-      stickers: { count: o.stickers?.count ?? 0 },
-      song: {
-        enabled: Boolean(sg?.enabled),
-        ready: Boolean(sg?.ready),
-        current: sg?.current ?? null,
-        queue: Array.isArray(sg?.queue) ? sg.queue : [],
-      },
-      image: { enabled: imageEnabled, reason: imageReason },
-      voice: { edgeInstalled: Boolean(o.voice?.edgeInstalled) },
-    }
-  })
-
-  open('/app/platforms', async () => {
-    const o = await overviewOnce()
-    const perms = o.config?.profilePerms || {}
-    const hb = o.config?.heybox || {}
-    const q = o.qzoneSocial
-    // 抖音保存数 / 队列在扩展里：没装或没启用就都是 null，不拿 0 冒充。
-    let dy = null
-    try { dy = await use('douyin-save')?.stats?.() } catch (error) { log.debug('读抖音统计失败：', error.message) }
-    return {
-      ok: true,
-      qzone: { count: q?.count ?? 0, lastRun: q?.lastRun ?? 0, history: Array.isArray(q?.history) ? q.history : [], report: q?.report ?? null },
-      douyin: {
-        perms: appPerms(perms, DOUYIN_APP_PERMS),
-        todaySaved: dy?.todaySaved ?? null,
-        queue: dy?.queue ?? null,
-        queueAt: dy?.queueAt ?? null,
-      },
-      // 白名单取键：heybox 配置里有 cookie/cookieSet，展开会泄「cookie」字样
-      heybox: {
-        perms: appPerms(perms, HEYBOX_APP_PERMS),
-        enabled: Boolean(hb.enabled),
-        intervalHours: hb.intervalHours ?? 4,
-        maxRunsPerDay: hb.maxRunsPerDay ?? 6,
-        perRun: hb.perRun ?? 3,
-        likeDaily: hb.likeDaily ?? 10,
-        commentDaily: hb.commentDaily ?? 3,
-        maxPostsPerDay: hb.maxPostsPerDay ?? 3,
-      },
-    }
-  })
-
-  open('/app/system', async () => {
-    const o = await overviewOnce()
-    const c = o.config || {}
-    const list = o.modules || []
-    const g = c.group || {}
-    // 群列表照面板取法（client/client.js:2466）：白名单 ∪ 仅模块 ∪ 有覆盖设置 ∪ 被动记忆去重。
-    // 完全没留痕迹的群无法枚举，这是仓库本身的信息上限，不造。
-    const groupIds = [...new Set([
-      ...(c.allow?.groups || []),
-      ...(g.moduleOnlyGroups || []),
-      ...Object.keys(g.overrides || {}),
-      ...(c.memory?.passiveGroups || []),
-    ].map(String))]
-    const backups = listBackups()
-    const ep = o.onebot?.endpoint || {}
-    return {
-      ok: true,
-      // 只用 overview 里已剥掉 httpToken/wsToken 的两个键，再按面板口径脱敏
-      endpoint: redactTokens({ httpUrl: ep.httpUrl || '', wsUrl: ep.wsUrl || '' }),
-      modules: { total: list.length, running: list.filter((m) => m.running !== null).length },
-      backup: {
-        last: backups[0] ?? null,
-        count: backups.length,
-        // App 需要知道「现在在不在打包」；只回进度数字，不回文件名/路径/错误详情。
-        running: Boolean(backupJob?.running),
-        done: Number(backupJob?.done || 0),
-        total: Number(backupJob?.total || 0),
-      },
-      settings: {
-        privateWhitelist: (c.allow?.private || []).map(String),
-        groups: groupIds.map((id) => ({ id, mode: groupResponseMode(c, id) })),
-        memberFilter: { enabled: c.memberFilter?.enabled !== false, rules: Array.isArray(c.memberFilter?.rules) ? c.memberFilter.rules : [] },
-        dangerConfirm: c.security?.dangerConfirm !== false,
-      },
-    }
-  })
-
-  open('/app/logs', async (req) => {
-    const q = query(req)
-    // 上限钳到环形缓冲大小（logger RING=500），别让 limit=999999 把整个缓冲倒出来
-    const limit = Math.min(500, Math.max(1, Number(q.limit) || 300))
-    return { ok: true, entries: logger.recent(limit, { level: q.level || '', area: q.area || '' }) }
-  })
 
   // 模型：列出 DSH 里可用的模型，测一下哪个回得快
   route('/models', async (req) => {

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import {
   appSettingsOf, applyBlacklist, computeStats, countsOf, dayOf, listActions, listAlerts,
   modeOf, normalizeAction, parseRunsCsv, readRuns, revOf, seqOfAlerts, settingsOf, targetView,
-} from '../src/features/oas-app.js'
+} from '../extensions/oas-notify/lib/app-data.mjs'
 
 const NOW = new Date(2026, 11, 6, 12, 0, 0).getTime()
 const at = (hour, min = 0) => new Date(2026, 11, 6, hour, min, 0).getTime()

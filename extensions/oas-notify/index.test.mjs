@@ -11,6 +11,8 @@ import mod, {
   decideAlert,
   matchBlacklist,
   buildWatchAlert,
+  isDoneIdle,
+  buildDoneSummary,
   summarizeActions,
   parseControl,
   formatStatus,
@@ -23,7 +25,7 @@ const DEFAULTS = {
   receiveEnabled: true, pushEnabled: true,
   chatEnabled: true, controlEnabled: true, mode: 'direct', instances: '',
   dedupeSec: 120, mergeSec: 0, escalateCount: 3, quietFrom: '', quietTo: '',
-  watchSec: 60, watchRecover: true, memoryMode: 'daily', summaryAt: '23:50',
+  watchSec: 60, watchRecover: true, doneNotify: true, memoryMode: 'daily', summaryAt: '23:50',
   confirmControl: false, oascScript: '', oascShell: '', oasScript: '', oasShell: '', controlTimeoutSec: 60,
 }
 
@@ -326,6 +328,159 @@ test('applyWatch：第一次只建基线，第二次变化才发，恢复也发'
   await exp.applyWatch({ instances: [{ name: '御魂1', state: 'running', runningTask: 'Orochi' }] }, 3000)
   assert.equal(sent.length, 2)
   assert.match(sent[1].text, /恢复了/)
+})
+
+function fmtRun(ms) {
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:00`
+}
+
+test('isDoneIdle：跑完且下次在将来才算收工；buildDoneSummary 合成一条', () => {
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const next = {
+    state: 'running', runningTask: '', pending: 0,
+    nextRun: fmtRun(now + 13 * 3600_000), waitingNext: '', lastErrorAt: 0, at: now,
+  }
+  assert.equal(isDoneIdle(next, now), true)
+  assert.equal(isDoneIdle({ ...next, runningTask: 'RealmRaid' }, now), false)
+  assert.equal(isDoneIdle({ ...next, pending: 1 }, now), false)
+  assert.equal(isDoneIdle({ ...next, lastErrorAt: now - 60_000 }, now), false)
+  assert.equal(isDoneIdle({ ...next, nextRun: fmtRun(now + 10 * 60_000) }, now), false)
+
+  const summary = buildDoneSummary({
+    御魂1: { nextRun: '2026-12-10 09:05:00' },
+    大号早起: { nextRun: '2026-12-10 09:05:00' },
+  }, now)
+  assert.ok(summary)
+  assert.equal(summary.done, true)
+  assert.equal(summary.kind, 'info')
+  assert.match(summary.content, /今天的任务都做完了/)
+  assert.match(summary.content, /御魂1/)
+  assert.match(summary.content, /大号早起/)
+  assert.match(summary.content, /下次/)
+  assert.equal(buildDoneSummary({}, now), null)
+})
+
+test('applyWatch：跑完任务后连续两次空闲才推完成，split 也推 QQ', async () => {
+  const host = makeHost({ settings: { watchSec: 0, routeMode: 'split' } })
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const tomorrow = fmtRun(now + 13 * 3600_000)
+  const base = {
+    name: '御魂1', state: 'running', runningTask: 'Exploration', nextRun: tomorrow,
+    schedule: { pending: [], waiting: [{ name: 'Restart', next_run: tomorrow }] },
+  }
+  await host.exp.applyWatch({ instances: [base] }, now, { down: false })
+  assert.equal(host.sent.length, 0)
+  await host.exp.applyWatch({ instances: [{ ...base, runningTask: null }] }, now + 60_000, { down: false })
+  assert.equal(host.sent.length, 0, '第一次空闲只记候选')
+  await host.exp.applyWatch({ instances: [{ ...base, runningTask: null }] }, now + 120_000, { down: false })
+  assert.equal(host.sent.length, 0, '确认收工后还要再等一个窗口')
+  await host.exp.applyWatch({ instances: [{ ...base, runningTask: null }] }, now + 180_000, { down: false })
+  assert.equal(host.sent.length, 1, '稳定空闲后推一条')
+  assert.match(host.sent[0].text, /今天的任务都做完了/)
+  assert.match(host.sent[0].text, /御魂1/)
+  await host.exp.applyWatch({ instances: [{ ...base, runningTask: null }] }, now + 240_000, { down: false })
+  assert.equal(host.sent.length, 1, '不重复推')
+})
+
+test('applyWatch：多个实例先后空闲，只在最后一个结束后推一条汇总', async () => {
+  const host = makeHost({ settings: { watchSec: 0, routeMode: 'split' } })
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const tomorrow = fmtRun(now + 13 * 3600_000)
+  const a = {
+    name: '大号早起', state: 'running', runningTask: 'Exploration', nextRun: tomorrow,
+    schedule: { pending: [], waiting: [{ name: 'Restart', next_run: tomorrow }] },
+  }
+  const b = { ...a, name: '小号早起', runningTask: 'RealmRaid' }
+  await host.exp.applyWatch({ instances: [a, b] }, now, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 60_000, { down: false })
+  assert.equal(host.sent.length, 0)
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 120_000, { down: false })
+  assert.equal(host.sent.length, 0, '还有一个在跑，不推')
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, runningTask: null }] }, now + 180_000, { down: false })
+  assert.equal(host.sent.length, 0, '最后一个也要等确认')
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, runningTask: null }] }, now + 240_000, { down: false })
+  assert.equal(host.sent.length, 0, '最后确认后还要再等一个窗口')
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, runningTask: null }] }, now + 300_000, { down: false })
+  assert.equal(host.sent.length, 1, '全部稳定空闲后只推一条')
+  assert.match(host.sent[0].text, /大号早起/)
+  assert.match(host.sent[0].text, /小号早起/)
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, runningTask: null }] }, now + 360_000, { down: false })
+  assert.equal(host.sent.length, 1, '不重复推')
+})
+
+test('applyWatch：今天晚些还有排期的实例会推迟汇总', async () => {
+  const host = makeHost({ settings: { watchSec: 0, routeMode: 'split' } })
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const todayLater = fmtRun(now + 2 * 3600_000)
+  const tomorrow = fmtRun(now + 13 * 3600_000)
+  const a = {
+    name: '大号早起', state: 'running', runningTask: 'Exploration', nextRun: tomorrow,
+    schedule: { pending: [], waiting: [{ name: 'Restart', next_run: tomorrow }] },
+  }
+  const b = {
+    name: '小号早起', state: 'inactive', runningTask: '', nextRun: todayLater,
+    schedule: { pending: [], waiting: [{ name: 'RealmRaid', next_run: todayLater }] },
+  }
+  await host.exp.applyWatch({ instances: [a, b] }, now, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 60_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 120_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 180_000, { down: false })
+  assert.equal(host.sent.length, 0, '小号今天还有排期，先不报全部完成')
+
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, state: 'running', runningTask: 'RealmRaid' }] }, now + 240_000, { down: false })
+  const bDone = {
+    ...b, state: 'running', runningTask: null, nextRun: tomorrow,
+    schedule: { pending: [], waiting: [{ name: 'Restart', next_run: tomorrow }] },
+  }
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, bDone] }, now + 300_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, bDone] }, now + 360_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, bDone] }, now + 420_000, { down: false })
+  assert.equal(host.sent.length, 1, '两个都跑完后只推一条')
+  assert.match(host.sent[0].text, /大号早起/)
+  assert.match(host.sent[0].text, /小号早起/)
+})
+
+test('applyWatch：排期过了还没跑就不无限等', async () => {
+  const host = makeHost({ settings: { watchSec: 0, routeMode: 'split' } })
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const todayLater = fmtRun(now + 30 * 60_000)
+  const tomorrow = fmtRun(now + 13 * 3600_000)
+  const a = {
+    name: '大号早起', state: 'running', runningTask: 'Exploration', nextRun: tomorrow,
+    schedule: { pending: [], waiting: [{ name: 'Restart', next_run: tomorrow }] },
+  }
+  const b = {
+    name: '小号早起', state: 'inactive', runningTask: '', nextRun: todayLater,
+    schedule: { pending: [], waiting: [{ name: 'RealmRaid', next_run: todayLater }] },
+  }
+  await host.exp.applyWatch({ instances: [a, b] }, now, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 60_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 120_000, { down: false })
+  assert.equal(host.sent.length, 0)
+  // 排期时间已过，小号仍没跑、也没有到期任务：放弃这条计划，别再无限等。
+  const bMissed = { ...b, nextRun: '', schedule: { pending: [], waiting: [] } }
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, bMissed] }, now + 2 * 3600_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, bMissed] }, now + 2 * 3600_000 + 60_000, { down: false })
+  assert.equal(host.sent.length, 1, '计划过时后不再无限等')
+  assert.match(host.sent[0].text, /大号早起/)
+})
+
+test('applyWatch：有实例异常结束时不推全部完成汇总', async () => {
+  const host = makeHost({ settings: { watchSec: 0, routeMode: 'split' } })
+  const now = new Date(2026, 11, 9, 20, 0, 0).getTime()
+  const tomorrow = fmtRun(now + 13 * 3600_000)
+  const a = {
+    name: '大号早起', state: 'running', runningTask: 'Exploration', nextRun: tomorrow,
+    schedule: { pending: [], waiting: [] },
+  }
+  const b = { ...a, name: '小号早起', runningTask: 'RealmRaid' }
+  await host.exp.applyWatch({ instances: [a, b] }, now, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 60_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, b] }, now + 120_000, { down: false })
+  await host.exp.applyWatch({ instances: [{ ...a, runningTask: null }, { ...b, runningTask: null, state: 'warning' }] }, now + 180_000, { down: false })
+  assert.equal(host.sent.length, 0, '有异常时不报全部完成')
 })
 
 test('tickWatch：OAS 连不上时指数退避，不会每 30s 重试', async () => {

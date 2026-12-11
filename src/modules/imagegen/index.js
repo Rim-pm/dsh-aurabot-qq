@@ -119,19 +119,8 @@ export default {
     api.route('/image/gallery', async (req) => ({ ...galleryPage(req), dir: dataDir('imagegen') }))
     api.route('/image/gallery/image', async (req, res) => galleryImage(req, res))
 
-    // 手机 App 远端只读：access:'open' 的语义是「模块自己验凭据」，宿主不再按本机闸拦。
-    // 只新增，不改旧面板路由——面板同源调用不带 Bearer，旧路由继续只许本机。
-    const appAuthed = (req) => api.core.bridge?.authorized?.(req) === true
-    const APP_401 = { ok: false, code: 401, message: '密钥不对（请求头 Authorization: Bearer 密钥）' }
-    api.route('/open/app/gallery', async (req) => {
-      if (!appAuthed(req)) return APP_401
-      return galleryPage(req)
-    }, { access: 'open' })
-    api.route('/open/app/gallery/image', async (req, res) => {
-      // 图片失败 App 只表现为图裂；这里用 HTTP 401 空体，与 JSON 的 {ok:false,code:401} 语义一致。
-      if (!appAuthed(req)) return api.core.http.send(res, 401, '')
-      return galleryImage(req, res, true)
-    }, { access: 'open' })
+    api.openRoute?.('/gallery', async (req) => galleryPage(req))
+    api.openRoute?.('/gallery/image', async (req, res) => galleryImage(req, res, true), { binary: true })
     api.route('/image/gallery/delete', async (req) => {
       const b = await api.core.http.body(req).catch(() => ({}))
       return removePainting(String((b && b.file) || ''))
@@ -140,22 +129,7 @@ export default {
 
     // 手机 App 生图 / 重画（写）：画完只存进图库并回文件名，不往 QQ 发（远端误发的代价太大）。
     // 重画 = 带一张参考图（base64 / data URL），与工具里的 image 参数同一路。
-    const drawHits = new Map()
-    const drawAllow = (req, max = 3) => {
-      const key = String(req?.socket?.remoteAddress || req?.connection?.remoteAddress || 'local')
-      const now = Date.now()
-      const list = (drawHits.get(key) || []).filter((t) => now - t < 60_000)
-      if (list.length >= max) { drawHits.set(key, list); return false }
-      list.push(now)
-      drawHits.set(key, list)
-      return true
-    }
-    api.route('/open/app/image/draw', async (req) => {
-      if (!appAuthed(req)) return APP_401
-      if (req.method !== 'POST' || !/^application\/json(?:\s*;|$)/i.test(String(req.headers?.['content-type'] || ''))) {
-        return { ok: false, code: 400, message: '需要 POST JSON 请求' }
-      }
-      if (!drawAllow(req)) return { ok: false, code: 429, message: '画得太频繁，请稍后再试' }
+    api.openRoute?.('/image/draw', async (req) => {
       const b = await api.core.http.body(req).catch(() => ({}))
       const prompt = String(b?.prompt || '').trim()
       if (!prompt) return { ok: false, code: 400, message: '要画什么？' }
@@ -191,7 +165,7 @@ export default {
         items: files.map((file) => ({ file, url: `/open/app/gallery/image?file=${encodeURIComponent(file)}` })),
         message: files.length > 1 ? `画好了 ${files.length} 张` : '画好了',
       }
-    }, { access: 'open' })
+    }, { write: true, json: true, max: 3, bucket: 'imagegen:draw', rateMessage: '画得太频繁，请稍后再试' })
 
     // 生图模块开着就把工具挂上；「没开启 / 没填地址 / Codex 没登录」在执行时再如实提示。
     // 不能按登录状态决定挂不挂：Codex 订阅常是「先开会话、后登录」，那样工具会缺失（unknown tool）。

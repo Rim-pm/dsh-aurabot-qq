@@ -17,6 +17,7 @@ import { registerSecretField } from './config.js'
 import { defineTool } from '../tools/tools.js'
 import { selfName, personaScope, personaNow } from '../persona/personas.js'
 import { PERSONA_MEMORY_MODULE } from './persona-memory-bridge.js'
+import { createOpenAppKit } from '../open-app/kit.js'
 
 /** 扩展接口版本：只加不改。哪天不得不改已有的东西才升到 2，并在更新说明里写清楚怎么迁移。 */
 export const API_VERSION = 1
@@ -37,6 +38,10 @@ const STABLE_ROUTES = new Set(['pet', 'douyin', 'heybox', 'group-admin'])
 // 远端无密钥就能读写 /memories、/sticker/delete。桌宠是唯一例外：它有 x-pet-token + Host 闸，
 // 远端客户端（host.json 里的 publicBaseUrl）是文档写明的正当用法。
 const OPEN_MODULES = new Set(['pet'])
+const RESERVED_OPEN_NAMESPACES = new Set([
+  'overview', 'self', 'memory', 'memories', 'expression', 'platforms', 'system', 'logs',
+  'persona', 'backup', 'stickers', 'sticker', 'gallery', 'image', 'little-notes',
+])
 
 export const userDir = () => dataDir('modules')
 
@@ -493,7 +498,8 @@ function governScopedCall(core, id, name, args, log) {
  */
 export function scopeCoreForModule(core, id, setCoreConfig, compat = null) {
   if (!core || !core.hub || typeof core.hub.subagentFor !== 'function') {
-    return setCoreConfig ? { ...core, setConfig: setCoreConfig } : core || {}
+    const { openApp, ...scoped } = core || {}
+    return setCoreConfig ? { ...scoped, setConfig: setCoreConfig } : scoped
   }
   const obLog = outboundLogOf(core)
   const scopedHub = {}
@@ -529,9 +535,16 @@ export function scopeCoreForModule(core, id, setCoreConfig, compat = null) {
       if (key === 'personaMemoryBridge') return id === PERSONA_MEMORY_MODULE ? compat?.personaMemoryBridge : undefined
       // 出站治理服务不下发给模块：模块能拿到原始 svc 就能自己填 moduleId 冒充别人，
       // 也会绕过 api.proactive 的身份绑定。模块只能走 api.proactive（见 makeApi）。
-      if (key === 'outbound') return undefined
+      // 开放接口底座留给宿主，模块只能用带命名空间校验的 api.openRoute。
+      if (key === 'outbound' || key === 'openApp') return undefined
       return Reflect.get(target, key, recv)
     },
+    has: (target, key) => key !== 'openApp' && Reflect.has(target, key),
+    ownKeys: (target) => Reflect.ownKeys(target).filter((key) => key !== 'openApp'),
+    getOwnPropertyDescriptor: (target, key) => key === 'openApp' ? undefined : Reflect.getOwnPropertyDescriptor(target, key),
+    defineProperty: (target, key, desc) => key !== 'openApp' && Reflect.defineProperty(target, key, desc),
+    deleteProperty: (target, key) => key !== 'openApp' && Reflect.deleteProperty(target, key),
+    preventExtensions() { return false }, // 底座所在的属性必须保持可从 Proxy 的枚举中隐藏。
     getPrototypeOf() { return null }, // 摸原型拿回原始 hub 的路也堵死（三审 #177）
   })
 }
@@ -542,6 +555,7 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
   const live = new Map() // id → 运行中的模块（见 start）
   const errors = new Map() // id → { message, at }  启动失败 / 加载失败
   const routes = new Map() // 完整路径 → { id, handler }
+  let fallbackOpenAppKit
   const listeners = new Map() // 事件名 → [{ id, fn }]
   const asyncContextWarned = new Set() // 已经提醒过「context 钩子返回 Promise」的模块 id
   const revisions = new Map() // id → 停止次数，取消在途 import
@@ -693,6 +707,35 @@ export function createModules({ ctx, core, getConfig, setConfig, logger, version
         const route = { id, handler: guard(`接口 ${path}`, handler), access }
         routes.set(full, route)
         return track(() => { if (routes.get(full) === route) routes.delete(full) })
+      },
+      openRoute: (subpath, handler, options = {}) => {
+        if (!active()) return () => {}
+        if (typeof subpath !== 'string') throw new Error('开放接口子路径必须是字符串')
+        const normSubpath = '/' + subpath.trim().replace(/^\/+|\/+$/g, '')
+        // WHATWG URL 会折叠点路径段及反斜杠，注册路径要和请求路径的解释一致。
+        if (normSubpath === '/' || normSubpath.startsWith('/open/app') || /\.\.|[?#\s\\]/.test(normSubpath)
+          || /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(normSubpath)) {
+          throw new Error(`开放接口子路径不合法：${normSubpath}`)
+        }
+        let full = '/aurabot/api/open/app'
+        if (!routesAtRoot(id)) {
+          const ns = String(def.openNamespace || id).trim()
+          if (!/^[a-z0-9-]+$/.test(ns)) throw new Error(`开放接口命名空间不合法：${ns}`)
+          if (RESERVED_OPEN_NAMESPACES.has(ns)) throw new Error(`开放接口命名空间已保留：${ns}`)
+          full += '/' + ns
+        }
+        full += normSubpath
+        const cur = routes.get(full)
+        if (cur && cur.id !== id && live.has(cur.id)) throw new Error(`接口 ${full} 已经被模块「${cur.id}」占了`)
+        const kit = core.openApp ?? (fallbackOpenAppKit ??= createOpenAppKit({
+          getBridge: () => core.bridge, getConfig, readBody: core.http?.body, send: core.http?.send,
+          route: () => () => {},
+        }))
+        const bucket = options.bucket || `${id}:${normSubpath}`
+        const guarded = kit.guard(handler, { ...options, bucket })
+        const recRoute = { id, handler: guard(`开放接口 ${full}`, guarded), access: 'open' }
+        routes.set(full, recRoute)
+        return track(() => { if (routes.get(full) === recRoute) routes.delete(full) })
       },
       onDispose: (fn) => track(fn),
       // ---- 常用操作的捷径（都是 core 里的东西包了一层）----
