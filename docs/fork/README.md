@@ -12,6 +12,7 @@
 | [OAS-INTEGRATION.md](OAS-INTEGRATION.md) | OAS × RimBot 联动方案（`oas-notify`、记忆防火墙、主动观察与控制边界） | 现行方案 |
 | [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/open/app/oas/status`） | 方案定稿 |
 | [FAILURE-RECOVERY.md](FAILURE-RECOVERY.md) | 网关抖动 / 模型故障 / 重启场景下的暂存与补处理机制梳理 | 现行梳理 |
+| [BILI-GZR-V2-PLAN.md](BILI-GZR-V2-PLAN.md) | `bili-gzr` v2.0 彻底解耦与社区规范重构方案（替代 `bili-observer`） | 方案定稿（待实施） |
 | [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
 | [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
 | [POLISH-BACKLOG.md](POLISH-BACKLOG.md) | 后续模块打磨、社区市场发布与上游差量收敛待办台账 | 规划台账 |
