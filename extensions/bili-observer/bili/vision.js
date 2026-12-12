@@ -5,140 +5,16 @@ const __lib = globalThis.aurabot.lib // 插件内部源码（复制出来后靠�
 // 没开开关 / 没 ffmpeg / 没 cid / 流地址取不到 / 没有能看图的模型（聊天模型看不见、也没配识图模型）时跳过，
 // 不影响原来「标题 + 简介 + 字幕 + 热评」的文本流程。
 
-import { spawn } from 'node:child_process'
-import { UA } from './api.js'
-const { askModel, canSeeImages, canUnderstandImages } = __lib('core/llm.js')
+const { canSeeImages, canUnderstandImages } = __lib('core/llm.js')
 const { findFfmpeg } = __lib('core/img.js')
 const { assertPublicUrl } = __lib('core/net.js')
+const {
+  frameTimes, pickVideoStream, hasProxy, withoutProxy, frameArgs, grabFrame, describeFrames,
+} = __lib('modules/video-understand/bili.js')
 
-// ffmpeg 的查找已经抽到 core/img.js（生图那边也要用），这里保留导出，老的引用不受影响
-export { findFfmpeg }
-
-/** 抽帧时间点（秒）：跳过开头结尾各 5%，中间均匀铺开。 */
-export function frameTimes(durationSec, count) {
-  const d = Number(durationSec) || 0
-  if (!Number.isFinite(d) || !(d > 0)) return []
-  const n = Math.max(1, Math.min(12, Math.round(Number(count) || 6)))
-  const out = []
-  for (let i = 0; i < n; i++) {
-    const p = n === 1 ? 0.5 : 0.05 + (0.9 * i) / (n - 1)
-    out.push(Math.min(Math.max(0, Math.round(d * p)), Math.max(0, Math.floor(d) - 1)))
-  }
-  return [...new Set(out)]
-}
-
-/** 挑一路流来抽帧：优先 H.264（兼容性最好）、短边不低于 480、带宽最低的那路。 */
-export function pickVideoStream(list = []) {
-  const ok = (list || []).filter((v) => v && v.baseUrl)
-  if (!ok.length) return null
-  const avc = ok.filter((v) => /^avc/i.test(String(v.codecs || '')))
-  const pool = avc.length ? avc : ok
-  const decent = pool.filter((v) => Math.min(Number(v.width) || 0, Number(v.height) || 0) >= 480)
-  return (decent.length ? decent : pool).slice().sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))[0] || null
-}
-
-// ffmpeg 默认会读 HTTP_PROXY / HTTPS_PROXY 走系统代理。白名单里少了 httpproxy 时，
-// ffmpeg 直接报「Protocol 'httpproxy' not on whitelist」打不开输入 —— 一个字节都抽不到。
-const PROTOCOLS = 'http,https,tcp,tls,crypto,httpproxy'
-
-const PROXY_KEY = /^(https?|all|no)_proxy$/i
-
-/** 环境变量里有没有代理设置（ffmpeg 会自动用它）。 */
-export function hasProxy(env = process.env) {
-  return Object.keys(env || {}).some((k) => PROXY_KEY.test(k))
-}
-
-/** 复制一份去掉代理的环境变量：系统代理连不上 CDN 时直连重试。 */
-export function withoutProxy(env = process.env) {
-  const out = {}
-  for (const [k, v] of Object.entries(env || {})) if (!PROXY_KEY.test(k)) out[k] = v
-  return out
-}
-
-/** 抽一帧的 ffmpeg 参数。 */
-export function frameArgs(url, at, { width = 512, timeoutMs = 15000 } = {}) {
-  return [
-    '-hide_banner', '-loglevel', 'error', '-nostdin',
-    // B 站 CDN 要 Referer，否则 403
-    '-headers', `Referer: https://www.bilibili.com/\r\nUser-Agent: ${UA}\r\n`,
-    '-rw_timeout', String(timeoutMs * 1000),
-    '-protocol_whitelist', PROTOCOLS,
-    '-ss', String(at), '-i', url,
-    '-frames:v', '1', '-an', '-vf', `scale=${width}:-2`,
-    '-q:v', '3', '-f', 'image2', '-c:v', 'mjpeg', 'pipe:1',
-  ]
-}
-
-const shortErr = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 300)
-
-/** 抽一次帧。返回 { buf, timedOut, stderr }，不抛。 */
-function grabOnce(spawnImpl, ffmpeg, url, at, { width, timeoutMs, maxBytes, env }) {
-  return new Promise((resolve) => {
-    let settled = false
-    let timer
-    let timedOut = false
-    let stderr = ''
-    const finish = (buf) => { if (!settled) { settled = true; clearTimeout(timer); resolve({ buf, timedOut, stderr }) } }
-    let proc
-    try {
-      proc = spawnImpl(ffmpeg, frameArgs(url, at, { width, timeoutMs }), { windowsHide: true, ...(env ? { env } : {}) })
-    } catch (error) {
-      return finish(null)
-    }
-    const out = []
-    let bytes = 0
-    const stop = () => { try { proc.kill() } catch (error) {} finish(null) }
-    timer = setTimeout(() => { timedOut = true; stop() }, timeoutMs)
-    proc.stdout.on('data', (d) => {
-      if (settled) return
-      bytes += d.length
-      if (bytes > maxBytes) return stop()
-      out.push(d)
-    })
-    // stderr 只留最后一小段：失败原因（403 / 白名单 / 连不上）要能进日志
-    proc.stderr.on('data', (d) => { stderr = (stderr + String(d)).slice(-800) })
-    proc.on('error', () => { clearTimeout(timer); finish(null) })
-    proc.on('close', (code) => {
-      clearTimeout(timer)
-      const buf = Buffer.concat(out)
-      finish(code === 0 && buf.length > 500 && buf[0] === 0xff && buf[1] === 0xd8 ? buf : null)
-    })
-  })
-}
-
-/**
- * 从流里抽一帧（JPEG）。失败返回 null，不抛。
- * 设了系统代理但代理连不上 B 站 CDN 时，没超时就直连再试一次（代理走不通很常见，直连多半能行）。
- */
-export async function grabFrame(ffmpeg, url, at, { width = 512, timeoutMs = 15000, maxBytes = 2 * 1024 * 1024, log = null, env = process.env, spawnImpl = spawn } = {}) {
-  const first = await grabOnce(spawnImpl, ffmpeg, url, at, { width, timeoutMs, maxBytes, env })
-  if (first.buf) return first.buf
-  if (!first.timedOut && hasProxy(env)) {
-    const second = await grabOnce(spawnImpl, ffmpeg, url, at, { width, timeoutMs, maxBytes, env: withoutProxy(env) })
-    if (second.buf) return second.buf
-    log?.debug?.('抽帧失败（直连也失败）：', shortErr(second.stderr) || '没有输出')
-    return null
-  }
-  log?.debug?.('抽帧失败：', shortErr(first.stderr) || '没有输出')
-  return null
-}
-
-const SYSTEM = '你在看一个视频的若干张截图。只写画面上确实能看到的东西：场景、人物、物体、动作、画面里的文字 / 字幕条 / 贴纸。不要猜剧情，不要编造没出现的内容，不要发表感想。用 3~6 句中文写。'
-
-/** 把几帧交给视觉模型，换一段画面描述。model 传了就只看这个模型（刷 B 站单独选的模型）；prompt/maxTokens 为可选覆盖（video-understand 模块复用），不传时行为不变。 */
-export async function describeFrames(dsh, { info, frames, cfg, model, prompt, maxTokens }) {
-  const images = frames.map((f) => ({ data: f.toString('base64'), mediaType: 'image/jpeg' }))
-  const text = await askModel(dsh, {
-    cfg,
-    module: 'bili-vision',
-    ...(model && model.provider && model.model ? { model } : {}),
-    system: SYSTEM,
-    text: prompt || `这些截图来自视频《${info.title}》（UP主 ${info.author || '?'}，时长 ${Math.round(Number(info.duration) || 0)} 秒），按时间先后排列，大致分布在全片 5%~95% 的位置。\n把它们当成「我看到了什么」如实记下来。`,
-    images,
-    maxTokens: maxTokens || 1000,
-    temperature: 0.3,
-  })
-  return String(text || '').trim()
+// 抽帧与画面描述工具已经与 video-understand/bili.js 共享；这里保留导出，原有引用不受影响
+export {
+  findFfmpeg, frameTimes, pickVideoStream, hasProxy, withoutProxy, frameArgs, grabFrame, describeFrames,
 }
 
 /** 面板用：开关 + ffmpeg 找到了没。 */

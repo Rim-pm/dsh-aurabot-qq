@@ -11,9 +11,9 @@ const __lib = globalThis.aurabot.lib // 插件内部源码（复制出来后靠�
 
 const { dataDir, readJson, writeJson } = __lib('core/store.js')
 const { inHourWindow } = __lib('core/time-window.js')
+const { cleanExamples } = __lib('core/examples.js')
 import { createBiliApi, UA } from './api.js'
 import { createJudge, formatSummary, formatDigest, pickImages } from './judge.js'
-import { cleanExamples } from './examples.js'
 
 const FILE = () => dataDir('bili-subs.json')
 const MAX_SUBS = 50

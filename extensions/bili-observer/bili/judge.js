@@ -1,3 +1,4 @@
+const __lib = globalThis.aurabot.lib // 插件内部源码（复制出来后靠它找到插件里的文件）
 // 新动态的 AI 过滤：先问一次模型「这条要不要推、怎么讲给主人听」。
 //
 // 只在游标判定「是新的」之后才调用，所以调用次数跟着发帖量走，跟轮询频率无关。
@@ -7,7 +8,7 @@
 // 这里只管「判断 + 摘要」，不认识 B 站接口，也不发消息：方便单测，也避免和 dynamics.js 绕成环。
 
 import { UA, sniffImageType } from './api.js'
-import { exampleLines } from './examples.js'
+const { exampleLines } = __lib('core/examples.js')
 
 const TITLE_MAX = 24
 const POINT_MAX = 70

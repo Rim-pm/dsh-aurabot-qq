@@ -1,16 +1,16 @@
 // B站订阅在扩展面板上的接线：接口注册了没、工具是不是只有主人能用、配置项在不在。不访问真实 B 站。
 // 模块已经搬进 extensions/bili-observer，这里用和 core/modules.js 一样的 api 面（tool/every/route/...）装它。
-import './helpers/bili-lib.js'
+import '../helpers/bili-lib.js'
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import biliModule from '../extensions/bili-observer/index.mjs'
-import { normalize } from '../src/core/config.js'
-import { createBili } from '../extensions/bili-observer/bili/duty.js'
+import biliModule from '../../extensions/bili-observer/index.mjs'
+import { normalize } from '../../src/core/config.js'
+import { createBili } from '../../extensions/bili-observer/bili/duty.js'
 
-const EXT = join(import.meta.dirname, '..', 'extensions', 'bili-observer')
+const EXT = join(import.meta.dirname, '..', '..', 'extensions', 'bili-observer')
 
 before(() => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-panel-'))
@@ -221,10 +221,11 @@ test('只要订阅：只剩三个订阅工具，看视频 / 截图 / 改资料�
   assert.equal(builders.length, 1, '改头像 / 签名的那个工具块整个删掉了')
 })
 
-test('扩展：bili/ 下的源码文件都在，且 index.mjs 引的那两个真实存在', () => {
-  for (const f of ['bili/seen.js', 'bili/report.js', 'bili/duty.js', 'bili/dynamics.js', 'bili/examples.js']) {
+test('扩展：bili/ 下的源码文件都在，且不再保留重复的 bili/examples.js', () => {
+  for (const f of ['bili/seen.js', 'bili/report.js', 'bili/duty.js', 'bili/dynamics.js']) {
     assert.ok(existsSync(join(EXT, f)), `扩展里缺 ${f}`)
   }
+  assert.equal(existsSync(join(EXT, 'bili/examples.js')), false, 'examples.js 已收归 src/core/examples.js 单份维护')
   const src = readFileSync(join(EXT, 'index.mjs'), 'utf8')
   assert.ok(src.includes("from './bili/duty.js'"), 'index.mjs 要引扩展自己的 duty.js')
   assert.ok(src.includes("from './bili/dynamics.js'"), 'index.mjs 要引扩展自己的 dynamics.js')

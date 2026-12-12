@@ -22,6 +22,7 @@ before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-observer-'))
   const base = new URL('../../src/', import.meta.url)
   const libs = {
+    'core/examples.js': await import(new URL('core/examples.js', base)),
     'core/store.js': await import(new URL('core/store.js', base)),
     'core/config.js': await import(new URL('core/config.js', base)),
     'core/llm.js': await import(new URL('core/llm.js', base)),
@@ -32,6 +33,7 @@ before(async () => {
     'chat/reply.js': await import(new URL('chat/reply.js', base)),
     'chat/session-backoff.js': await import(new URL('chat/session-backoff.js', base)),
     'tools/tools.js': await import(new URL('tools/tools.js', base)),
+    'modules/video-understand/bili.js': await import(new URL('modules/video-understand/bili.js', base)),
   }
   globalThis.aurabot = {
     lib: (key) => {
@@ -43,7 +45,7 @@ before(async () => {
   api = await import(here('api.js'))
   dynamics = await import(here('dynamics.js'))
   judge = await import(here('judge.js'))
-  examples = await import(here('examples.js'))
+  examples = libs['core/examples.js']
   seen = await import(here('seen.js'))
   report = await import(here('report.js'))
   shots = await import(here('shots.js'))

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, cpSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startMockOneBot } from './helpers/mock-onebot.js'
-import { createFakeDsh } from './helpers/fake-dsh.js'
+import { startMockOneBot } from '../helpers/mock-onebot.js'
+import { createFakeDsh } from '../helpers/fake-dsh.js'
 
 const OWNER = '10000001'
 const BOT = '20000002'
@@ -23,7 +23,7 @@ const until = async (fn, ms = 10000) => {
 }
 
 let mock, fake, api, dataDir
-const ext = join(import.meta.dirname, '..', 'extensions', 'bili-observer')
+const ext = join(import.meta.dirname, '..', '..', 'extensions', 'bili-observer')
 const call = async (path, body) => (await fake.call(path, body)).json()
 
 before(async () => {
@@ -44,7 +44,7 @@ before(async () => {
   mkdirSync(target, { recursive: true })
   cpSync(ext, target, { recursive: true, filter: (s) => !s.includes('index.test.mjs') && !s.includes('scripts') })
   fake = createFakeDsh({ brain: async () => '好' })
-  const host = await import('../src/host.js')
+  const host = await import('../../src/host.js')
   api = host.apply(fake.ctx)
   await api.ready
   await fake.call('/onebot/reconnect')
