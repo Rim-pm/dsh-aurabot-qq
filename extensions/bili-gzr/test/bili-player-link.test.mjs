@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-link-'))
-import { link, playerLink } from '../extensions/bili-gzr/lib/duty.mjs'
+import { link, playerLink } from '../lib/duty.mjs'
 
 test('播放器链接带 bvid 与 autoplay，分 P 可指定', () => {
   assert.equal(playerLink('BV1GJ411x7h7'), 'https://www.bilibili.com/blackboard/webplayer/mbplayer.html?bvid=BV1GJ411x7h7&p=1&autoplay=true')

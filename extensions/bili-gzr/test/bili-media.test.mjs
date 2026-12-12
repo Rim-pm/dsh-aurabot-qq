@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-media-'))
-import { findFfmpeg, grabFrame } from '../extensions/bili-gzr/lib/vision.mjs'
+import { findFfmpeg, grabFrame } from '../lib/vision.mjs'
 
 const ffmpeg = findFfmpeg()
 

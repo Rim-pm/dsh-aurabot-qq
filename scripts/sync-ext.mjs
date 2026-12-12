@@ -5,7 +5,7 @@
 //
 // 做法：
 //   · 只同步「发布文件」——module.json / LICENSE / index.mjs / panel.js / package.json / README.md / 子目录里的 .js/.mjs；
-//     跳过测试文件（*.test.mjs）、scripts/、node_modules/、.aurabot-cache/；
+//     跳过测试目录（test/）、测试文件（*.test.mjs）、scripts/、node_modules/、.aurabot-cache/；
 //   · 覆盖前先把用户目录整体备份到 modules 之外（modules/.sync-backup/<id>-<时间戳>），
 //     避免备份目录被模块扫描器当成一个模块（之前把 .bak-* 放进 modules/ 就报过错）；
 //   · 只覆盖、不删除用户目录里仓库没有的文件（用户自己加的配置/数据不会被删）。
@@ -25,7 +25,7 @@ import { homedir } from 'node:os'
 
 const REPO = fileURLToPath(new URL('../', import.meta.url))
 const EXT_DIR = join(REPO, 'extensions')
-const SKIP_NAMES = new Set(['scripts', 'node_modules', '.aurabot-cache', '.git'])
+const SKIP_NAMES = new Set(['scripts', 'test', 'node_modules', '.aurabot-cache', '.git'])
 const isCodeFile = (name) => name === 'module.json' || name === 'LICENSE' || name === 'index.mjs' || name === 'panel.js' || name === 'package.json' || name === 'README.md' || /\.(js|mjs)$/.test(name)
 const isTest = (name) => /\.test\.mjs$/.test(name) || /\.test\.js$/.test(name)
 

@@ -8,8 +8,8 @@ import { EventEmitter } from 'node:events'
 
 process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-vision-test-'))
 
-import { frameTimes, pickVideoStream, findFfmpeg, visionState, lookWithVision, describeFrames, progressiveWindows, windowAt, frameArgs, grabFrame, hasProxy, withoutProxy, probeCanSee } from '../extensions/bili-gzr/lib/vision.mjs'
-import { digestOf } from '../extensions/bili-gzr/lib/duty.mjs'
+import { frameTimes, pickVideoStream, findFfmpeg, visionState, lookWithVision, describeFrames, progressiveWindows, windowAt, frameArgs, grabFrame, hasProxy, withoutProxy, probeCanSee } from '../lib/vision.mjs'
+import { digestOf } from '../lib/duty.mjs'
 
 test('frameTimes：跳过首尾 5%，均匀铺开，不重复', () => {
   const t = frameTimes(600, 6)

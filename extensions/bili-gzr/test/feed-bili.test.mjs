@@ -11,7 +11,7 @@ const GROUP = '1128591624'
 
 before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-feed-bili-'))
-  dyn = await import('../extensions/bili-gzr/lib/dynamics.mjs')
+  dyn = await import('../lib/dynamics.mjs')
 })
 
 const item = (id, text = '正文') => ({

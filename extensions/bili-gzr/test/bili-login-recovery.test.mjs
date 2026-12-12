@@ -6,8 +6,8 @@ import { join } from 'node:path'
 
 const root = mkdtempSync(join(tmpdir(), 'aurabot-bili-login-'))
 process.env.AURABOT_DATA_DIR = root
-const { createBili } = await import('../extensions/bili-gzr/lib/duty.mjs')
-const { readJson, writeJson } = await import('../extensions/bili-gzr/lib/util.mjs')
+const { createBili } = await import('../lib/duty.mjs')
+const { readJson, writeJson } = await import('../lib/util.mjs')
 
 after(() => rmSync(root, { recursive: true, force: true }))
 const modDir = (...parts) => join(root, 'modules-data', 'bili-gzr', ...parts)
