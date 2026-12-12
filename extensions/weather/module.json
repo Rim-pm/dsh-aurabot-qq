@@ -1,0 +1,16 @@
+{
+  "id": "weather",
+  "name": "天气 · 早安",
+  "version": "1.1.0",
+  "description": "主人私聊实时注入本地天气与穿衣/带伞建议，早上未开口自动发送自然早安，支持多日预报、Open-Meteo/wttr.in 双源容错与突变天气提醒。",
+  "category": "companion",
+  "tags": ["天气", "早安", "提醒", "多日预报"],
+  "platforms": ["qq"],
+  "author": "Rim-pm",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem", "plugin-config", "plugin-internals"],
+  "homepage": "https://github.com/Rim-pm/dsh-aurabot-qq/tree/main/extensions/weather"
+}
