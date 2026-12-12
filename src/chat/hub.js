@@ -2135,16 +2135,11 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       const spoken = joinSpoken(items.filter((i) => i.kind === 'text').map((i) => i.value))
       if (spoken && spoken.length <= 300) items = [{ kind: 'voice', value: spoken }, ...items.filter((i) => i.kind !== 'text')]
     }
-    // 短回复按概率整条变语音。只在 TTS 现在就能出声时才这么干：
-    // RimTTS 是按需起的，冷着的时候要等 40 秒，与其让人干等不如先发文字（真要听可以说「发语音」）。
+    // 短回复按概率整条变语音。
     const texts = items.filter((i) => i.kind === 'text')
     if (!interim && !hasCodeBlock && cfg.voice.enabled && items.length === texts.length && texts.length > 0) {
       const all = joinSpoken(texts.map((t) => t.value))
-      // 只有「按需起」的引擎（RimTTS）才需要问一句热不热；别的引擎本来就是秒出，
-      // 这里连函数都不调，免得给每次回复多添几毫秒。
-      // RimTTS 已弃用：engine 不是 rimtts 时恒为 true，这段特判随引擎一起退场。
-      const ready = cfg.voice.engine === 'rimtts' ? tts.hot?.() !== false : true
-      if (all.length <= cfg.voice.autoMaxChars && ready && Math.random() < cfg.voice.autoChance * mood().voice) items = [{ kind: 'voice', value: all }]
+      if (all.length <= cfg.voice.autoMaxChars && Math.random() < cfg.voice.autoChance * mood().voice) items = [{ kind: 'voice', value: all }]
     }
     items = limitReplyStickers(items)
     const inGroup = chatId.startsWith('group:')
@@ -3867,13 +3862,6 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     st.lastText = userText.slice(-600)
     st.speakers = opts.speakers || (senderId ? [String(senderId), ...(opts.extraSenders || []).map(String)] : [])
     if (opts.wantVoice) st.wantVoice = true
-    // 对方明确要语音：趁她还在想怎么说，先把 TTS 服务叫起来。
-    // RimTTS 这种按需起的大模型冷启动要 30-40 秒，正好和这一轮的思考并行，藏掉大半等待。
-    // RimTTS 已弃用：engine 不是 rimtts 时这里不会触发。
-    if (opts.wantVoice) {
-      const v = getConfig().voice
-      if (v.enabled && v.engine === 'rimtts') tts.prewarm?.()
-    }
     if (!steer) {
       st.autoReply = opts.autoReply || null
       // 回执跟着它所属的轮次走；排队的主动搭话不能算到上一轮。

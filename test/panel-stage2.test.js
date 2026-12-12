@@ -263,24 +263,17 @@ test('Breeze 服务的音色在前，签到单独展开；本地模式不出现�
   }
 })
 
-test('VoiceTab：RimTTS 仍可在发语音里选中，且扩展服务能配置它的目录与按需起参数', () => {
-  // fork 专属引擎：面板重构为「扩展服务」子视图时曾把 rimtts 从可选引擎里丢掉，
-  // 导致配置块还在、却根本选不到。这里锁住三处接线。
-  const p = loadPanel()
-  const rimSt = { config: { voice: { engine: 'rimtts' } }, voice: { edgeInstalled: false } }
-  const rimDraft = { voice: { engine: 'rimtts', rimtts: { root: 'D:\\RimTTS', port: 9880, idleSeconds: 180 } }, song: {}, modules: {} }
-  const { tree } = p.render('VoiceTab', { voiceView: 'send', setVoiceView() {}, st: rimSt, draft: rimDraft, setDraft() {}, toast() {}, reload() {} })
-  const choice = find(tree, n => n.props?.role === 'radio' && text(n).includes('RimTTS（Rim 的声音）'))
-  assert.ok(choice, '发语音视图必须提供 rimtts 引擎选项')
-  assert.equal(choice.props['aria-checked'], true, '当前引擎是 rimtts 时它应处于选中态')
-  assert.ok(find(tree, n => text(n) === '配置 RimTTS'), '选到 rimtts 时要有「配置 RimTTS」直达扩展服务')
+test('VoiceTab：已退场的 RimTTS 不再出现在引擎选项或扩展服务配置中，旧配置平滑回落 auto', async () => {
+  const { normalize } = await import('../src/core/config.js')
+  assert.equal(normalize({ voice: { engine: 'rimtts' } }).voice.engine, 'auto')
+  assert.equal(normalize({}).voice.rimtts, undefined)
 
-  const { raw } = p.render('VoiceServiceFields', { id: 'rimtts', st: voiceSt, draft: rimDraft, setDraft() {}, toast() {}, reload() {} })
-  for (const label of ['RimTTS 目录', '配置文件', '端口', '说完多久关掉', '预热', '预启动', '起不来时']) {
-    assert.ok(find(raw, n => n.props?.label === label), `RimTTS 配置缺「${label}」`)
-  }
-  // 按需起的状态条（含手动「立刻关掉」）也要跟着配置块出来
-  assert.ok(p.calls.some((c) => c.url.endsWith('/voice/rimtts')), 'RimTtsStatus 要查一次运行状态')
+  const p = loadPanel()
+  const { tree } = p.render('VoiceTab', { voiceView: 'send', setVoiceView() {}, st: voiceSt, draft: voiceDraft, setDraft() {}, toast() {}, reload() {} })
+  assert.equal(find(tree, n => n.props?.role === 'radio' && text(n).includes('RimTTS')), null, '已退场的 rimtts 不应再出现在可选引擎里')
+
+  const { raw } = p.render('VoiceServiceFields', { id: 'rimtts', st: voiceSt, draft: voiceDraft, setDraft() {}, toast() {}, reload() {} })
+  assert.equal(raw, null, 'VoiceServiceFields 对 rimtts 应返回 null')
 })
 
 test('VoiceTab：listen 视图渲染 Asr（含 AsrStatus，首查 /voice/asr-status，起 5 秒轮询）', () => {
