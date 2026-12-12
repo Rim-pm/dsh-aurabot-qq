@@ -2,11 +2,29 @@ import { randomInt } from 'node:crypto'
 import * as oasApp from './app-data.mjs'
 
 export function mountOasAppRoutes(api, {
-  settings, ownerQQ, fetchStatus, fetchConfigList, applyInstancePolicy, catalog,
+  dataDir: injectedDataDir, settings, ownerQQ, fetchStatus, fetchConfigList, applyInstancePolicy, catalog,
   controlAction, muteAlert, unmuteAlert,
 }) {
-  const { body: readBody, query } = api.core.http
-  const dataDir = api.dataDir()
+  if (typeof api?.openRoute !== 'function') return false
+  const dataDir = injectedDataDir ?? (typeof api.dataDir === 'function' ? api.dataDir() : '')
+  async function readBody(req) {
+    if (typeof api.core?.http?.body === 'function') {
+      try { return (await api.core.http.body(req)) || {} } catch {}
+    }
+    return req?.body && typeof req.body === 'object' ? req.body : {}
+  }
+  function query(req) {
+    if (typeof api.core?.http?.query === 'function') {
+      try { return api.core.http.query(req) || {} } catch {}
+    }
+    if (req?.query && typeof req.query === 'object') return req.query
+    try {
+      const url = new URL(String(req?.url || ''), 'http://127.0.0.1')
+      return Object.fromEntries(url.searchParams.entries())
+    } catch {
+      return {}
+    }
+  }
   const oasSettings = () => oasApp.appSettingsOf(settings(), ownerQQ())
   const oasRev = () => oasApp.revOf(settings())
   const oasPayload = () => ({
@@ -74,7 +92,7 @@ export function mountOasAppRoutes(api, {
   })
 
   // 实例状态：原样透传 OAS /home/status（含 statusVersion/schedule/progress），
-  // RimBot 只做鉴权与远程可达，不改形状——App 直接消费 OAS 契约。
+  // Aurabot 宿主只做鉴权与远程可达，不改形状——App 直接消费 OAS 契约。
   api.openRoute('/status', async () => {
     const status = await oasStatusOnce()
     if (!status || status.ok === false) return { ok: false, reason: 'oas-offline', message: 'OAS 没连上' }
@@ -146,8 +164,8 @@ export function mountOasAppRoutes(api, {
       if (route !== oasApp.settingsOf(ext).routeMode) { patch.routeMode = route; changed.push('routeMode') }
     }
     if (changed.length) {
-      api.saveSettings(patch)
-      api.log.info(`[oas] App 改了设置：${changed.join(', ')}`)
+      if (typeof api.saveSettings === 'function') api.saveSettings(patch)
+      api.log?.info?.(`[oas] App 改了设置：${changed.join(', ')}`)
     }
     const next = settings()
     return {
@@ -254,4 +272,6 @@ export function mountOasAppRoutes(api, {
       }),
     }
   })
+
+  return true
 }

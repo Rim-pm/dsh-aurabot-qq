@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { MAX_TEXT } from './constants.mjs'
 
 export function paramList(value) {
@@ -45,8 +46,25 @@ export function loadJson(file, fallback) {
   }
 }
 
+export function writeTextAtomic(file, text) {
+  const tmp = `${file}.tmp`
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(tmp, String(text ?? ''))
+    renameSync(tmp, file)
+    return true
+  } catch {
+    try { rmSync(tmp, { force: true }) } catch {}
+    return false
+  }
+}
+
+export function saveJsonAtomic(file, data) {
+  return writeTextAtomic(file, JSON.stringify(data, null, 2))
+}
+
 export function saveJson(file, data) {
-  try { writeFileSync(file, JSON.stringify(data, null, 2)) } catch (error) {}
+  return saveJsonAtomic(file, data)
 }
 
 export function appendJsonl(file, row) {

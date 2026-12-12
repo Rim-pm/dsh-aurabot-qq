@@ -37,7 +37,7 @@ export const CATALOG = [
   { id: 'evo-stop', label: '停止进化', group: 'evo', risk: 'high', confirm: 'required', params: { dryRun: 'optional' }, enabled: true },
   { id: 'evo-set', label: '改进化参数', group: 'evo', risk: 'high', confirm: 'required', params: { pairs: 'optional', apply: 'optional' }, enabled: true },
   { id: 'oas-run', label: '执行脚本', group: 'console', risk: 'extreme', confirm: 'required', params: { script: 'required', args: 'optional' }, enabled: true },
-  // 「后端」在面板里指 RimBot 自己的服务，这三条实际动的是 mumu + OAS，label 不能照抄「后端」。
+  // 「后端」在面板里指 Aurabot 宿主服务，这三条实际动的是 mumu + OAS，label 不能照抄「后端」。
   { id: 'backend-start', label: '启动环境', group: 'backend', risk: 'high', confirm: 'required', params: { noMumu: 'optional' }, enabled: true },
   { id: 'backend-stop', label: '收尾', group: 'backend', risk: 'extreme', confirm: 'required', params: {}, enabled: true, confirmText: '会中断正在跑的场次，然后关掉 OAS 和 YYS；mumu 保留，下次从这里启动就行' },
   { id: 'backend-status', label: '环境状态', group: 'backend', risk: 'low', confirm: 'none', params: {}, enabled: true },

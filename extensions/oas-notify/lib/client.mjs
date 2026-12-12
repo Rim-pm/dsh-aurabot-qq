@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { clean, loadJson } from './utils.mjs'
 
-export function createOasClient({ settings, policyFile }) {
+export function createOasClient({ settings, readPolicyMap, policyFile, fetchImpl }) {
   // 每次读盘，面板/手改文件都能立刻生效；文件不存在/解析失败 = 空策略 = 不限制。
   function policyMap() {
+    if (typeof readPolicyMap === 'function') return readPolicyMap()
+    if (!policyFile) return {}
     const p = loadJson(policyFile, { instances: {} })
     return p && typeof p.instances === 'object' && p.instances ? p.instances : {}
   }
@@ -49,9 +51,10 @@ export function createOasClient({ settings, policyFile }) {
   }
 
   async function fetchJson(path, timeoutMs = 5000) {
+    const doFetch = fetchImpl || globalThis.fetch
     let res
     try {
-      res = await fetch(baseUrl() + path, {
+      res = await doFetch(baseUrl() + path, {
         signal: AbortSignal.timeout(timeoutMs),
         headers: { 'user-agent': 'aurabot-oas-notify/0.2' },
       })

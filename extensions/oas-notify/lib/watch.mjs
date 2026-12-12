@@ -83,7 +83,10 @@ export function buildDoneSummary(finished, now = Date.now()) {
   }
 }
 
-export function createWatchService({ api, settings, state, saveState, mainMode, fetchStatus, handleNotify }) {
+const NOOP_LOG = { info() {}, warn() {}, error() {}, debug() {} }
+
+export function createWatchService({ settings, store, mainMode, fetchStatus, handleNotify, log = NOOP_LOG }) {
+  const { state } = store
   // 连续失败次数（只在内存里，重启归零）。OAS 没开/连不上时用它做指数退避，
   // 避免每 30s 刷一条 ECONNREFUSED；一旦连上立刻回到 watchSec 的正常频率。
   let watchFail = 0
@@ -214,7 +217,7 @@ export function createWatchService({ api, settings, state, saveState, mainMode, 
       }
     }
     state.lastWatchAt = now
-    saveState()
+    store.saveState(now)
     for (const payload of alerts) await handleNotify(payload, { forceQq: payload.done === true })
     return alerts
   }
@@ -239,8 +242,8 @@ export function createWatchService({ api, settings, state, saveState, mainMode, 
     } catch (error) {
       watchFail += 1
       state.lastWatchAt = now
-      saveState()
-      api.log.debug('OAS 状态轮询失败：', error.message)
+      store.saveState(now)
+      log.debug?.('OAS 状态轮询失败：', error.message)
       return []
     }
     watchFail = 0

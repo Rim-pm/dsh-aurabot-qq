@@ -17,13 +17,11 @@
   - 补齐社区市场 `module.json` 与能力声明。
   - 打磨错误提示与边界校验，核对发布前默认配置与 README 说明。
 
-### 3. `extensions/oas-notify`
+### 3. `extensions/oas-notify`（已完成 v0.2.0 模块化收口）
 
-- **现状**：主体使用标准 API 且对 `api.openRoute` 做了 `typeof` 防御；但原版缺失 `noMemory` 记忆防火墙与手机 App 接口，且文案残留 `RimBot` 字样。
-- **待优化方向**：
-  - 去除个人 fork 文案耦合（如 `RimBot` 字样）。
-  - 明确声明在原版与本 fork 下的能力差异（或推动 `noMemory` 透传进入上游）。
-  - 补齐社区市场 `module.json` 与能力声明。
+- **现状**：已完成薄入口 + `lib/store.mjs` / `lib/handlers.mjs` 分层收口，核心领域模块实现零 `api` / `api.core` 耦合；已清理 `RimBot` 文案与仓内相对类型路径，补齐 `module.json`、`LICENSE`、`scripts/install.mjs` 与独立分层单测，并在文档与代码层面明确原版 Aurabot 与本 fork（`noMemory` / `api.openRoute`）的优雅降级行为。
+- **后续可选方向**：
+  - 推动 `noMemory` 透传进入上游（见 §三.3），进一步消除 fork 与上游的记忆防火墙差异。
 
 ### 4. `extensions/bili-observer` → `extensions/bili-gzr`（已完成 v2.0.0 重构）
 

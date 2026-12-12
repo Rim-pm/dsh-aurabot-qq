@@ -1,23 +1,27 @@
 import { spawn } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { ACTION_STATE, CONTROL_ACTIONS, CONTROL_SPECS, MAX_ACTIONS, SOLO_COMMAND } from './constants.mjs'
+import { ACTION_STATE, CONTROL_ACTIONS, CONTROL_SPECS, SOLO_COMMAND } from './constants.mjs'
 import { summarizeActions } from './format.mjs'
-import { appendJsonl, clean, clipText, dayKey, num, paramList, parseHM, readJsonl, sanitizeParams, sleep } from './utils.mjs'
+import { clean, clipText, dayKey, num, paramList, parseHM, sanitizeParams, sleep } from './utils.mjs'
 
-export function createControlService({ api, settings, state, saveState, actionsFile, controlOn, fetchConfigList, policyMap }) {
+const NOOP_LOG = { info() {}, warn() {}, error() {}, debug() {} }
+
+export function createControlService({
+  settings, store, controlOn, fetchConfigList, readPolicyMap,
+  spawnFn, addMemoryEvent, log = NOOP_LOG,
+}) {
+  const { state } = store
+  const policyOf = () => (typeof readPolicyMap === 'function' ? readPolicyMap() : (store.readPolicyMap?.() || {}))
+
   function readActions() {
-    return readJsonl(actionsFile)
+    return store.readActions()
   }
 
   function recordAction(row) {
     state.actSeq = num(state.actSeq, 0) + 1
     const out = { id: 'c' + state.actSeq, seq: state.actSeq, ...row }
-    appendJsonl(actionsFile, out)
-    const all = readActions()
-    if (all.length > MAX_ACTIONS) {
-      try { writeFileSync(actionsFile, all.slice(-MAX_ACTIONS).map((r) => JSON.stringify(r)).join('\n') + '\n') } catch (error) {}
-    }
+    store.appendAction(out)
     return out
   }
 
@@ -39,14 +43,14 @@ export function createControlService({ api, settings, state, saveState, actionsF
   }
 
   function runCommand(inv, args) {
-    const spawnFn = api.spawn || spawn
+    const execSpawn = spawnFn || spawn
     const timeoutMs = Math.max(5, num(settings().controlTimeoutSec, 60)) * 1000
     return new Promise((resolve) => {
       let out = ''
       let err = ''
       let child
       try {
-        child = spawnFn(inv.command, [...inv.prefix, ...args], { windowsHide: true, env: process.env })
+        child = execSpawn(inv.command, [...inv.prefix, ...args], { windowsHide: true, env: process.env })
       } catch (error) {
         return resolve({ ok: false, code: -1, message: error.message, stdout: '', stderr: '' })
       }
@@ -234,7 +238,7 @@ export function createControlService({ api, settings, state, saveState, actionsF
       const bad = instances.filter((name) => !names.includes(name))
       if (bad.length) return { ok: false, code: 400, message: `没有这些实例：${bad.join('、')}。现有：${names.join('、') || '（空）'}`, instances: names }
       // 白名单越界：一批里只要有一个不允许就整批拒绝，别执行一半。
-      const policy = policyMap()
+      const policy = policyOf()
       const denied = instances.filter((name) => {
         if (!Object.hasOwn(policy, name)) return false
         const entry = policy[name]
@@ -280,7 +284,7 @@ export function createControlService({ api, settings, state, saveState, actionsF
       }
       if (r.ok !== false && CONTROL_ACTIONS.has(action) && String(settings().memoryMode) === 'each') rememberAction(action)
     }
-    saveState()
+    store.saveState()
     const out = { ok: allOk, action, results, ...(last ? { audit: { seq: last.seq, id: last.id } } : {}) }
     if (action === 'oas-run') {
       out.stdout = clipText(stdout)
@@ -300,13 +304,12 @@ export function createControlService({ api, settings, state, saveState, actionsF
   }
 
   function rememberAction(action) {
-    const memory = api.use('memory')
-    if (!memory?.addEvent) return
+    if (typeof addMemoryEvent !== 'function') return
     const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
     try {
-      memory.addEvent({ text: `帮主人${label}了一个游戏脚本。`, tags: ['oas', '日常'], importance: 0.4 })
+      addMemoryEvent({ text: `帮主人${label}了一个游戏脚本。`, tags: ['oas', '日常'], importance: 0.4 })
     } catch (error) {
-      api.log.warn('OAS 行为记忆写入失败：', error.message)
+      log.warn?.('OAS 行为记忆写入失败：', error.message)
     }
   }
 
@@ -319,23 +322,21 @@ export function createControlService({ api, settings, state, saveState, actionsF
     if (state.lastSummaryDay === today) return ''
     const text = summarizeActions(readActions(), today)
     state.lastSummaryDay = today
-    saveState()
-    if (!text) return ''
-    const memory = api.use('memory')
-    if (!memory?.addEvent) return ''
+    store.saveState(now)
+    if (!text || typeof addMemoryEvent !== 'function') return ''
     try {
-      memory.addEvent({ text, tags: ['oas', '日常'], importance: 0.4 })
+      const ok = addMemoryEvent({ text, tags: ['oas', '日常'], importance: 0.4 })
+      return ok === false ? '' : text
     } catch (error) {
-      api.log.warn('OAS 每日汇总写入失败：', error.message)
+      log.warn?.('OAS 每日汇总写入失败：', error.message)
       return ''
     }
-    return text
   }
 
   function pendingConfirmOf(action, instances, meta) {
     const token = String(Date.now()).slice(-6)
     state.pendingConfirm = { token, action, instances, at: Date.now(), chatId: clean(meta.chatId, 80), userId: clean(meta.userId, 80) }
-    saveState()
+    store.saveState()
     const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
     return `要${label} ${instances.join('、')}？30 秒内发 /oas confirm ${token}`
   }
@@ -345,14 +346,14 @@ export function createControlService({ api, settings, state, saveState, actionsF
     if (!p) return { error: '没有待确认的操作。' }
     if (Date.now() - num(p.at, 0) > 30_000) {
       state.pendingConfirm = null
-      saveState()
+      store.saveState()
       return { error: '确认超时，请重新发命令。' }
     }
     if (String(token) !== String(p.token)) return { error: '确认码不对。' }
     if (p.chatId && meta.chatId && p.chatId !== meta.chatId) return { error: '确认要在发起命令的聊天里。' }
     if (p.userId && meta.userId && p.userId !== meta.userId) return { error: '确认要由发起命令的人来发。' }
     state.pendingConfirm = null
-    saveState()
+    store.saveState()
     return { action: p.action, instances: p.instances }
   }
 

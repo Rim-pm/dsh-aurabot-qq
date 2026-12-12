@@ -2,7 +2,22 @@
 
 Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/OnmyojiAutoScript) 的通知，转给配置的聊天（默认主人私聊）；支持 `/oas status` 查实例状态、`/oas errors` 看最近告警、`/oas mute` 静音误报、`/oas start|stop|restart` 受控启停，以及状态变化主动告警。
 
-**记忆边界**：OAS 的报错、堆栈、路径不会写进聊天流水，也不会进记忆库。告警走 `sendText()`（只发送），自然语言查询返回 `{ handled: true, noMemory: true }`，宿主跳过 `logIncoming()`。
+## 宿主兼容性与能力差异
+
+本扩展主要面向标准 Aurabot 模块 API 构建，同时针对本 fork 的增强能力做了优雅降级：
+
+| 能力 | 原版 Aurabot | 本 fork | 说明 |
+|---|---|---|---|
+| Webhook 收通知、`/oas` 命令、状态观察、受控启停、面板 | ✅ 完整支持 | ✅ 完整支持 | 仅使用标准 `api.*` 与本地存储 |
+| 告警发送与行为记忆 | ✅ 完整支持 | ✅ 完整支持 | 告警走 `sendText()`，不写聊天流水；`memory` 模块可选 |
+| 自然语言查询 `noMemory` 防火墙 | ⚠️ 接管回复，但仍记入聊天流水 | ✅ 接管且跳过 `logIncoming()` | 原版把 `{ handled: true, noMemory: true }` 视为真值接管，不报错也不影响使用 |
+| 手机 App 开放路由（`/open/app/oas/*`） | ⏭️ 自动跳过（不挂载） | ✅ 自动挂载 9 条 Bearer 路由 | 代码先检测 `typeof api.openRoute === 'function'`，无该接口时静默降级为纯 QQ/面板模式 |
+
+## 隐私与记忆边界
+
+- **网络访问范围**：本扩展仅访问用户配置的本机/内网 OAS 地址（`baseUrl` 或由 `oasDir/config/deploy.yaml` 解析出的地址，默认 `http://127.0.0.1:22288`），不访问任何第三方外网地址。
+- **记忆边界**：OAS 的报错、堆栈、路径不会写进聊天流水，也不会进记忆库。告警走 `sendText()`（只发送），自然语言查询返回 `{ handled: true, noMemory: true }`。行为记忆（`off` / `daily` / `each`）只记模糊行为文本（如「帮主人启动了一个游戏脚本」），不记实例名和报错。
+- **App 与审计脱敏**：`/open/app/oas/*` 对 `target` 只返回脱敏后的 `kind` 与末四位标签（如 `群 6789`），绝不泄露完整 QQ 号或群号；控制审计仅保留参数摘要，自动剥离完整脚本路径与敏感键名。
 
 ## 能做什么
 
@@ -24,8 +39,11 @@ Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/Onmy
 
 ```powershell
 cd extensions\oas-notify
-node scripts\install.mjs
+npm run install:module
 ```
+
+会把 `module.json`、`LICENSE`、`index.mjs`、`lib/`、`panel.js`、`README.md`、`package.json` 复制到
+`%USERPROFILE%\.dsh\plugins-data\aurabot\modules\oas-notify\`，Aurabot 会在几秒内自动加载，不用重启。
 
 或者装好后用仓库脚本同步（改过仓库代码后必须跑）：
 
@@ -33,23 +51,21 @@ node scripts\install.mjs
 npm run sync-ext -- oas-notify
 ```
 
-Aurabot 会在几秒内自动加载，不用重启。
-
 ## 配置 OAS 侧
 
 在要监控的 OAS 实例里：
 
 1. 打开该实例的异常通知：`script.error.notify_enable: true`。
-2. `notify_config` 选 `custom` provider，URL 指向 RimBot 的本机接口：
+2. `notify_config` 选 `custom` provider，URL 指向 Aurabot 的本机接口：
 
    ```
-   http://127.0.0.1:<RimBot 面板端口>/aurabot/api/ext/oas-notify/notify
+   http://127.0.0.1:<Aurabot 面板端口>/aurabot/api/ext/oas-notify/notify
    ```
 
    方法 `POST`，内容类型 `application/json`。OAS 会把 `title/content/instance/task/kind/eventId/at` 放进 custom 的扁平 `data`。
-3. OAS 默认只监听 `127.0.0.1`（端口以 `config/deploy.yaml` 的 `WebuiPort` 为准，本机常见 `22288`）。RimBot 也建议和 OAS 同机部署。
+3. OAS 默认只监听 `127.0.0.1`（端口以 `config/deploy.yaml` 的 `WebuiPort` 为准，本机常见 `22288`）。Aurabot 也建议和 OAS 同机部署。
 
-> 如果 OAS 在另一台机器：RimBot 的模块路由默认只允许本机访问，需要在面板打开远端访问并自己在反向代理层加认证。不推荐把控制/通知接口直接暴露到公网。
+> 如果 OAS 在另一台机器：Aurabot 的模块路由默认只允许本机访问，需要在面板打开远端访问并自己在反向代理层加认证。不推荐把控制/通知接口直接暴露到公网。
 
 ## 设置
 
@@ -98,12 +114,11 @@ Aurabot 会在几秒内自动加载，不用重启。
 
 控制类命令会写 `actions.jsonl`。QQ 侧仍只开放 `start/stop/restart`；完整目录（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`、后端启停）走 App 的 `/open/app/oas/control`，由服务端做风险确认、限流和审计。
 
-配置的聊天里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水。默认是主人私聊，填了 `group:群号` 就改到群里。
+配置的聊天里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水（本 fork 宿主的 `noMemory` 通道）。默认是主人私聊，填了 `group:群号` 就改到群里。
 
-## App 接口
+## App 接口（可选）
 
-宿主在 `/aurabot/api/open/app/oas/*` 提供九条 Bearer 路由，数据来自本扩展写的
-`alerts.jsonl` / `actions.jsonl` / `state.json`：
+当宿主提供 `api.openRoute` 时，扩展在 `/aurabot/api/open/app/oas/*` 挂载九条 Bearer 路由，数据来自本扩展写的 `alerts.jsonl` / `actions.jsonl` / `state.json`：
 
 ```
 GET  /overview            首屏：开关、后端、实例、计数、seq、rev
@@ -116,8 +131,7 @@ POST /control             needConfirm + token + requestId 60 秒幂等
 GET  /actions             控制审计，一行一个实例
 ```
 
-告警始终先落盘再决定推不推：`paused` 也写，`off` 才完全不处理；`routeMode=app`
-不推 QQ，`split` 只推 fatal/error。App 用 `seq` 游标增量拉取，不靠推送。
+告警始终先落盘再决定推不推：`paused` 也写，`off` 才完全不处理；`routeMode=app` 不推 QQ，`split` 只推 fatal/error。App 用 `seq` 游标增量拉取，不靠推送。
 
 ## 测试
 
@@ -126,13 +140,27 @@ cd extensions\oas-notify
 npm test
 ```
 
-测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总，以及 `mainMode`/`routeMode`、21 项控制目录、通用 `controlAction`、实例策略、`muteAlert/unmuteAlert`。
+测试不联网、不发 QQ：覆盖载荷归一化、kind 推断、去重/升级、黑名单 exact/all、状态/告警格式化、webhook 发送、自然语言 noMemory、状态变化告警、控制白名单/审计、二次确认、行为记忆汇总、`mainMode`/`routeMode`、21 项控制目录、通用 `controlAction`、实例策略、`muteAlert/unmuteAlert`，以及原子存储、零 `api` 领域服务与原版宿主降级兼容测试。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
-| `index.mjs` | 模块本体：webhook、去重、黑名单、命令、状态查询、主动观察、控制、行为记忆 |
+| `module.json` | 扩展元数据与能力声明 |
+| `LICENSE` | MIT 开源协议 |
+| `index.mjs` | 精简入口：模块清单、设置项与依赖注入装配 |
+| `lib/constants.mjs` | 常量、控制动作目录 `CATALOG`、默认设置与面板表单字段 |
+| `lib/utils.mjs` | 纯工具函数、原子 JSON/文本写入与 JSONL 读写 |
+| `lib/format.mjs` | 状态、告警、控制审计格式化与命令解析（纯函数） |
+| `lib/store.mjs` | 本地持久化存储：原子落盘、JSONL 滚动截断、黑名单与实例策略读取 |
+| `lib/client.mjs` | OAS HTTP 只读客户端、`deploy.yaml` 探测与实例策略过滤 |
+| `lib/alerts.mjs` | 载荷归一化、去重/升级、黑名单静音与推送分流 |
+| `lib/watch.mjs` | 主动状态观察、指数退避与收工聚合提醒 |
+| `lib/control.mjs` | `oasc`/`oas` 受控执行、二次确认与行为记忆汇总 |
+| `lib/app-data.mjs` | App 视图数据归一化、游标分页与 `runs.csv` 统计 |
+| `lib/app-routes.mjs` | 可选 `/open/app/oas/*` 开放路由挂载 |
+| `lib/handlers.mjs` | 宿主命令、消息钩子、面板路由与定时器适配 |
 | `panel.js` | 面板：状态、最近告警、最近控制、黑名单、测试发送 |
 | `scripts/install.mjs` | 安装到 Aurabot 用户模块目录 |
-| `index.test.mjs` | 离线测试 |
+| `index.test.mjs` | 端到端装配与回归集成测试 |
+| `test/*.test.mjs` | 存储层、领域服务层与原版宿主降级兼容分层单测 |
