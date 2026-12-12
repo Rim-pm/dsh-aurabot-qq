@@ -4,7 +4,7 @@
 // 和仓库 extensions/<id>/ 是两份。改仓库不会自动同步过去（本次 B 站观察者就踩过：运行中的是旧副本）。
 //
 // 做法：
-//   · 只同步「代码文件」——index.mjs / panel.js / package.json / README.md / 子目录里的 .js/.mjs；
+//   · 只同步「发布文件」——module.json / LICENSE / index.mjs / panel.js / package.json / README.md / 子目录里的 .js/.mjs；
 //     跳过测试文件（*.test.mjs）、scripts/、node_modules/、.aurabot-cache/；
 //   · 覆盖前先把用户目录整体备份到 modules 之外（modules/.sync-backup/<id>-<时间戳>），
 //     避免备份目录被模块扫描器当成一个模块（之前把 .bak-* 放进 modules/ 就报过错）；
@@ -26,7 +26,7 @@ import { homedir } from 'node:os'
 const REPO = fileURLToPath(new URL('../', import.meta.url))
 const EXT_DIR = join(REPO, 'extensions')
 const SKIP_NAMES = new Set(['scripts', 'node_modules', '.aurabot-cache', '.git'])
-const isCodeFile = (name) => name === 'index.mjs' || name === 'panel.js' || name === 'package.json' || name === 'README.md' || /\.(js|mjs)$/.test(name)
+const isCodeFile = (name) => name === 'module.json' || name === 'LICENSE' || name === 'index.mjs' || name === 'panel.js' || name === 'package.json' || name === 'README.md' || /\.(js|mjs)$/.test(name)
 const isTest = (name) => /\.test\.mjs$/.test(name) || /\.test\.js$/.test(name)
 
 const args = process.argv.slice(2)

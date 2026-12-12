@@ -52,11 +52,13 @@ export function isShortLink(url) {
   }
 }
 
+const nativeFetch = (url, init) => fetch(url, init)
+
 /**
  * 展开短链：手动跟随 3xx Location（最多 5 跳），支持相对路径跳转。
  * 抖音短链用移动端 UA 才能准确拿到 share/video 或 share/note 地址。
  */
-export async function expandShortUrl(url, { fetchImpl = fetch, timeoutMs = 10000 } = {}) {
+export async function expandShortUrl(url, { fetchImpl = nativeFetch, timeoutMs = 10000 } = {}) {
   let current = String(url || '').trim()
   if (!current) throw new Error('短链为空')
   const ua = platformOf(current) === 'douyin' ? MOBILE_UA : UA

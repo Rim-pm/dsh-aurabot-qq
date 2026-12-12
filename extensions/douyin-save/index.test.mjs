@@ -2,10 +2,32 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { defineTool } from '../../src/tools/tools.js'
+
+/** 独立内联工具定义替身（与宿主 defineTool 同形），使本扩展可在社区市场仓库独立跑测试。 */
+function defineTool({ name, description, properties = {}, required = [], execute, render, slow }) {
+  const parameters = { type: 'object', properties, required, additionalProperties: false }
+  return {
+    name,
+    description,
+    ...(slow ? { slow } : {}),
+    parameters,
+    output: {
+      schema: { type: 'object', additionalProperties: true, properties: {} },
+      render: render || ((_args, value) => [{ type: 'text', text: value && value.ok === false ? '✗ ' + (value.message || '没成功') : (value && value.message) || '✓' }]),
+    },
+    async execute(args, exec) {
+      try {
+        const r = await execute(args || {}, exec)
+        return JSON.parse(JSON.stringify(r ?? { ok: true }))
+      } catch (error) {
+        return { ok: false, message: String(error && error.message ? error.message : error) }
+      }
+    },
+  }
+}
 import mod, {
   pickLink, platformOf,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
@@ -929,7 +951,7 @@ test('stats：自动转存成功后今日保存数 +1', async () => {
   const data = mkdtempSync(join(tmpdir(), 'dy-data-'))
   const f = fakeService()
   try {
-    const box = fakeApi({ settings: { auto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir }, dataDir: data })
+    const box = fakeApi({ settings: { auto: true }, config: { workspaceDir: dir }, dataDir: data })
     assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), true)
     assert.equal((await box.exports.stats()).todaySaved, 1)
   } finally {
@@ -937,4 +959,56 @@ test('stats：自动转存成功后今日保存数 +1', async () => {
     rmSync(dir, { recursive: true, force: true })
     rmSync(data, { recursive: true, force: true })
   }
+})
+
+// ---------- 社区市场 MODULE_SPEC 合规自检 ----------
+
+test('社区市场规范：module.json、LICENSE、panel.js、能力扫描与零仓内依赖', () => {
+  const root = new URL('./', import.meta.url)
+  const manifest = JSON.parse(readFileSync(new URL('./module.json', root), 'utf8'))
+  assert.equal(manifest.id, mod.id)
+  assert.equal(manifest.version, mod.version)
+  assert.equal(manifest.api, mod.api)
+  assert.equal(manifest.license, 'MIT')
+  assert.equal(manifest.category, 'tool')
+  assert.ok(Array.isArray(manifest.tags) && manifest.tags.length <= 5)
+  assert.deepEqual(manifest.requires, [])
+  assert.ok(existsSync(new URL('./LICENSE', root)), '缺少 LICENSE')
+  assert.ok(existsSync(new URL('./README.md', root)), '缺少 README.md')
+
+  const panelSource = readFileSync(new URL('./panel.js', root), 'utf8')
+  new Function(panelSource) // eslint-disable-line no-new-func
+
+  // 与官方 dsh-aurabot-qq-mods/scripts/lib.mjs 同款能力正则扫描
+  const CAPABILITIES = {
+    network: /\bfetch\(|node:(https?|net|tls|dgram)|from ['"](https?|net|tls)['"]|\bWebSocket\b/,
+    filesystem: /node:fs|from ['"]fs['"]|require\(['"]fs['"]\)/,
+    process: /child_process|process\.dlopen|node:worker_threads/,
+    'dynamic-code': /\beval\(|new Function\b|node:vm|require\(['"]vm['"]\)/,
+    'plugin-config': /\bapi\.(config|setConfig)\(/,
+    'plugin-internals': /\bapi\.(core|lib|dsh)\b|globalThis\.aurabot/,
+  }
+  const skipDirs = new Set(['node_modules', '.git', 'test', 'tests', 'fixtures', '__tests__'])
+  const codeFiles = []
+  function collectCode(dir) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (skipDirs.has(e.name)) continue
+      const full = join(dir, e.name)
+      if (e.isDirectory()) collectCode(full)
+      else if (e.isFile() && /\.m?js$/.test(e.name) && !/\.test\.m?js$/.test(e.name)) codeFiles.push(full)
+    }
+  }
+  collectCode(root.pathname.replace(/^\/([A-Za-z]:)/, '$1'))
+  const allCode = codeFiles.map((f) => readFileSync(f, 'utf8')).join('\n')
+  const scanned = Object.keys(CAPABILITIES).filter((k) => CAPABILITIES[k].test(allCode)).sort()
+  assert.deepEqual(scanned, [...manifest.capabilities].sort(), 'capabilities 声明必须与源码扫描完全一致')
+  assert.ok(!scanned.includes('dynamic-code'), '扩展源码不得包含动态代码执行')
+
+  for (const f of codeFiles) {
+    const src = readFileSync(f, 'utf8')
+    assert.doesNotMatch(src, /\.\.\/\.\.\/src\//, `${f} 不得引用仓内 src/`)
+    assert.doesNotMatch(src, /dtk-client|mcpUrl|dtk\.exe/, `${f} 不得残留 dtk 引用`)
+  }
+  const selfTest = readFileSync(new URL('./index.test.mjs', root), 'utf8')
+  assert.doesNotMatch(selfTest, /\.\.\/\.\.\/src\//, 'index.test.mjs 不得引用仓内 src/')
 })
