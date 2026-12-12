@@ -1,12 +1,8 @@
-// 小本本（little-notes）的 App 开放接口数据层。
-//
-// 模块本身装在用户模块目录、只提供面板本地路由；这里按 docs/fork/MOBILE-APP-CONSOLE.md
-// 的方案 B 做宿主适配：读写同一份 modules-data/little-notes/notes.json，社区模块一行不改。
-// 逻辑与模块 index.mjs 的 add/trim/match 保持一致，避免 App 记的和面板记的长得不一样。
+// 小本本（little-notes）开放接口数据层：直接读写 modules-data/little-notes/notes.json，不修改原社区模块。
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import { randomBytes, createHash } from 'node:crypto'
 
 export const KINDS = ['said', 'promise', 'fact', 'note']
 export const KIND_LABEL = { said: '他说过', promise: '答应过', fact: '他的事', note: '随手记' }
@@ -46,12 +42,12 @@ export function revOfRaw(raw) {
 export function readState(dir) {
   const p = join(dir, 'notes.json')
   let raw = ''
-  try { if (existsSync(p)) raw = readFileSync(p, 'utf8') } catch (error) {}
+  try { if (existsSync(p)) raw = readFileSync(p, 'utf8') } catch {}
   let db = {}
   try {
     const obj = JSON.parse(raw)
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) db = obj
-  } catch (error) {}
+  } catch {}
   return { db, rev: revOfRaw(raw) }
 }
 
@@ -66,7 +62,6 @@ function newId() {
   return Date.now().toString(36) + randomBytes(2).toString('hex')
 }
 
-// 与模块 index.mjs 的 trim 完全一致：普通 → 标星 → locked 永不丢 → 刚写入的 protectId 永不丢。
 export function trim(list, max, protectId) {
   if (list.length <= max) return list
   const over = list.length - max
@@ -79,7 +74,6 @@ export function trim(list, max, protectId) {
   return list.filter((e) => !drop.has(e.id))
 }
 
-// 与模块 index.mjs 的 match 完全一致：关键词查正文/标签/关于谁，日期查写入日。
 export function match(e, q = {}) {
   if (q.kind && e.kind !== q.kind) return false
   if (q.about) {
@@ -113,7 +107,6 @@ export function entryView(e, chatId, today = todayKey()) {
     due: e.due || '',
     deletedAt: e.deletedAt || null,
     remindAt: e.remindAt || null,
-    // 模块本身没有 updatedAt；宿主写操作会补，QQ/模型侧写入不会，兜底用 at。
     updatedAt: e.updatedAt || e.at,
   }
   const dueState = dueStateOf(e.due, today)
@@ -121,7 +114,6 @@ export function entryView(e, chatId, today = todayKey()) {
   return view
 }
 
-// 本子列表：只列 private:/group:，私聊在前，群本按最近活跃排。
 export function notebookStats(db, { ownerName = '', labelOf = null } = {}) {
   const out = []
   for (const [chatId, list] of Object.entries(db)) {
@@ -153,7 +145,6 @@ export function notebookStats(db, { ownerName = '', labelOf = null } = {}) {
   return out
 }
 
-// 按 at 正序（旧在前），软删条目留在原位置；offset/total 都按过滤后的集合算。
 export function listNotes(db, {
   chatId = '',
   keyword = '',
@@ -181,7 +172,6 @@ export function listNotes(db, {
   return { items, total }
 }
 
-// 与面板 /add 同口径：about 缺省字面量「主人」，kind 非法落 note，tags 最多 6。
 export function addNote(db, input, { max = DEFAULT_MAX } = {}) {
   const chatId = String(input?.chatId || '').trim()
   const text = String(input?.text || '').trim()

@@ -11,13 +11,13 @@ Aurabot 用户扩展。接住 [OnmyojiAutoScript](https://github.com/runhey/Onmy
 | Webhook 收通知、`/oas` 命令、状态观察、受控启停、面板 | ✅ 完整支持 | ✅ 完整支持 | 仅使用标准 `api.*` 与本地存储 |
 | 告警发送与行为记忆 | ✅ 完整支持 | ✅ 完整支持 | 告警走 `sendText()`，不写聊天流水；`memory` 模块可选 |
 | 自然语言查询 `noMemory` 防火墙 | ⚠️ 接管回复，但仍记入聊天流水 | ✅ 接管且跳过 `logIncoming()` | 原版把 `{ handled: true, noMemory: true }` 视为真值接管，不报错也不影响使用 |
-| 手机 App 开放路由（`/open/app/oas/*`） | ⏭️ 自动跳过（不挂载） | ✅ 自动挂载 9 条 Bearer 路由 | 代码先检测 `typeof api.openRoute === 'function'`，无该接口时静默降级为纯 QQ/面板模式 |
+| 手机 App 开放路由（`/ext/mobile-console/oas/*`） | ✅ 装有 `mobile-console` 时自动挂载 | ✅ 装有 `mobile-console` 时自动挂载 | 反向挂载到 `mobile-console` 扩展；未装该扩展时静默降级为纯 QQ/面板模式 |
 
 ## 隐私与记忆边界
 
 - **网络访问范围**：本扩展仅访问用户配置的本机/内网 OAS 地址（`baseUrl` 或由 `oasDir/config/deploy.yaml` 解析出的地址，默认 `http://127.0.0.1:22288`），不访问任何第三方外网地址。
 - **记忆边界**：OAS 的报错、堆栈、路径不会写进聊天流水，也不会进记忆库。告警走 `sendText()`（只发送），自然语言查询返回 `{ handled: true, noMemory: true }`。行为记忆（`off` / `daily` / `each`）只记模糊行为文本（如「帮主人启动了一个游戏脚本」），不记实例名和报错。
-- **App 与审计脱敏**：`/open/app/oas/*` 对 `target` 只返回脱敏后的 `kind` 与末四位标签（如 `群 6789`），绝不泄露完整 QQ 号或群号；控制审计仅保留参数摘要，自动剥离完整脚本路径与敏感键名。
+- **App 与审计脱敏**：`/ext/mobile-console/oas/*` 对 `target` 只返回脱敏后的 `kind` 与末四位标签（如 `群 6789`），绝不泄露完整 QQ 号或群号；控制审计仅保留参数摘要，自动剥离完整脚本路径与敏感键名。
 
 ## 能做什么
 
@@ -112,16 +112,17 @@ npm run sync-ext -- oas-notify
 /oas blacklist              看黑名单
 ```
 
-控制类命令会写 `actions.jsonl`。QQ 侧仍只开放 `start/stop/restart`；完整目录（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`、后端启停）走 App 的 `/open/app/oas/control`，由服务端做风险确认、限流和审计。
+控制类命令会写 `actions.jsonl`。QQ 侧仍只开放 `start/stop/restart`；完整目录（`stopall`、`disable/enable`、`solo-*`、`runtask`、`oas run`、后端启停）走 App 的 `/ext/mobile-console/oas/control`，由服务端做风险确认、限流和审计。
 
 配置的聊天里也可以直接说「OAS 现在什么状态」「OAS 最近报错」，扩展会接管并回复，但这条不会写进聊天流水（本 fork 宿主的 `noMemory` 通道）。默认是主人私聊，填了 `group:群号` 就改到群里。
 
 ## App 接口（可选）
 
-当宿主提供 `api.openRoute` 时，扩展在 `/aurabot/api/open/app/oas/*` 挂载九条 Bearer 路由，数据来自本扩展写的 `alerts.jsonl` / `actions.jsonl` / `state.json`：
+当宿主同时启用 `mobile-console` 扩展时，本扩展通过 `api.use('mobile-console').registerNamespace('oas', ...)` 在 `/aurabot/api/ext/mobile-console/oas/*` 挂载十条 Bearer 路由，数据来自本扩展写的 `alerts.jsonl` / `actions.jsonl` / `state.json`：
 
 ```
 GET  /overview            首屏：开关、后端、实例、计数、seq、rev
+GET  /status              实时实例状态透传（含实例策略过滤）
 GET  /alerts              after 正序 / before 倒序 / gap / includeMuted
 GET  /stats               days=7&detail=summary；runs.csv 优先
 POST /settings            只写 mainMode / 四个开关 / routeMode，带 rev 乐观并发
@@ -158,7 +159,7 @@ npm test
 | `lib/watch.mjs` | 主动状态观察、指数退避与收工聚合提醒 |
 | `lib/control.mjs` | `oasc`/`oas` 受控执行、二次确认与行为记忆汇总 |
 | `lib/app-data.mjs` | App 视图数据归一化、游标分页与 `runs.csv` 统计 |
-| `lib/app-routes.mjs` | 可选 `/open/app/oas/*` 开放路由挂载 |
+| `lib/app-routes.mjs` | 可选 `/ext/mobile-console/oas/*` 反向挂载 |
 | `lib/handlers.mjs` | 宿主命令、消息钩子、面板路由与定时器适配 |
 | `panel.js` | 面板：状态、最近告警、最近控制、黑名单、测试发送 |
 | `scripts/install.mjs` | 安装到 Aurabot 用户模块目录 |

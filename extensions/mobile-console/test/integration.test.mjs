@@ -1,0 +1,157 @@
+// 端到端集成测试：在真实 src/host.js 宿主下安装 mobile-console 与 oas-notify，
+// 验证远端 Bearer 放行、恶意 Host 豁免、反向挂载、乱序重装及停用 403/moduleOff 安全边界。
+
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url))
+const OWNER = '10000001'
+const BOT = '20000002'
+
+let dataDir, fake, api, token
+
+function installExt(id, destRoot) {
+  const src = join(REPO, 'extensions', id)
+  const dst = join(destRoot, 'modules', id)
+  const copyDir = (s, d) => {
+    if (!existsSync(s)) return
+    mkdirSync(d, { recursive: true })
+    for (const entry of readdirSync(s, { withFileTypes: true })) {
+      const sf = join(s, entry.name)
+      const df = join(d, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'test' || entry.name === 'scripts' || entry.name === 'node_modules') continue
+        copyDir(sf, df)
+      } else if (entry.isFile() && !/\.test\.m?js$/.test(entry.name)) {
+        copyFileSync(sf, df)
+      }
+    }
+  }
+  copyDir(src, dst)
+}
+
+const PNG = (() => {
+  const b = Buffer.alloc(80)
+  b[0] = 0x89; b[1] = 0x50; b[2] = 0x4e; b[3] = 0x47
+  b.writeUInt32BE(240, 16)
+  b.writeUInt32BE(240, 20)
+  return b
+})()
+
+const auth = () => ({ authorization: 'Bearer ' + token })
+const BASE = '/ext/mobile-console'
+
+before(async () => {
+  dataDir = mkdtempSync(join(tmpdir(), 'aurabot-mc-e2e-'))
+  process.env.AURABOT_DATA_DIR = dataDir
+  process.env.AURABOT_WORKSPACE = join(dataDir, 'ws')
+  mkdirSync(join(dataDir, 'ws'), { recursive: true })
+  writeFileSync(join(dataDir, 'config.json'), JSON.stringify({
+    enabled: true, dryRun: true, setupDone: true,
+    botQQ: BOT, ownerQQ: OWNER,
+    allow: { private: [OWNER], groups: [] },
+    snowluma: { autoStart: false, autoAttach: false, dir: join(dataDir, 'no-snowluma') },
+    voice: { engine: 'windows', autoChance: 0 },
+    stickers: { autoChance: 0 },
+  }))
+  installExt('mobile-console', dataDir)
+  installExt('oas-notify', dataDir)
+
+  const { createFakeDsh } = await import('../../../test/helpers/fake-dsh.js')
+  const { savePainting } = await import('../../../src/features/paintings.js')
+  fake = createFakeDsh({ brain: async () => '嗯' })
+  fake.ctx.webServer.port = 5099
+  const host = await import('../../../src/host.js')
+  api = host.apply(fake.ctx)
+  await api.ready.catch(() => {})
+
+  api.setConfig({ ...api.getConfig(), bridge: { ...api.getConfig().bridge, http: true } })
+  token = (await fake.call('/bridge/token', null, { host: '127.0.0.1:5099' })).json().token
+
+  await api.stickers.addFromBuffer(PNG, { name: '测试表情', tags: ['开心'], from: 'test', toQQ: false })
+  basename(savePainting(PNG, '测试画作'))
+  api.memory.add({ text: '手机控制台集成测试记忆', aboutName: '测试人', about: '123', importance: 0.5, source: 'panel' })
+})
+
+after(async () => {
+  try { fake?.dispose() } catch {}
+  if (dataDir) rmSync(dataDir, { recursive: true, force: true })
+})
+
+test('远端 + Bearer 访问 /ext/mobile-console/* 全通，无 Bearer 返回 code:401，恶意 Host 豁免', async () => {
+  const paths = [
+    '/info', '/overview', '/self', '/memory', '/expression', '/platforms', '/system', '/logs',
+    '/stickers', '/gallery', '/memories', '/memory/graph-state', '/persona/overview',
+  ]
+  for (const p of paths) {
+    const okRes = await fake.call(BASE + p, null, { host: 'evil.example', ...auth() }, '203.0.113.7')
+    assert.equal(okRes.status, 200, `${p} 应返回 HTTP 200`)
+    assert.equal(okRes.json().ok, true, `${p} 业务应返回 ok:true`)
+
+    const noAuth = await fake.call(BASE + p, null, {}, '203.0.113.7')
+    assert.equal(noAuth.status, 200)
+    assert.equal(noAuth.json().code, 401, `${p} 未鉴权应返回 code:401`)
+  }
+
+  const infoRes = (await fake.call(BASE + '/info', null, auth(), '203.0.113.7')).json()
+  assert.equal(typeof infoRes.startedAt, 'number')
+  assert.ok(infoRes.startedAt > 0)
+
+  const sendRes = (await fake.call(BASE + '/send', { text: '手机控制台测试发送' }, { ...auth(), 'content-type': 'application/json' }, '203.0.113.7')).json()
+  assert.equal(sendRes.ok, true, sendRes.message)
+  assert.equal(sendRes.status, 'dryrun')
+})
+
+test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
+  const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
+  assert.equal(ov1.status, 200)
+  assert.equal(ov1.json().ok, true)
+  assert.equal(ov1.json().moduleOff, false)
+
+  const cat = await fake.call(BASE + '/oas/control/catalog', null, auth(), '203.0.113.7')
+  assert.equal(cat.json().ok, true)
+  assert.ok(Array.isArray(cat.json().actions) && cat.json().actions.length > 0)
+
+  // 停用 oas-notify：先验 Bearer，再回 moduleOff:true + 休眠默认态
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'oas-notify': { enabled: false } },
+  })
+  await api.modules.sync()
+
+  const noAuthOff = await fake.call(BASE + '/oas/overview', null, {}, '203.0.113.7')
+  assert.equal(noAuthOff.json().code, 401)
+
+  const offOv = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
+  assert.equal(offOv.json().ok, true)
+  assert.equal(offOv.json().moduleOff, true)
+
+  const offStatus = await fake.call(BASE + '/oas/status', null, auth(), '203.0.113.7')
+  assert.equal(offStatus.json().ok, false)
+  assert.equal(offStatus.json().moduleOff, true)
+
+  // 重新启用 oas-notify：通过 module/start 自动补挂
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'oas-notify': { enabled: true } },
+  })
+  await api.modules.sync()
+
+  const ov2 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
+  assert.equal(ov2.json().ok, true)
+  assert.equal(ov2.json().moduleOff, false)
+
+  // 停用 mobile-console 本身：宿主管理面闸拦截远端请求（HTTP 403）
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'mobile-console': { enabled: false } },
+  })
+  await api.modules.sync()
+
+  const blocked = await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')
+  assert.equal(blocked.status, 403)
+})

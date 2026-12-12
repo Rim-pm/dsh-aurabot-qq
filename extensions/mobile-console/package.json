@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-mobile-console",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 的手机控制台开放接口扩展：为手机 App 提供统一 Bearer 鉴权、反代感知限流与扩展反向挂载。",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "install-to-aurabot": "node scripts/install.mjs"
+  }
+}

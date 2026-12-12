@@ -1,4 +1,4 @@
-// 宿主降级与规范一致性测试：验证无 api.openRoute / api.core / memory 时的原版宿主兼容，以及清单与文档去耦合。
+// 宿主降级与规范一致性测试：验证无 mobile-console / api.core / memory 时的原版宿主兼容，以及清单与文档去耦合。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -10,7 +10,7 @@ import { mountOasAppRoutes } from '../lib/app-routes.mjs'
 
 const EXT_ROOT = fileURLToPath(new URL('../', import.meta.url))
 
-test('原版 Aurabot 宿主兼容：缺少 openRoute / core / saveSettings / memory 时完整降级运行', async (t) => {
+test('原版 Aurabot 宿主兼容：缺少 mobile-console / core / saveSettings / memory 时完整降级运行', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'oas-compat-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -71,12 +71,21 @@ test('原版 Aurabot 宿主兼容：缺少 openRoute / core / saveSettings / mem
   assert.match(await exp.handleCommand('help', { chatId: 'private:10001', userId: '10001' }), /\/oas status/)
 })
 
-test('mountOasAppRoutes：无 openRoute 返回 false；有 openRoute 挂载全部 10 条 App 路由', () => {
-  assert.equal(mountOasAppRoutes({}, {}), false)
+test('mountOasAppRoutes：无 mobile-console 返回 false；有 mobile-console 时反向挂载全部 10 条 App 路由并支持乱序启动与销毁注销', () => {
+  assert.equal(mountOasAppRoutes({ use: () => null }, {}), false)
+
   const mounted = []
-  const ok = mountOasAppRoutes({
-    openRoute: (path) => mounted.push(path),
-  }, {
+  const unregistered = []
+  const listeners = {}
+  const disposes = []
+  let mc = null
+
+  const fakeApi = {
+    use: (id) => (id === 'mobile-console' ? mc : null),
+    on: (ev, fn) => { (listeners[ev] ||= []).push(fn) },
+    onDispose: (fn) => disposes.push(fn),
+  }
+  const deps = {
     dataDir: '',
     settings: () => ({}),
     ownerQQ: () => '',
@@ -87,12 +96,26 @@ test('mountOasAppRoutes：无 openRoute 返回 false；有 openRoute 挂载全�
     controlAction: async () => ({ ok: true }),
     muteAlert: () => ({ ok: true }),
     unmuteAlert: () => ({ ok: true }),
-  })
-  assert.equal(ok, true)
-  assert.deepEqual(mounted, [
+  }
+
+  // 先启动 oas-notify，后启动 mobile-console：通过 module/start 自动补挂
+  assert.equal(mountOasAppRoutes(fakeApi, deps), false)
+  mc = {
+    registerNamespace: (ns, defs, meta) => { mounted.push({ ns, meta, paths: defs.map((d) => d.path) }) },
+    unregisterNamespace: (ns) => unregistered.push(ns),
+  }
+  for (const fn of listeners['module/start'] || []) fn('mobile-console')
+
+  assert.equal(mounted.length, 1)
+  assert.equal(mounted[0].ns, 'oas')
+  assert.equal(mounted[0].meta.moduleId, 'oas-notify')
+  assert.deepEqual(mounted[0].paths, [
     '/overview', '/status', '/alerts', '/stats', '/settings',
     '/mute', '/unmute', '/control/catalog', '/control', '/actions',
   ])
+
+  for (const fn of disposes) fn()
+  assert.deepEqual(unregistered, ['oas'])
 })
 
 test('规范一致性：module.json / package.json / index.mjs 版本与元数据一致，且不含个人 fork 残留文案', () => {

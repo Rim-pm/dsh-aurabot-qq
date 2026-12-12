@@ -65,8 +65,6 @@ import { setSsrpMode, assertPublicUrl, fetchGuarded } from './core/net.js'
 import { BUILTINS } from './modules/index.js'
 import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
-import { mountOpenApp } from './open-app/index.js'
-import { createOpenAppKit } from './open-app/kit.js'
 
 export const name = 'aurabot'
 export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
@@ -901,8 +899,6 @@ export function apply(ctx) {
     },
     getConfig,
   }
-  const openAppKit = createOpenAppKit({ getBridge: () => core.bridge, getConfig, readBody, send, route })
-  core.openApp = openAppKit
   mods = createModules({ ctx, core, getConfig, setConfig, logger, version: VERSION, builtins: BUILTINS, personaMemoryRuntime })
   const replyStatus = createReplyStatus({ chatOfSession: id => hub.chatOfSession(id), log })
   mods.listen('reply/status', value => replyStatus.report(value))
@@ -911,7 +907,7 @@ export function apply(ctx) {
     const q = query(req)
     return { ok: true, status: await replyStatus.read(q.sessionId, q.startSeq, q.endSeq) }
   })
-  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, startedAt: STARTED_AT, overview: () => overview() })
+  bridge = createBridge({ ctx, getConfig, setConfig, hub, mods, log: logger.child('bridge'), version: VERSION, apiVersion: API_VERSION, overview: () => overview() })
   core.bridge = bridge
   core.modules = mods
 
@@ -1159,12 +1155,6 @@ export function apply(ctx) {
 
   let unloaded = false
   const community = createCommunity({ mods, getConfig, setConfig, log, version: VERSION, alive: () => !unloaded })
-  const openApp = mountOpenApp({
-    kit: openAppKit,
-    getConfig, setConfig, readBody,
-    query, use, hub, overview, readPersona, safeId, listBackups, redactTokens, groupResponseMode, logger, log,
-    dataDir, mods, backup: { state: () => backupJob, start: startBackupJob },
-  })
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: PREFIX, // DSH 按「路径 = 前缀 或 以 前缀/ 开头」匹配，前缀本身不带结尾的 /
@@ -1176,10 +1166,6 @@ export function apply(ctx) {
       // 模块路由有自己的 Host 闸与鉴权，但同样缺跨站防护；桌宠 native 客户端不带 Origin，
       // 不受影响；桌面面板的 fetch 是同源，也不受影响。
       if (csrfBlocked(req, res)) return undefined
-      if (path.startsWith(PREFIX + '/open/app/') && !mods.routeAccess(path)) {
-        const fallback = openApp.handleFallback(path, req, res)
-        if (fallback !== undefined) return fallback
-      }
       if (moduleRouteBlocked(path, req, res)) return undefined
       return mods.handle(path, req, res)
     }),
@@ -2967,7 +2953,10 @@ export function apply(ctx) {
   route('/bridge/examples', async (req) => ({ ok: true, ...bridge.examples(String(query(req).base || 'http://127.0.0.1:端口')) }))
   // 开放接口：都要带密钥。/open/* 给外部程序（curl/脚本）用，跨机 + 自定义 Host 是正常用法，
   // 且有自己的 Bearer 鉴权——跳过管理面的 Host 允许名单（复审 2·P1-2 的豁免原则同理）。
-  const { open } = openApp
+  const open = (path, fn) => route('/open' + path, async (req) => {
+    if (!bridge.authorized(req)) return { ok: false, code: 401, message: cfg.bridge.http ? '密钥不对（请求头 Authorization: Bearer 密钥）' : '开放接口没打开（面板「扩展」→ 联动）' }
+    return fn(req)
+  }, { skipHostCheck: true })
   open('/info', async () => bridge.ops.info())
   open('/send', async (req) => bridge.ops.send(await readBody(req)))
   open('/think', async (req) => bridge.ops.think(await readBody(req)))

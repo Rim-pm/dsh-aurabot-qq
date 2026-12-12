@@ -1,8 +1,8 @@
 {
   "id": "oas-notify",
   "name": "OAS 联动",
-  "version": "0.2.0",
-  "description": "接收 OnmyojiAutoScript 通知、查询实例状态、黑名单降噪、主动状态观察与受控启停；告警不进聊天流水，支持原版 Aurabot 降级与可选 App 开放路由。",
+  "version": "0.3.0",
+  "description": "接收 OnmyojiAutoScript 通知、查询实例状态、黑名单降噪、主动状态观察与受控启停；告警不进聊天流水，支持原版 Aurabot 降级与可选手机控制台扩展挂载。",
   "category": "tool",
   "tags": ["OAS", "阴阳师", "告警", "监控", "受控执行"],
   "platforms": ["qq"],

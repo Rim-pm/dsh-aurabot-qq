@@ -9,8 +9,8 @@
 ## 0. 结论摘要
 
 1. **App 不要直接接 Web 管理面板的 `/aurabot/api/*`。** 管理面默认只许本机，且包含密钥、装模块、跑脚本、恢复备份等高风险能力。
-2. **App 应该接已有的「开放接口」`/aurabot/api/open/*`**：它用 `Authorization: Bearer <bridge token>` 鉴权，跨机可用，不受本机闸限制。当前配置里 `bridge.http=true`，token 已生成。
-3. 现有开放接口已经覆盖：状态、心情、收发统计、人格、记忆统计、表达、平台、系统、日志、发消息、切人格、建备份，以及记忆/表情/图库/生图的模块级接口。
+2. **App 应该接独立扩展 `mobile-console` 的开放接口** `/aurabot/api/ext/mobile-console/*`（以及可选的宿主 `/aurabot/api/open/think|events`）：它用 `Authorization: Bearer <bridge token 或独立密钥>` 鉴权，跨机可用，不受本机闸限制。契约细节见 [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)。
+3. 现有开放接口已经覆盖：状态、心情、收发统计、人格、记忆统计、表达、平台、系统、日志、发消息、切人格、建备份，以及记忆/表情/图库/生图/小本本/OAS 的扩展级接口。
 4. **不是「没有不适合开放的」**。密钥读取、任意代码执行、模块安装/热重载、备份恢复、权限授予、账号资料修改、SnowLuma 进程控制等，都不应放进手机 App。详见第 6 节分级。
 5. 建议 App 定位为「随身控制台 / 陪伴面板」，而不是「远程管理员 Shell」：只读为主 + 少量低风险写操作 + 明确二次确认。
 
@@ -47,18 +47,18 @@
 
 | id | 名称 | 加载开关 | 功能开关 | 当前状态 | 主要控制面 | App 可读 |
 |---|---|---|---|---|---|---|
-| `stickers` | 表情包 | `modules.stickers` | `stickers.enabled` | 开 | 面板「表情包」/ QQ 工具 / App 开放接口 | ✅ `/open/app/stickers` |
-| `voice` | 语音 | `modules.voice` | `voice.enabled` | 开 | 面板「语音」/ 聊天中枢 | 部分（`/open/app/expression`） |
-| `mood` | 心情 | `modules.mood` | `mood.enabled` | 开 | 面板「心情」/ `/mood` 命令 | ✅ `/open/app/overview` |
-| `memory` | 记忆 | `modules.memory` | `memory.enabled` | 开 | 面板「记忆」/ QQ 工具 / App | ✅ `/open/app/memories` 等 |
+| `stickers` | 表情包 | `modules.stickers` | `stickers.enabled` | 开 | 面板「表情包」/ QQ 工具 / App 开放接口 | ✅ `/ext/mobile-console/stickers` |
+| `voice` | 语音 | `modules.voice` | `voice.enabled` | 开 | 面板「语音」/ 聊天中枢 | 部分（`/ext/mobile-console/expression`） |
+| `mood` | 心情 | `modules.mood` | `mood.enabled` | 开 | 面板「心情」/ `/mood` 命令 | ✅ `/ext/mobile-console/overview` |
+| `memory` | 记忆 | `modules.memory` | `memory.enabled` | 开 | 面板「记忆」/ QQ 工具 / App | ✅ `/ext/mobile-console/memories` 等 |
 | `qq-tools` | 基础 QQ 工具 | `modules.qq-tools` | — | 开 | 仅模型工具（发消息/文件/读流水） | ❌ 不直接开放 |
 | `qq-api` | QQ 接口 | `modules.qq-api` | `qqApi.enabled` | 开 | 仅模型工具（118 个 OneBot 动作） | ❌ |
 | `imagegen` | 生图 | `modules.imagegen` | `imageGen.enabled` | **关** | 面板「生图」/ App 开放接口 | ✅ 图库/画图（功能关时返回未配置） |
-| `diary` | 空间日记 | `modules.diary` | `diary.enabled` | 开 | 面板「空间日记」/ `/diary` 命令 | 部分（`/open/app/platforms` 的 qzone） |
+| `diary` | 空间日记 | `modules.diary` | `diary.enabled` | 开 | 面板「空间日记」/ `/diary` 命令 | 部分（`/ext/mobile-console/platforms` 的 qzone） |
 | `qzone-social` | 空间互动 | `modules.qzone-social` | `qzoneSocial.enabled` | 开 | 面板「空间日记 → 空间互动」 | 部分（同上） |
 | `purpose` | 目的引擎 | `modules.purpose` | `ext.purpose.enabled` | 开 | 面板「目的引擎」/ 主动私聊 | 部分（状态未单独开放） |
 | `autotelic` | 自驱引擎（实验） | `modules.autotelic` | `ext.autotelic.enabled` | **开（实验）** | 面板「自驱引擎」 | ❌ 不建议开放 |
-| `song` | 翻唱 | `modules.song` | `song.enabled` | **关** | 面板「翻唱」/ `/sing` | 部分（`/open/app/expression`） |
+| `song` | 翻唱 | `modules.song` | `song.enabled` | **关** | 面板「翻唱」/ `/sing` | 部分（`/ext/mobile-console/expression`） |
 | `profile` | 改资料 | `modules.profile` | `profilePerms.*` | 开 | 权限页 / QQ 工具 | ❌ |
 | `contacts` | 好友与白名单 | `modules.contacts` | `profilePerms.*` | 开 | 权限页 / QQ 工具 | ❌ |
 | `video` | 生视频 | `modules.video` | 按 provider 就绪 | 开（未配置） | 面板「视频」/ 模型工具 | ❌ |
@@ -71,11 +71,11 @@
 | id | 名称 | 版本 | 加载/功能状态 | 作用 | 主要控制面 |
 |---|---|---|---|---|---|
 | `bili-gzr` | B 站观察者 | 仓库扩展 | 加载开；`ext['bili-gzr'].enabled=true` | 只看不写：看视频/字幕/热评/弹幕，定时刷、订阅 UP、私聊分享、点赞收藏 | 面板「B 站观察者」/ `/aurabot/api/ext/bili-gzr/*` |
-| `douyin-save` | 抖音 / B 站链接转存 | 仓库扩展 | 加载开；`ext.douyin-save.auto=true`、`groupAuto=true` | 下载视频/图集发回 QQ，按需转写/读评论 | 面板「抖音」/ `/open/app/platforms` 聚合 |
+| `douyin-save` | 抖音 / B 站链接转存 | 仓库扩展 | 加载开；`ext.douyin-save.auto=true`、`groupAuto=true` | 下载视频/图集发回 QQ，按需转写/读评论 | 面板「抖音」/ `/ext/mobile-console/platforms` 聚合 |
 | `weather` | 天气 · 早安 | 仓库扩展 | 加载开 | 主人私聊注入天气，早安提醒 | 面板「天气」/ `/天气` |
 | `heybox` | 刷小黑盒 | 1.6.3 | 加载开；`heybox.enabled=true` | 逛小黑盒、点赞/评论/发帖、扫码登录 | 面板「小黑盒」 |
 | `group-admin` | 群管 | 1.1.1 | 加载开 | 禁言/踢人/头衔/公告/全体禁言 | 面板「聊天 → 群管」/ QQ 指令 |
-| `little-notes` | 小本本 | 1.2.2 | 加载开；`ext.little-notes.enabled=true` | 按人按事记事、每晚整理、到点提醒 | 面板卡片 / `/open/app/little-notes/*` |
+| `little-notes` | 小本本 | 1.2.2 | 加载开；`ext.little-notes.enabled=true` | 按人按事记事、每晚整理、到点提醒 | 面板卡片 / `/ext/mobile-console/little-notes/*` |
 | `livin` | 过日子 | 1.2.3 | 加载开；`ext.livin.enabled=false` | 自己挑乐子（刷抖音/游戏/逛 B 站/写小说） | 面板卡片；当前功能关 |
 | `love-mode` | 快来跟我恋爱吧 | 1.5.0 | 加载开 | 六种关系模式、画像、自动匹配 | 面板卡片 |
 | `meme-wiki` | 梗百科 | 0.2.7 | 加载开；`ext.meme-wiki.enabled=true` | 本地梗库，聊天命中注入上下文 | 面板卡片 |
@@ -102,7 +102,7 @@
 |---|---|---|---|
 | Web 面板（管理面） | `/aurabot/api/*` | 本机闸 + Host 白名单 + CSRF | ❌ 默认不可跨机；风险大 |
 | 开放接口 | `/aurabot/api/open/*` | `Authorization: Bearer <bridge token>` | ✅ 推荐 |
-| 模块开放接口 | `/aurabot/api/open/app/*` | 同上（模块自己再验一次） | ✅ 推荐 |
+| 手机控制台扩展 | `/aurabot/api/ext/mobile-console/*` | 同上（支持独立 token 或复用 bridge） | ✅ 推荐 |
 | QQ 命令 | QQ 私聊/群 | 主人/白名单/委派 | ✅ 作为兜底，不作为 App 主通道 |
 
 ### 3.2 鉴权与网络
@@ -135,14 +135,14 @@ Base：`https://<host>/aurabot/api`
 
 | 方法 | 路径 | 说明 | 关键返回 |
 |---|---|---|---|
-| GET | `/open/info` | 运行状态、在线、登录号、模块清单 | `version, online, login, enabled, dryRun, mood, modules[{id,name,running}]` |
-| GET | `/open/app/overview` | 首屏聚合 | `mood{value,label,reason,emotionTop}`, `outbox{count,oldestAt}`, `stats{received,sent,voice,stickers,errors,day}` |
-| GET | `/open/app/self` | 当前人格 + 记忆摘要 | `persona{id,name,tags,chars,body}`, `prefs{voiceEngine}`, `memory{count,lastConsolidate}` |
-| GET | `/open/app/memory` | 记忆统计 | `count,archived,auto,events,lastConsolidate,vectorReady,vectorMode,assoc` |
-| GET | `/open/app/expression` | 表达概览 | `stickers{count}`, `song{enabled,ready,current,queue}`, `image{enabled,reason}`, `voice{edgeInstalled}` |
-| GET | `/open/app/platforms` | 平台概览 | `qzone{count,lastRun,history,report}`, `douyin{perms,todaySaved,queue,queueAt}`, `heybox{perms,enabled,intervalHours,maxRunsPerDay,perRun,likeDaily,commentDaily,maxPostsPerDay}` |
-| GET | `/open/app/system` | 系统/设置/备份 | `endpoint{httpUrl,wsUrl}`, `modules{total,running}`, `backup{last,count,running,done,total}`, `settings{privateWhitelist,groups[{id,mode}],memberFilter,dangerConfirm}` |
-| GET | `/open/app/logs?limit=&level=&area=` | 日志尾巴 | `entries[]`（limit 1–500） |
+| GET | `/ext/mobile-console/info` | 运行状态、在线、登录号、模块清单 | `version, startedAt, online, login, enabled, dryRun, mood, modules[{id,name,running}]` |
+| GET | `/ext/mobile-console/overview` | 首屏聚合 | `mood{value,label,reason,emotionTop}`, `outbox{count,oldestAt,unavailable}`, `stats{received,sent,voice,stickers,errors,day}` |
+| GET | `/ext/mobile-console/self` | 当前人格 + 记忆摘要 | `persona{id,name,tags,chars,body}`, `prefs{voiceEngine}`, `memory{count,lastConsolidate}` |
+| GET | `/ext/mobile-console/memory` | 记忆统计 | `count,archived,auto,events,lastConsolidate,vectorReady,vectorMode,assoc` |
+| GET | `/ext/mobile-console/expression` | 表达概览 | `stickers{count}`, `song{enabled,ready,current,queue}`, `image{enabled,reason}`, `voice{edgeInstalled}` |
+| GET | `/ext/mobile-console/platforms` | 平台概览 | `qzone{count,lastRun,history,report(approx)}`, `douyin{perms,todaySaved,queue,queueAt}`, `heybox{perms,enabled,intervalHours,maxRunsPerDay,perRun,likeDaily,commentDaily,maxPostsPerDay}` |
+| GET | `/ext/mobile-console/system` | 系统/设置/备份 | `endpoint{httpUrl,wsUrl}`, `modules{total,running}`, `backup{last,count,running,done,total}`, `settings{privateWhitelist,groups[{id,mode}],memberFilter,dangerConfirm}` |
+| GET | `/ext/mobile-console/logs?limit=&level=&area=` | 日志尾巴 | `entries[]`（limit 1–500） |
 | GET | `/open/events?after=&limit=` | 事件轮询 | `seq`, `list[{seq,at,type,chatId,userId,nickname,text/reply}]` |
 
 > `/open/app/overview` 等六个接口内部共用 `overview()`，有 2 秒 TTL 缓存；App 首屏可以并发拉，但不要高频轮询同一组。
@@ -151,58 +151,58 @@ Base：`https://<host>/aurabot/api`
 
 | 方法 | 路径 | 说明 | 请求 | 返回 |
 |---|---|---|---|---|
-| POST | `/open/send` | 让机器人发一条消息 | `{target?:'private:QQ'|'group:群号', text}`；不填 target 发主人 | `{ok,status:'sent'|'dryrun'|'disabled',message}` |
+| POST | `/ext/mobile-console/send` | 让机器人发一条消息 | `{target?:'private:QQ'|'group:群号', text}`；不填 target 发主人 | `{ok,status:'sent'|'dryrun'|'disabled',message}` |
 | POST | `/open/think` | 走人格想一轮，可选发送 | `{prompt, to?}` | `{ok,reply}` |
-| POST | `/open/app/persona/use` | 切换当前人格（本 App 本轮明确不做） | `{id}` | `{ok,current,message}`；限流 6/分 |
-| POST | `/open/app/backup/create` | 异步打包备份 | 无（可空 JSON） | `{ok,message}`；限流 3/分；进度看 `/open/app/system` |
+| POST | `/ext/mobile-console/persona/use` | 切换当前人格（本 App 本轮明确不做） | `{id}` | `{ok,current,message}`；限流 6/分 |
+| POST | `/ext/mobile-console/backup/create` | 异步打包备份 | 无（可空 JSON） | `{ok,message}`；限流 3/分；进度看 `/ext/mobile-console/system` |
 
 > `target` 受 `bridge.allowTargets` 限制：当前是 `whitelist`，只能发给主人/私聊白名单/群白名单。`disabled`/`dryrun` 时不会真发。
 
-### 4.3 模块级开放接口（内置模块，路径在 `/aurabot/api/open/app/*`）
+### 4.3 扩展内聚合接口（统一前缀 `/aurabot/api/ext/mobile-console/*`）
 
 #### 记忆（`memory`）
 
 | 方法 | 路径 | 参数 | 返回 |
 |---|---|---|---|
-| GET | `/open/app/memories` | `q?`, `limit?`(默认 300，上限 1000), `offset?` | `{ok,items,total,hasMore,stats}` |
-| GET | `/open/app/memory/graph-state` | 无 | 图状态（区域/聚类/最近同步） |
-| GET | `/open/app/persona/overview` | 无 | `{ok,list}` 人物概览 |
+| GET | `/ext/mobile-console/memories` | `q?`, `limit?`(默认 60，上限 200), `offset?` | `{ok,items,total,hasMore,stats}` |
+| GET | `/ext/mobile-console/memory/graph-state` | 无 | 图状态（区域/聚类/最近同步） |
+| GET | `/ext/mobile-console/persona/overview` | 无 | `{ok,list}` 人物概览 |
 
 #### 表情包（`stickers`）
 
 | 方法 | 路径 | 参数 | 返回 |
 |---|---|---|---|
-| GET | `/open/app/stickers` | `limit?`(默认 40，上限 200), `offset?` | `{ok,items,total,hasMore,rev}` |
-| GET | `/open/app/sticker/image` | `md5` | 原图二进制；ETag/immutable |
-| GET | `/open/app/sticker/thumb` | `md5`, `w?`(160 等) | 缩略图；304 缓存 |
-| POST | `/open/app/sticker/rename` | `{md5,name?,tags?,rev?}` | `{ok,item,rev}`；409 冲突 |
-| POST | `/open/app/sticker/delete` | `{md5,fromQQ?,rev?}` | `{ok,rev}`；`fromQQ:true` 才连 QQ 收藏一起删 |
-| POST | `/open/app/sticker/delete-batch` | `{md5s[],fromQQ?,rev?}` | `{ok,removed,rev}` |
-| POST | `/open/app/sticker/upload` | `{data:base64,name?,tags?,toQQ?}`，≤8MB | `{ok,item}`；上传限流 5/分 |
+| GET | `/ext/mobile-console/stickers` | `limit?`(默认 40，上限 200), `offset?` | `{ok,items,total,hasMore,rev}` |
+| GET | `/ext/mobile-console/sticker/image` | `md5` | 原图二进制；ETag/immutable |
+| GET | `/ext/mobile-console/sticker/thumb` | `md5`, `w?`(160/320/480) | 缩略图；304 缓存 |
+| POST | `/ext/mobile-console/sticker/rename` | `{md5,name?,tags?,rev?}` | `{ok,item,rev}`；409 冲突 |
+| POST | `/ext/mobile-console/sticker/delete` | `{md5,fromQQ?,rev?}` | `{ok,rev}`；`fromQQ:true` 才连 QQ 收藏一起删 |
+| POST | `/ext/mobile-console/sticker/delete-batch` | `{md5s[],fromQQ?,rev?}` | `{ok,removed,rev}` |
+| POST | `/ext/mobile-console/sticker/upload` | `{data:base64,name?,tags?,toQQ?}`，≤8MB | `{ok,item,rev}`；上传限流 5/分 |
 
-> 写接口限流：改名/删除 30/分，上传 5/分；`rev` 用于乐观并发，冲突返回 409。
+> 写接口限流：改名/删除 30/分，上传 5/分；`rev` 为库级内容哈希 `sha1:<16hex>`，用于乐观并发，冲突返回 409。
 
 #### 生图（`imagegen`，当前功能关）
 
 | 方法 | 路径 | 参数 | 返回 |
 |---|---|---|---|
-| GET | `/open/app/gallery` | `limit?` | `{ok,items[]}`（含文件/URL） |
-| GET | `/open/app/gallery/image` | `file` | 图片二进制 |
-| POST | `/open/app/image/draw` | `{prompt,format?:'gif',shape?,size?,count?1-4,image?base64}` | `{ok,count,files,items[{file,url}],message}`；限流 3/分；只存图库，不发 QQ |
+| GET | `/ext/mobile-console/gallery` | `limit?` | `{ok,items[]}`（含文件/URL） |
+| GET | `/ext/mobile-console/gallery/image` | `file` | 图片二进制 |
+| POST | `/ext/mobile-console/image/draw` | `{prompt,format?:'gif',shape?,size?,count?1-4,image?base64}` | `{ok,count,files,items[{file,url}],message}`；限流 3/分；只存图库，不发 QQ |
 
-#### 小本本（`little-notes`，宿主适配，2026-12-05 上线）
+#### 小本本（`little-notes`，扩展适配）
 
-社区模块本身只有面板本地路由；宿主在 `/open/app/little-notes/*` 做适配，读写同一份 `modules-data/little-notes/notes.json`，社区模块不改。
+社区模块本身只有面板本地路由；`mobile-console` 扩展在 `/ext/mobile-console/little-notes/*` 做适配，读写同一份 `modules-data/little-notes/notes.json`，社区模块不改。
 
 | 方法 | 路径 | 参数 | 返回 |
 |---|---|---|---|
-| GET | `/open/app/little-notes/overview` | 无 | `{ok,enabled,moduleOff,settings,notebooks,total,rev}`；模块没开也回 200 |
-| GET | `/open/app/little-notes/notes` | `chatId?`(缺省私聊), `q?`, `kind?`, `about?`, `day?`, `includeDeleted?`, `limit?`(40/100), `offset?` | `{ok,items,total,hasMore,rev}` |
-| POST | `/open/app/little-notes/add` | `{chatId,text,kind?,about?,tags?,important?,due?}` | `{ok,entry,rev,evicted}` |
-| POST | `/open/app/little-notes/delete` | `{chatId,id,rev?}` | `{ok,gone:true,item,rev}` |
-| POST | `/open/app/little-notes/restore` | `{chatId,id,rev?}` | `{ok,gone:false,item,rev}` |
-| POST | `/open/app/little-notes/pin` | `{chatId,id,rev?}` | `{ok,important,item,rev}` |
-| POST | `/open/app/little-notes/lock` | `{chatId,id,rev?}` | `{ok,locked,item,rev}` |
+| GET | `/ext/mobile-console/little-notes/overview` | 无 | `{ok,enabled,moduleOff,settings,notebooks,total,rev}`；模块没开也回 200 |
+| GET | `/ext/mobile-console/little-notes/notes` | `chatId?`(缺省私聊), `q?`, `kind?`, `about?`, `day?`, `includeDeleted?`, `limit?`(40/100), `offset?` | `{ok,items,total,hasMore,rev}` |
+| POST | `/ext/mobile-console/little-notes/add` | `{chatId,text,kind?,about?,tags?,important?,due?}` | `{ok,entry,rev,evicted}` |
+| POST | `/ext/mobile-console/little-notes/delete` | `{chatId,id,rev?}` | `{ok,gone:true,item,rev}` |
+| POST | `/ext/mobile-console/little-notes/restore` | `{chatId,id,rev?}` | `{ok,gone:false,item,rev}` |
+| POST | `/ext/mobile-console/little-notes/pin` | `{chatId,id,rev?}` | `{ok,important,item,rev}` |
+| POST | `/ext/mobile-console/little-notes/lock` | `{chatId,id,rev?}` | `{ok,locked,item,rev}` |
 
 - `rev` 是文件内容哈希 `sha1:<16hex>`；条目写带旧 `rev` 回 409 + 当前 `item`；`add` 不带 `rev`。
 - `kindLabel`、`dueState`、群本 `label` 都由服务端给；`label` 不返回完整群号。
@@ -239,21 +239,21 @@ Base：`https://<host>/aurabot/api`
 
 | 页面 | 首屏接口 | 交互 |
 |---|---|---|
-| 概览 | `/open/app/overview` + `/open/info` | 下拉刷新；事件流 `/open/events` 轮询 |
-| 她 · 人格 | `/open/app/self` | 只读；本轮不做人格切换 |
-| 她 · 记忆 | `/open/app/memory` + `/open/app/memories` | 搜索 `q`、分页 `offset`；只读优先 |
-| 她 · 人物 | `/open/app/persona/overview` | 只读 |
-| 她 · 心情 | `/open/app/overview` | 当前值/标签；历史需后端补接口 |
-| 表达 · 表情 | `/open/app/stickers` + thumb/image | 分页、改名、删除、上传 |
-| 表达 · 图库 | `/open/app/gallery` + image | 分页、看图；画图需功能开 |
-| 表达 · 语音/翻唱 | `/open/app/expression` | 只读状态 |
-| 平台 · 空间 | `/open/app/platforms` | 只读统计/最近 |
-| 平台 · 抖音 | `/open/app/platforms` | 只读保存数/队列 |
-| 平台 · 小黑盒 | `/open/app/platforms` | 只读权限/频率 |
-| 系统 · 模块 | `/open/info` + `/open/app/system` | 只读；启停留到本地面板 |
-| 系统 · 备份 | `/open/app/system` | 创建备份 `POST /open/app/backup/create` |
-| 系统 · 日志 | `/open/app/logs` | 级别/区域筛选、自动刷新 |
-| 系统 · 连接 | `/open/info` | 显示在线/登录号/版本；不显示 token |
+| 概览 | `/ext/mobile-console/overview` + `/ext/mobile-console/info` | 下拉刷新；事件流 `/open/events` 轮询 |
+| 她 · 人格 | `/ext/mobile-console/self` | 只读；本轮不做人格切换 |
+| 她 · 记忆 | `/ext/mobile-console/memory` + `/ext/mobile-console/memories` | 搜索 `q`、分页 `offset`；只读优先 |
+| 她 · 人物 | `/ext/mobile-console/persona/overview` | 只读 |
+| 她 · 心情 | `/ext/mobile-console/overview` | 当前值/标签；历史需后端补接口 |
+| 表达 · 表情 | `/ext/mobile-console/stickers` + thumb/image | 分页、改名、删除、上传 |
+| 表达 · 图库 | `/ext/mobile-console/gallery` + image | 分页、看图；画图需功能开 |
+| 表达 · 语音/翻唱 | `/ext/mobile-console/expression` | 只读状态 |
+| 平台 · 空间 | `/ext/mobile-console/platforms` | 只读统计/最近 |
+| 平台 · 抖音 | `/ext/mobile-console/platforms` | 只读保存数/队列 |
+| 平台 · 小黑盒 | `/ext/mobile-console/platforms` | 只读权限/频率 |
+| 系统 · 模块 | `/ext/mobile-console/info` + `/ext/mobile-console/system` | 只读；启停留到本地面板 |
+| 系统 · 备份 | `/ext/mobile-console/system` | 创建备份 `POST /ext/mobile-console/backup/create` |
+| 系统 · 日志 | `/ext/mobile-console/logs` | 级别/区域筛选、自动刷新 |
+| 系统 · 连接 | `/ext/mobile-console/info` | 显示在线/登录号/版本；不显示 token |
 
 ### 5.3 设计原则
 
@@ -314,33 +314,33 @@ Base：`https://<host>/aurabot/api`
 - `/avatar/sync-qq`、`/onebot/reconnect`
 
 **B 级中需要克制的**
-- `/open/send`：只发白名单/主人；必须显示目标与「试运行/总开关关」状态。
+- `/ext/mobile-console/send`：只发白名单/主人；必须显示目标与「试运行/总开关关」状态。
 - `/open/think`：会走模型、可能产生费用；建议仅主人私聊使用。
-- `/open/app/image/draw`：花钱；默认只存图库不发 QQ；限流 3/分；二次确认。
+- `/ext/mobile-console/image/draw`：花钱；默认只存图库不发 QQ；限流 3/分；二次确认。
 - 表情删除/批量删除：默认只删本地库，`fromQQ:true` 需额外确认。
 - 人格切换：影响全局回复风格，需确认并提示「下一轮生效」；**本 App 本轮明确不做**。
-- 备份创建：低风险但占磁盘；`/open/app/system` 已回 `backup.running/done/total`，可显示进度。
+- 备份创建：低风险但占磁盘；`/ext/mobile-console/system` 已回 `backup.running/done/total`，可显示进度。
 
 ### 6.3 建议的 App 开放白名单（v1）
 
 **只读**
-- `/open/info`
-- `/open/app/overview|self|memory|expression|platforms|system|logs`
+- `/ext/mobile-console/info`
+- `/ext/mobile-console/overview|self|memory|expression|platforms|system|logs`
 - `/open/events`
-- `/open/app/memories|memory/graph-state|persona/overview`
-- `/open/app/stickers|sticker/image|sticker/thumb`
-- `/open/app/gallery|gallery/image`
-- `/open/app/little-notes/overview|notes`
+- `/ext/mobile-console/memories|memory/graph-state|persona/overview`
+- `/ext/mobile-console/stickers|sticker/image|sticker/thumb`
+- `/ext/mobile-console/gallery|gallery/image`
+- `/ext/mobile-console/little-notes/overview|notes`
 
 **写（需确认）**
-- `/open/send`（仅主人/白名单目标）
-- `/open/app/backup/create`
-- `/open/app/sticker/rename|upload`
-- `/open/app/sticker/delete|delete-batch`（默认 fromQQ=false）
-- `/open/app/image/draw`（功能开 + 限流 + 确认）
-- `/open/app/little-notes/add|delete|restore|pin|lock`（只软删；不改设置、不触发整理/提醒）
+- `/ext/mobile-console/send`（仅主人/白名单目标）
+- `/ext/mobile-console/backup/create`
+- `/ext/mobile-console/sticker/rename|upload`
+- `/ext/mobile-console/sticker/delete|delete-batch`（默认 fromQQ=false）
+- `/ext/mobile-console/image/draw`（功能开 + 限流 + 确认）
+- `/ext/mobile-console/little-notes/add|delete|restore|pin|lock`（只软删；不改设置、不触发整理/提醒）
 
-> 切换人设 `/open/app/persona/use` 本 App 本轮明确不做，不列入白名单。
+> 切换人设 `/ext/mobile-console/persona/use` 本 App 本轮明确不做，不列入白名单。
 
 **不接**
 - 其余 `/aurabot/api/*` 管理面全部不接。

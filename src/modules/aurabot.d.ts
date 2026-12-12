@@ -101,15 +101,6 @@ export interface Logger {
 
 export type Off = () => void
 
-export interface OpenRouteOptions {
-  write?: boolean
-  json?: boolean
-  binary?: boolean
-  max?: number
-  bucket?: string
-  rateMessage?: string
-}
-
 /** 同一人物、同一聊天的原话；assistant 不是用户事实。 */
 export interface ConversationMessage {
   id: string
@@ -291,8 +282,6 @@ export interface Api {
    *  - 不写 / 'panel'：按管理面处理，宿主走本机闸 + Host 闸 + CSRF 闸；
    *  - 'open'：模块自己验凭据（token/签名），允许跨机直连，宿主只留 CSRF 闸。 */
   route(path: string, handler: (req: any, res: any) => any, options?: { access?: 'panel' | 'open' }): Off
-  /** 手机 App 开放接口，由宿主验证 Bearer，随模块停止或重载撤销。 */
-  openRoute(subpath: string, handler: (req: any, res: any) => any, options?: OpenRouteOptions): Off
   onDispose(fn: () => void): Off
 
   // ---- 别的模块和插件内部 ----
@@ -346,8 +335,6 @@ export interface Setting {
 export interface AurabotModule {
   /** 小写字母开头，小写字母 / 数字 / -；和文件夹名一样。和内置模块同名 = 替换它 */
   id: string
-  /** 用户模块开放接口的命名空间，默认取 id。 */
-  openNamespace?: string
   name?: string
   version?: string
   /** 按哪一版扩展接口写的 */
