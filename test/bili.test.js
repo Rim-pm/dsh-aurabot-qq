@@ -1,20 +1,17 @@
-// B 站：签名、Cookie / 链接 / 分享卡片解析、刷一轮（分享、记忆）、看你发来的视频。用假的 B 站和假的模型测。
-import './helpers/bili-lib.js'
+// B 站：签名、Cookie / 链接 / 分享卡片解析、刷一轮（分享、记忆）、看你发来的视频、纯观察者无公开写接口。
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-let api
-let duty
-let normalize
+let api, duty, root
 
 before(async () => {
-  process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-'))
-  api = await import('../extensions/bili-observer/bili/api.js')
-  duty = await import('../extensions/bili-observer/bili/duty.js')
-  ;({ normalize } = await import('../src/core/config.js'))
+  root = mkdtempSync(join(tmpdir(), 'aurabot-bili-'))
+  process.env.AURABOT_DATA_DIR = root
+  api = await import('../extensions/bili-gzr/lib/bili-api.mjs')
+  duty = await import('../extensions/bili-gzr/lib/duty.mjs')
 })
 
 test('WBI 签名和文档里的例子一致', () => {
@@ -73,7 +70,8 @@ test('过滤：播放量、发布时间、看过的', () => {
   assert.deepEqual(duty.filterVideos(list, { minViews: 5000, maxAgeDays: 60, seen: new Set(['d']), now }).map((v) => v.bvid), ['c'])
 })
 
-function fakes({ decisions, cfgOver = {} } = {}) {
+function fakes({ decisions, settingsOver = {} } = {}) {
+  const dir = mkdtempSync(join(root, 'run-'))
   const sent = []
   const events = []
   const eventRecords = []
@@ -91,23 +89,29 @@ function fakes({ decisions, cfgOver = {} } = {}) {
     favVideo: async () => ({ ok: true }),
     resolveShort: async () => 'https://www.bilibili.com/video/BV1bbbbbbbbb',
   }
-  const hub = {
-    runSystemTurn: async (name, title, prompt) => {
-      if (prompt.includes('挑 3 个')) return '["米饭","猫咪"]'
-      if (prompt.includes('看完说说你的想法')) return JSON.stringify(decisions)
-      return ''
-    },
-    sendText: async (chatId, text) => sent.push({ chatId, text }),
-    logChat: () => {},
-  }
   const memory = {
     list: () => [{ text: '主人喜欢猫', about: '10000001' }],
     recentEvents: () => [],
     addEvent: (e) => { eventRecords.push(e); events.push(e.text) },
     add: (m) => facts.push(m.text),
   }
-  const cfg = normalize({ enabled: true, dryRun: false, ownerQQ: '10000001', bili: { enabled: true, cookie: 'SESSDATA=x; bili_jct=y', perRun: 2, keywords: ['米饭'], ...cfgOver } })
-  const b = duty.createBili({ getConfig: () => cfg, hub, memory, log: { info() {}, warn() {}, debug() {} }, api: fakeApi })
+  const settings = { enabled: true, perRun: 2, keywords: '米饭', shareToOwner: true, like: true, maxLikesPerDay: 5, maxFavsPerDay: 10, shotChance: 0, ...settingsOver }
+  const b = duty.createBili({
+    dataDir: (...p) => join(dir, ...p),
+    getSettings: () => settings,
+    getConfig: () => ({ enabled: true, dryRun: false, ownerQQ: '10000001', ownerName: '主人', group: { interests: [] } }),
+    getCookie: () => 'SESSDATA=x; bili_jct=y',
+    sendText: async (chatId, text) => { sent.push({ chatId, text }); return { message_id: '1' } },
+    sendImage: async () => ({ message_id: '2' }),
+    thinkFn: async (prompt) => {
+      if (prompt.includes('挑 3 个')) return '["米饭","猫咪"]'
+      if (prompt.includes('看完说说你的想法')) return JSON.stringify(decisions)
+      return ''
+    },
+    memory,
+    log: { info() {}, warn() {}, debug() {} },
+    api: fakeApi,
+  })
   return { b, sent, events, eventRecords, facts }
 }
 
@@ -121,7 +125,6 @@ test('刷一轮：看视频、分享给主人、记成她的经历', async () =>
   assert.equal(r.watched, 2)
   assert.equal(sent.length, 1)
   assert.equal(sent[0].chatId, 'private:10000001')
-  // #334：私聊分享改成 QQ 里点得开的网页播放器链接
   assert.match(sent[0].text, /会做饭！\nhttps:\/\/www\.bilibili\.com\/blackboard\/webplayer\/mbplayer\.html\?bvid=BV1[^&]*&p=1&autoplay=true$/)
   const seen = eventRecords.filter((e) => e.kind === 'seen')
   assert.equal(seen.length, 2)
@@ -130,9 +133,7 @@ test('刷一轮：看视频、分享给主人、记成她的经历', async () =>
   assert.match(seen[0].meta.url, /bilibili\.com\/video\//)
   assert.match(seen[0].text, /米饭好香.*有个米饭大赛很好玩/)
   assert.deepEqual(facts, [], '看见的内容留在 seen 中，不另存成事实')
-  assert.equal(b.state().comments, 0, '观察者不发评论')
   assert.ok(!events.some((e) => e.includes('下评论')))
-  // 看过的不会再看
   const r2 = await b.run({ force: true })
   assert.equal(r2.ok, false)
 })
@@ -147,7 +148,7 @@ test('看你发来的视频（短链也行）', async () => {
 })
 
 test('B 站 Cookie 分两个框填：纯值、带前缀、整串都认；老配置自动拆开；面板只看得到结尾几位', async () => {
-  const { splitBiliCookie, publicConfig, mergeFromPanel } = await import('../src/core/config.js')
+  const { splitBiliCookie, publicConfig, mergeFromPanel, normalize } = await import('../src/core/config.js')
   assert.equal(splitBiliCookie({ sessdata: 'aaa', biliJct: 'bbb' }).cookie, 'SESSDATA=aaa; bili_jct=bbb')
   assert.equal(splitBiliCookie({ sessdata: 'SESSDATA=aaa', biliJct: 'bili_jct=bbb' }).cookie, 'SESSDATA=aaa; bili_jct=bbb')
   assert.deepEqual(splitBiliCookie({ sessdata: 'buvid3=z; SESSDATA=a%2C1; bili_jct=b; x=1' }), { sessdata: 'a%2C1', biliJct: 'b', buvid3: 'z', buvid4: '', dedeUserId: '', cookie: 'SESSDATA=a%2C1; bili_jct=b; buvid3=z' })
@@ -162,26 +163,9 @@ test('B 站 Cookie 分两个框填：纯值、带前缀、整串都认；老配�
   assert.equal(cleared.bili.cookie, '')
 })
 
-test('评论里的 @昵称 按昵称查到 mid 一起发，查不到的留作文字', async () => {
-  const { createBiliApi } = await import('../extensions/bili-observer/bili/api.js')
-  const posts = []
-  const json = (data) => ({ ok: true, status: 200, headers: { getSetCookie: () => [], get: () => '' }, json: async () => ({ code: 0, data }) })
-  const fetchImpl = async (url, opts = {}) => {
-    const u = String(url)
-    if (u.includes('/x/web-interface/nav')) return json({ wbi_img: { img_url: 'https://i/a.png', sub_url: 'https://i/b.png' } })
-    if (u.includes('/wbi/search/type')) {
-      const kw = new URL(u).searchParams.get('keyword')
-      return json({ result: kw === '大肥鱼' ? [{ uname: '<em class="keyword">大肥鱼</em>', mid: 123 }, { uname: '大肥鱼2', mid: 456 }] : [{ uname: kw + '2', mid: 789 }] })
-    }
-    if (u.includes('/reply/add')) { posts.push(new URLSearchParams(opts.body)); return json({ rpid: 9 }) }
-    return json({ b_3: 'x', b_4: 'y' })
+test('纯观察者内核不暴露公开写方法（postComment / postDanmaku / setSign / setFace）', () => {
+  const client = api.createBiliApi({ getCookie: () => 'SESSDATA=a; bili_jct=b', log: { debug() {} } })
+  for (const name of ['postComment', 'postDanmaku', 'setSign', 'setFace', 'replyFeed']) {
+    assert.equal(client[name], undefined, `观察者不提供 ${name}`)
   }
-  const api = createBiliApi({ getCookie: () => 'SESSDATA=a; bili_jct=b', log: { debug() {} }, fetchImpl })
-  const r = await api.postComment(1, '＠大肥鱼 快看 @没这人 哈哈')
-  assert.deepEqual(r, { rpid: 9, at: ['大肥鱼'], missed: ['没这人'] })
-  assert.equal(posts[0].get('message'), '@大肥鱼 快看 @没这人 哈哈')
-  assert.deepEqual(JSON.parse(posts[0].get('at_name_to_mid')), { '大肥鱼': 123 })
-
-  await api.postComment(1, '没有艾特')
-  assert.equal(posts[1].has('at_name_to_mid'), false)
 })

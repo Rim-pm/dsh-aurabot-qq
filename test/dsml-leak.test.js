@@ -1,4 +1,3 @@
-import './helpers/bili-lib.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,7 +6,7 @@ import { join } from 'node:path'
 import { cleanOutboundText, cleanOutboundSegments, stripToolText, parseReply } from '../src/chat/reply.js'
 import { createHub } from '../src/chat/hub.js'
 import { normalize } from '../src/core/config.js'
-import { createBiliApi } from '../extensions/bili-observer/bili/api.js'
+import { cleanOutboundText as cleanBiliText } from '../extensions/bili-gzr/lib/util.mjs'
 import { createQzone } from '../src/features/qzone.js'
 import { cleanComment } from '../src/features/qzone-social.js'
 import { cleanReply } from '../src/purpose/module.js'
@@ -190,19 +189,11 @@ test('items 钩子加入的工具文字不能进入 TTS 或文字回落', async 
   assert.equal(s.sent.length, 0)
 })
 
-test('B 站评论出口复用清洗，纯调用不请求网络，正常正文保留', async () => {
-  const requests = [], warnings = []
-  const api = createBiliApi({ getCookie: () => 'bili_jct=test', log: { warn: (m) => warnings.push(m) },
-    async fetchImpl(url, options) { requests.push({ url, options }); return { async json() { return { code: 0, data: { rpid: 42 } } } } },
-  })
-  assert.equal((await api.postComment(1, block)).silent, true)
-  assert.equal(requests.length, 0)
-  await api.postComment(1, `前文${block}后文`, { root: 2, parent: 3 })
-  assert.equal(requests.length, 1)
-  const form = new URLSearchParams(requests[0].options.body)
-  assert.equal(form.get('message'), '前文后文')
-  assert.equal(form.get('root'), '2')
-  assert.equal(form.get('parent'), '3')
+test('B 站观察者扩展独立清洗复用 DSML 拦截，纯调用文字拦下，正常正文保留', () => {
+  const warnings = []
+  assert.equal(cleanBiliText(block, { warn: (m) => warnings.push(m) }), '')
+  assert.equal(warnings.length, 1)
+  assert.equal(cleanBiliText(`前文${block}后文`, { warn: (m) => warnings.push(m) }), '前文后文')
   assert.equal(warnings.length, 1)
 })
 

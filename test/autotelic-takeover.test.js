@@ -145,3 +145,16 @@ test('扩展 id 与配置键不同名：bili-observer 读写顶层 bili', () => 
   restoreTakeover({ getConfig: mc.get, setConfig: mc.set, backup })
   assert.equal(mc.raw().bili.autoBrowse, true, '还原写回顶层 bili')
 })
+
+test('bili-gzr v2 原生使用 ext.bili-gzr.autoBrowse：探测、压制与还原直接生效', () => {
+  const mc = memConfig({ ext: { 'bili-gzr': { enabled: true, autoBrowse: true } } })
+  const probe = probeTakeovers({ getConfig: mc.get, liveIds: ['bili-gzr'] })
+  assert.deepEqual(probe.map((x) => `${x.id}|${x.scope}|${x.key}`), ['bili-gzr|ext|autoBrowse'])
+  const backup = applyTakeover({ getConfig: mc.get, setConfig: mc.set, probe })
+  assert.equal(mc.raw().ext['bili-gzr'].autoBrowse, false)
+  assert.deepEqual(backup, { 'bili-gzr': { autoBrowse: true } })
+  mc.set({ ext: { 'bili-gzr': { autoBrowse: true } } })
+  assert.equal(findFlipped({ getConfig: mc.get, backup }).length, 1)
+  restoreTakeover({ getConfig: mc.get, setConfig: mc.set, backup })
+  assert.equal(mc.raw().ext['bili-gzr'].autoBrowse, true)
+})

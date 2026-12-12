@@ -25,11 +25,9 @@
   - 明确声明在原版与本 fork 下的能力差异（或推动 `noMemory` 透传进入上游）。
   - 补齐社区市场 `module.json` 与能力声明。
 
-### 4. `extensions/bili-observer`
+### 4. `extensions/bili-observer` → `extensions/bili-gzr`（已完成 v2.0.0 重构）
 
-- **现状**：通过 `globalThis.aurabot.lib` 强依赖 fork 独有的 `modules/video-understand/bili.js` 与 `core/examples.js`，且与原版内置 `bili` 模块存在路由/配置冲突。
-- **待优化方向**：
-  - 保持为本 fork 专属扩展定位；若未来需要外发给原版用户，需将私有依赖 vendor 进扩展自身，并明确说明如何关闭/替代内置 `bili`。
+- **现状**：已完成更名并彻底解耦为 `extensions/bili-gzr`（v2.0.0），实现零宿主内部库引用、零 fork 私有依赖、独立 `api.settings()` / `api.dataDir()`（带首次启动只读无损迁移）、纯粹观察者内核与独立离线测试，并已清理旧 `extensions/bili-observer/` 与 `test/helpers/bili-lib.js`。施工方案归档见 [BILI-GZR-V2-PLAN.md](archive/BILI-GZR-V2-PLAN.md)。
 
 ---
 

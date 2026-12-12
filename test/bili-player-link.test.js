@@ -1,8 +1,11 @@
 // #334：私聊分享用 QQ 里点得开的网页播放器链接；记忆/流水仍存正式视频地址。
-import './helpers/bili-lib.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { link, playerLink } from '../extensions/bili-observer/bili/duty.js'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-link-'))
+import { link, playerLink } from '../extensions/bili-gzr/lib/duty.mjs'
 
 test('播放器链接带 bvid 与 autoplay，分 P 可指定', () => {
   assert.equal(playerLink('BV1GJ411x7h7'), 'https://www.bilibili.com/blackboard/webplayer/mbplayer.html?bvid=BV1GJ411x7h7&p=1&autoplay=true')

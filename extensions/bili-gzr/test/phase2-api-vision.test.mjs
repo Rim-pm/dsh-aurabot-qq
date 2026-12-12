@@ -1,0 +1,199 @@
+// Phase 2 离线单元测试：纯观察者 B 站客户端（无公开写接口）与独立抽帧视觉层。
+import { test, before } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+let apiMod, visionMod
+
+before(async () => {
+  process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-gzr-p2-'))
+  apiMod = await import('../lib/bili-api.mjs')
+  visionMod = await import('../lib/vision.mjs')
+})
+
+test('bili-api：WBI 签名、findVideoId、parseCookie 与标准例子一致', () => {
+  const q = apiMod.wbiSign({ foo: '114', bar: '514', zab: 1919810 }, '7cd084941338484aae1ad9425b84077c', '4932caff0ff746eab6f01bf08b70ac45', 1702204169 * 1000)
+  assert.equal(q, 'bar=514&foo=114&wts=1702204169&zab=1919810&w_rid=8f6f2b5b3d485fe1886cec6a0be8c5d4')
+  assert.deepEqual(apiMod.findVideoId('https://www.bilibili.com/video/BV1GJ411x7h7/?p=1'), { bvid: 'BV1GJ411x7h7' })
+  assert.deepEqual(apiMod.findVideoId('av170001'), { aid: '170001' })
+  assert.deepEqual(apiMod.findVideoId('https://b23.tv/abc123'), { short: 'https://b23.tv/abc123' })
+  assert.deepEqual(apiMod.parseCookie('SESSDATA=a; bili_jct=b; other=x'), { SESSDATA: 'a', bili_jct: 'b' })
+})
+
+test('bili-api：纯观察者内核不暴露评论、弹幕、改资料、回复流方法', async () => {
+  const calls = []
+  const client = apiMod.createBiliApi({
+    getCookie: () => 'SESSDATA=a; bili_jct=tok',
+    fetchImpl: async (url, opts = {}) => {
+      calls.push({ url: String(url), method: opts.method || 'GET', body: opts.body })
+      return { ok: true, status: 200, json: async () => ({ code: 0, data: {} }) }
+    },
+  })
+  for (const dead of ['postComment', 'postDanmaku', 'setSign', 'setFace', 'replyFeed', 'sniffImageType']) {
+    assert.equal(client[dead], undefined, `观察者不应再提供 ${dead}`)
+  }
+  assert.equal((await client.likeVideo(123)).ok, true)
+  assert.equal((await client.favVideo(123, 456)).ok, true)
+  assert.equal(calls.length, 2)
+  assert.equal(new URLSearchParams(calls[0].body).get('aid'), '123')
+  assert.equal(new URLSearchParams(calls[1].body).get('add_media_ids'), '456')
+
+  const noCsrf = apiMod.createBiliApi({ getCookie: () => 'SESSDATA=a' })
+  await assert.rejects(() => noCsrf.likeVideo(1), /没登录/)
+  await assert.rejects(() => noCsrf.favVideo(1, 2), /bili_jct/)
+})
+
+test('bili-api：playurl 返回 DASH 与 durl、recommend 仅保留 goto=av', async () => {
+  const client = apiMod.createBiliApi({
+    getCookie: () => 'buvid3=test',
+    fetchImpl: async (url) => {
+      if (url.includes('/nav')) {
+        return {
+          json: async () => ({
+            data: {
+              wbi_img: {
+                img_url: 'https://i.example/7cd084941338484aae1ad9425b84077c.png',
+                sub_url: 'https://i.example/4932caff0ff746eab6f01bf08b70ac45.png',
+              },
+            },
+          }),
+        }
+      }
+      if (url.includes('/playurl')) {
+        return {
+          json: async () => ({
+            code: 0,
+            data: {
+              dash: { video: [{ base_url: 'https://cdn.example/1', codecs: 'avc1', height: 480 }], audio: [{ baseUrl: 'https://cdn.example/a' }] },
+              durl: [{ order: 1, url: 'https://cdn.example/p1.mp4', length: 60000, size: 123 }, { order: 2, url: '' }],
+            },
+          }),
+        }
+      }
+      if (url.includes('/rcmd')) {
+        return {
+          json: async () => ({
+            code: 0,
+            data: {
+              item: [
+                { goto: 'ad', bvid: 'BV1badbadbad' },
+                { goto: 'av', bvid: 'BV1goodgood1', id: 11, title: '<em>好</em>视频', owner: { name: 'UP' }, stat: { view: 99 } },
+              ],
+            },
+          }),
+        }
+      }
+      return { json: async () => ({ code: 0, data: {} }) }
+    },
+  })
+
+  const pu = await client.playurl({ bvid: 'BV1aaaaaaaaa', cid: 9 })
+  assert.equal(pu.video.length, 1)
+  assert.equal(pu.durl.length, 1)
+
+  const rec = await client.recommend()
+  assert.equal(rec.length, 1)
+  assert.equal(rec[0].title, '好视频')
+})
+
+test('bili-api：弹幕解压、实体解码、采样与动态解析', async () => {
+  assert.equal(apiMod.decodeEntities('&amp;你好&#20320;&lt;3'), '&你好你<3')
+  const xml = '<?xml version="1.0"?><i><d p="1">前排放着</d><d p="2">23333</d><d p="3">a&amp;b</d></i>'
+  assert.deepEqual(apiMod.pickDanmaku(apiMod.parseDanmakuXml(Buffer.from(xml)), 10), ['前排放着', 'a&b'])
+
+  const dyn = apiMod.parseDynamic({
+    id_str: '111',
+    type: 'DYNAMIC_TYPE_DRAW',
+    modules: {
+      module_author: { name: 'UP', mid: 42, pub_ts: 100 },
+      module_dynamic: {
+        desc: { text: '正文 &amp; 内容' },
+        major: { draw: { items: [{ src: 'https://i/1.jpg' }] } },
+        additional: { type: 'ADDITIONAL_TYPE_UPOWER_LOTTERY' },
+      },
+    },
+  })
+  assert.equal(dyn.kind, 'draw')
+  assert.equal(dyn.text, '正文 & 内容')
+  assert.equal(dyn.lottery, true)
+})
+
+test('vision：findFfmpeg / frameTimes / pickVideoStream / probeCanSee / describeFrames', async () => {
+  assert.equal(visionMod.findFfmpeg('', { hostFfmpeg: 'D:\\host\\ffmpeg.exe', exists: (p) => p === 'D:\\host\\ffmpeg.exe' }), 'D:\\host\\ffmpeg.exe')
+  assert.equal(visionMod.frameTimes(600, 6).length, 6)
+  assert.equal(visionMod.pickVideoStream([{ baseUrl: 'a', codecs: 'hev1', height: 1080, bandwidth: 100 }, { baseUrl: 'b', codecs: 'avc1', height: 720, bandwidth: 300 }]).baseUrl, 'b')
+
+  assert.equal(await visionMod.probeCanSee({ config: { model: { vision: 'off' } } }), false)
+  assert.equal(await visionMod.probeCanSee({ config: { model: { visionModel: { provider: 'p', model: 'v' } } }, includeVisionModel: true }), true)
+  assert.equal(await visionMod.probeCanSee({ listModels: async () => [{ provider: 'p', model: 'm', vision: false }], target: { provider: 'p', model: 'm' } }), false)
+  assert.equal(await visionMod.probeCanSee({ target: { provider: 'p', model: 'm' } }), null, '缺少 listModels 时优雅降级为 null')
+
+  let asked = null
+  const desc = await visionMod.describeFrames({
+    ask: async (o) => { asked = o; return '  一只猫  ' },
+    info: { title: '猫视频', author: 'UP', duration: 60 },
+    frames: [Buffer.from('jpg')],
+    model: { provider: 'p', model: 'v' },
+  })
+  assert.equal(desc, '一只猫')
+  assert.equal(asked.images[0].mediaType, 'image/jpeg')
+  assert.deepEqual(asked.model, { provider: 'p', model: 'v' })
+})
+
+test('vision：grabFrame 代理失败时自动去掉代理直连重试', async () => {
+  let runs = 0
+  const fakeJpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(600, 1)])
+  const spawnImpl = (_exe, _args, opts) => {
+    runs++
+    const proc = new EventEmitter()
+    proc.stdout = new EventEmitter()
+    proc.stderr = new EventEmitter()
+    proc.kill = () => {}
+    queueMicrotask(() => {
+      if (opts.env?.HTTPS_PROXY) {
+        proc.stderr.emit('data', 'proxy err')
+        proc.emit('close', 1)
+      } else {
+        proc.stdout.emit('data', fakeJpg)
+        proc.emit('close', 0)
+      }
+    })
+    return proc
+  }
+  const buf = await visionMod.grabFrame('ffmpeg', 'https://cdn.example/a.m4s', 10, {
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890', PATH: '/bin' },
+    spawnImpl,
+  })
+  assert.equal(runs, 2)
+  assert.equal(buf.length, fakeJpg.length)
+})
+
+test('vision：lookWithVision 完整管道与模型不支持时跳过', async () => {
+  const calls = []
+  const r = await visionMod.lookWithVision({
+    ask: async () => '画面描述',
+    api: { playurl: async () => { calls.push('playurl'); return { video: [{ baseUrl: 'https://cdn.example/v.m4s' }] } } },
+    info: { bvid: 'BV1aaaaaaaaa', cid: 9, duration: 100, title: 'T' },
+    getSettings: () => ({ vision: true, visionFrames: 3 }),
+    deps: {
+      findFfmpeg: () => 'ffmpeg',
+      canSeeImages: async () => true,
+      assertPublicUrl: async () => calls.push('validate'),
+      grabFrame: async (_e, _u, t) => { calls.push(t); return Buffer.from('f') },
+    },
+  })
+  assert.equal(r.text, '画面描述')
+  assert.equal(r.frames.length, 3)
+  assert.deepEqual(calls.slice(0, 2), ['playurl', 'validate'])
+
+  const skipped = await visionMod.lookWithVision({
+    api: { playurl: async () => { throw new Error('should not call') } },
+    info: { bvid: 'BV1aaaaaaaaa', cid: 9, duration: 100, title: 'T' },
+    getSettings: () => ({ vision: true }),
+    deps: { findFfmpeg: () => 'ffmpeg', canSeeImages: async () => false },
+  })
+  assert.deepEqual(skipped, { text: '', frames: [] })
+})

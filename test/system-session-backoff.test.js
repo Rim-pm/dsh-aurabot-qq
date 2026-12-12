@@ -1,5 +1,4 @@
 // 工作区挂载失败发生在后台轮次启动前：退避、清理和各入口必须共用 hub 状态。
-import './helpers/bili-lib.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -8,7 +7,7 @@ import { join } from 'node:path'
 import { normalize } from '../src/core/config.js'
 import { createHub } from '../src/chat/hub.js'
 import { isSessionBackoff } from '../src/chat/session-backoff.js'
-import { createBili } from '../extensions/bili-observer/bili/duty.js'
+import { createBili } from '../extensions/bili-gzr/lib/duty.mjs'
 import { createPurpose } from '../src/purpose/module.js'
 import { createFakeDsh } from './helpers/fake-dsh.js'
 
@@ -262,7 +261,15 @@ test('B站挑关键词遇到挂载失败直接跳过；冷却期间 tick/run 不
   const s = setup(t)
   let apiCalls = 0
   const api = Object.fromEntries(['search', 'popular', 'recommend', 'nav'].map((name) => [name, async () => { apiCalls++; return [] }]))
-  const bili = createBili({ getConfig: () => s.cfg, hub: s.hub, log: s.log, dsh: s.fake.ctx, api })
+  const bili = createBili({
+    dataDir: (...p) => join(s.root, 'data', 'modules-data', 'bili-gzr', ...p),
+    getSettings: () => s.cfg.bili,
+    getConfig: () => s.cfg,
+    runSystemTurn: (...a) => s.hub.runSystemTurn(...a),
+    systemCooldown: (id) => s.hub.systemSessionCooldown(id),
+    log: s.log,
+    api,
+  })
   t.after(() => bili.dispose())
   const first = await bili.run()
   assert.equal(first.skipped, true)

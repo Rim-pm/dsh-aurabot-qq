@@ -1,11 +1,10 @@
 // video-understand 自带的 B 站只读客户端 + 抽帧工具。
 //
-// 本 fork 的 B 站代码在 extensions/bili-observer/bili/*（观察者扩展），内核没有 src/bili/；
-// 扩展文件顶层用 globalThis.aurabot.lib 取核心模块，而内置模块在 setup 前就被静态 import，
-// 那时 lib 还没注入，直接依赖扩展会在启动时炸。这里只把视频理解用得到的只读部分
-// （view / playurl / subtitle / resolveShort + 抽帧 + 画面描述）收进模块内，不产生任何写操作。
+// 本 fork 的 B 站观察者扩展在 extensions/bili-gzr/（独立模块，内核没有 src/bili/）；
+// 这里只把 video-understand 用得到的只读部分（view / playurl / subtitle / resolveShort + 抽帧 + 画面描述）
+// 收进模块内，完全独立且不产生任何写操作。
 //
-// 逻辑与 extensions/bili-observer/bili/{api,vision}.js 保持一致；改那边时留意同步。
+// 逻辑与 extensions/bili-gzr/lib/{bili-api,vision}.mjs 同源；改那边时留意对照。
 
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'

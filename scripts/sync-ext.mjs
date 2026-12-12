@@ -12,7 +12,7 @@
 //
 // 用法：
 //   node scripts/sync-ext.mjs                # 同步所有已安装的扩展
-//   node scripts/sync-ext.mjs bili-observer  # 只同步一个
+//   node scripts/sync-ext.mjs bili-gzr       # 只同步一个
 //   node scripts/sync-ext.mjs --dry-run      # 只打印会做什么，不写盘
 //   node scripts/sync-ext.mjs --check        # 只比较、不写盘；有漂移就非零退出（没装的扩展跳过）
 //

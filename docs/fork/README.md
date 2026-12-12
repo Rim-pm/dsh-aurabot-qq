@@ -21,6 +21,7 @@
 | 文档 | 内容 |
 |---|---|
 | [archive/BILI-OBSERVER-PLAN.md](archive/BILI-OBSERVER-PLAN.md) | B 站模块「观察者模式」改造施工方案（已拆为 `extensions/bili-observer`） |
+| [archive/BILI-GZR-V2-PLAN.md](archive/BILI-GZR-V2-PLAN.md) | `bili-gzr` v2.0 彻底解耦与社区规范重构方案（替代 `bili-observer`，已完成并归档） |
 | [archive/PRIVATE-MODS-PLAN.md](archive/PRIVATE-MODS-PLAN.md) | 私聊社区模块引入核验、风险排序与命令前缀冲突修复方案 |
 | [archive/BILI-JUDGE-FOLLOWUP.md](archive/BILI-JUDGE-FOLLOWUP.md) | B 站订阅判定重放实验暴露的问题与整改记录 |
 | [archive/FEED-TARGET-FOLLOWUP.md](archive/FEED-TARGET-FOLLOWUP.md) | 信息投放群（`feedChatId`）后续接入待决策清单 |

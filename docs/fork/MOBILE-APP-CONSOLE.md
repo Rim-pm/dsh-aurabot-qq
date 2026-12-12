@@ -70,7 +70,7 @@
 
 | id | 名称 | 版本 | 加载/功能状态 | 作用 | 主要控制面 |
 |---|---|---|---|---|---|
-| `bili-observer` | B 站观察者 | 仓库扩展 | 加载开；`bili.enabled=true` | 只看不写：看视频/字幕/热评/弹幕，定时刷、订阅 UP、私聊分享、点赞收藏 | 面板「B 站」/ `/aurabot/api/ext/bili-observer/*` |
+| `bili-gzr` | B 站观察者 | 仓库扩展 | 加载开；`ext['bili-gzr'].enabled=true` | 只看不写：看视频/字幕/热评/弹幕，定时刷、订阅 UP、私聊分享、点赞收藏 | 面板「B 站观察者」/ `/aurabot/api/ext/bili-gzr/*` |
 | `douyin-save` | 抖音 / B 站链接转存 | 仓库扩展 | 加载开；`ext.douyin-save.auto=true`、`groupAuto=true` | 下载视频/图集发回 QQ，按需转写/读评论 | 面板「抖音」/ `/open/app/platforms` 聚合 |
 | `weather` | 天气 · 早安 | 仓库扩展 | 加载开 | 主人私聊注入天气，早安提醒 | 面板「天气」/ `/天气` |
 | `heybox` | 刷小黑盒 | 1.6.3 | 加载开；`heybox.enabled=true` | 逛小黑盒、点赞/评论/发帖、扫码登录 | 面板「小黑盒」 |

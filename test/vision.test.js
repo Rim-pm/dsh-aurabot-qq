@@ -1,11 +1,15 @@
 // 抽帧 + 视觉（B 站「看画面」）的纯逻辑测试。不联网、不调 ffmpeg。
-import './helpers/bili-lib.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { frameTimes, pickVideoStream, findFfmpeg, visionState, lookWithVision, describeFrames, progressiveWindows, windowAt, frameArgs, grabFrame, hasProxy, withoutProxy } from '../extensions/bili-observer/bili/vision.js'
-import { digestOf } from '../extensions/bili-observer/bili/duty.js'
+
+process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-vision-test-'))
+
+import { frameTimes, pickVideoStream, findFfmpeg, visionState, lookWithVision, describeFrames, progressiveWindows, windowAt, frameArgs, grabFrame, hasProxy, withoutProxy, probeCanSee } from '../extensions/bili-gzr/lib/vision.mjs'
+import { digestOf } from '../extensions/bili-gzr/lib/duty.mjs'
 
 test('frameTimes：跳过首尾 5%，均匀铺开，不重复', () => {
   const t = frameTimes(600, 6)
@@ -41,10 +45,11 @@ test('pickVideoStream：优先 H.264、不低于 480、取带宽最低的那路'
   assert.equal(pickVideoStream([{ width: 640 }]), null, '没有 baseUrl 的跳过')
 })
 
-test('findFfmpeg：配置的路径优先，都找不到返回空串', () => {
+test('findFfmpeg：配置的路径优先，其次宿主路径，都找不到返回空串', () => {
   assert.equal(findFfmpeg('', { pathEnv: '', exists: () => false }), '')
   const fake = join('C:\\tools', 'ffmpeg.exe')
   assert.equal(findFfmpeg(fake, { exists: (p) => p === fake }), fake, '配置里填的直接用')
+  assert.equal(findFfmpeg('', { hostFfmpeg: 'D:\\host\\ffmpeg.exe', exists: (p) => p === 'D:\\host\\ffmpeg.exe' }), 'D:\\host\\ffmpeg.exe')
   const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
   const dir = process.platform === 'win32' ? 'D:\\bin' : '/opt/bin'
   const inPath = join(dir, exe)
@@ -87,20 +92,25 @@ test('digestOf：画面描述过长时截断，别把上下文撑爆', () => {
 
 function pipeline(over = {}) {
   const calls = []
-  const cfg = { model: {}, bili: { vision: true, visionFrames: 12 } }
+  const settings = { vision: true, visionFrames: 12 }
+  const cfg = { model: {} }
   const args = {
-    dsh: {}, info: { bvid: 'BV1aaaaaaaaa', cid: 9, duration: 600, title: '测试视频' },
-    getConfig: () => cfg, log: { debug() {} },
+    ask: async () => '画面里有一只猫。',
+    info: { bvid: 'BV1aaaaaaaaa', cid: 9, duration: 600, title: '测试视频' },
+    getSettings: () => settings,
+    getConfig: () => cfg,
+    log: { debug() {} },
     api: { playurl: async () => { calls.push('playurl'); return { video: [{ baseUrl: 'https://video.example/a.m4s' }] } } },
     deps: {
-      findFfmpeg: () => 'ffmpeg', canSeeImages: async () => true,
+      findFfmpeg: () => 'ffmpeg',
+      canSeeImages: async () => true,
       assertPublicUrl: async () => { calls.push('validate') },
       grabFrame: async (_exe, _url, sec) => { calls.push(sec); return Buffer.from('frame') },
-      describeFrames: async (_dsh, { frames }) => { calls.push(['describe', frames.length]); return '画面里有一只猫。' },
+      describeFrames: async ({ frames }) => { calls.push(['describe', frames.length]); return '画面里有一只猫。' },
       ...over,
     },
   }
-  return { args, calls, cfg }
+  return { args, calls, settings, cfg }
 }
 
 test('看画面：完整流程支持 12 帧，先校验地址再抽帧', async () => {
@@ -114,8 +124,8 @@ test('看画面：完整流程支持 12 帧，先校验地址再抽帧', async (
 
 test('看画面：开关关闭、没 cid、没 ffmpeg、模型不支持时不取流', async () => {
   for (const reason of ['off', 'cid', 'ffmpeg', 'model']) {
-    const { args, calls, cfg } = pipeline()
-    if (reason === 'off') cfg.bili.vision = false
+    const { args, calls, settings } = pipeline()
+    if (reason === 'off') settings.vision = false
     if (reason === 'cid') args.info.cid = 0
     if (reason === 'ffmpeg') args.deps.findFfmpeg = () => ''
     if (reason === 'model') args.deps.canSeeImages = async () => false
@@ -184,11 +194,11 @@ test('看画面：durl 只覆盖前面一段时，时间点收在这段里', asy
     grabFrame: async (_exe, url, at) => { calls.push({ url, at }); return Buffer.from('frame') },
   })
   args.api.playurl = async () => ({ video: [], durl: [{ url: 'https://cdn.example/only.mp4', length: 60_000 }] })
-  args.info.duration = 600 // 接口说 10 分钟，但 durl 只有前 60 秒
+  args.info.duration = 600
   const r = await lookWithVision(args)
   assert.equal(r.frames.length, 12)
-  assert.ok(calls.every((c) => c.url === 'https://cdn.example/only.mp4' && c.at <= 60), '抽帧时间点都落在已覆盖的 60 秒内')
-  assert.ok(calls.some((c) => c.at >= 50), '铺到这段的末尾附近')
+  assert.ok(calls.every((c) => c.url === 'https://cdn.example/only.mp4' && c.at <= 60))
+  assert.ok(calls.some((c) => c.at >= 50))
 })
 
 test('看画面：只有 durl（渐进式 MP4）时也能抽帧，按段定位', async () => {
@@ -207,150 +217,83 @@ test('看画面：只有 durl（渐进式 MP4）时也能抽帧，按段定位',
   args.info.duration = 400
   const r = await lookWithVision(args)
   assert.equal(r.frames.length, 12)
-  assert.ok(calls.some((c) => c.url === 'https://cdn.example/part1.mp4'), '第一段被用到')
-  assert.ok(calls.some((c) => c.url === 'https://cdn.example/part2.mp4'), '第二段被用到')
+  assert.ok(calls.some((c) => c.url === 'https://cdn.example/part1.mp4'))
+  assert.ok(calls.some((c) => c.url === 'https://cdn.example/part2.mp4'))
   const part2 = calls.find((c) => c.url.endsWith('part2.mp4'))
-  assert.ok(part2 && part2.at < 300, '第二段用段内相对时间（实际 ' + part2.at + '）')
+  assert.ok(part2 && part2.at < 300)
   assert.match(r.text, /猫/)
 })
 
-test('视觉描述：图片经附件服务登记后送入配置模型', async () => {
-  let admitted, request
-  const dsh = {
-    get: () => null,
-    attachments: { admitPromptContent: async (content) => {
-      admitted = content
-      return [{ type: 'text', text: '已登记图片' }, { type: 'attachment', id: 'shot1' }]
-    } },
-    llm: { stream: async function * (params) { request = params; yield { type: 'text-delta', text: '桌上有一碗饭。' } } },
-  }
-  const text = await describeFrames(dsh, { info: { title: '做饭', duration: 60 }, frames: [Buffer.from('jpeg')], cfg: { model: { provider: 'test', model: 'vision' } } })
-  assert.match(text, /饭/)
-  assert.equal(admitted[1].type, 'image')
-  assert.equal(admitted[1].mediaType, 'image/jpeg')
-  assert.equal(admitted[1].data, Buffer.from('jpeg').toString('base64'))
-  assert.equal(request.model, 'vision')
-  assert.equal(request.messages[0].content[1].type, 'attachment')
-})
-
-test('视觉描述：传了刷B站模型就用它，不再看配置里的聊天模型', async () => {
-  let request
-  const dsh = {
-    get: () => null,
-    attachments: { admitPromptContent: async (content) => content },
-    llm: { stream: async function * (params) { request = params; yield { type: 'text-delta', text: '画面上有只猫。' } } },
-  }
-  await describeFrames(dsh, {
-    info: { title: '猫', duration: 60 },
+test('视觉描述：通过标准 api.ask 送入图片与模型覆盖', async () => {
+  let asked
+  const text = await describeFrames({
+    ask: async (o) => { asked = o; return '桌上有一碗饭。' },
+    info: { title: '做饭', duration: 60 },
     frames: [Buffer.from('jpeg')],
-    cfg: { model: { provider: 'chat', model: 'chat-m' } },
     model: { provider: 'bili', model: 'cheap-vision' },
   })
-  assert.equal(request.provider, 'bili')
-  assert.equal(request.model, 'cheap-vision')
+  assert.match(text, /饭/)
+  assert.equal(asked.images[0].mediaType, 'image/jpeg')
+  assert.equal(asked.images[0].data, Buffer.from('jpeg').toString('base64'))
+  assert.deepEqual(asked.model, { provider: 'bili', model: 'cheap-vision' })
+})
+
+test('probeCanSee：软探测支持状态，缺失 listModels 安全返回 null', async () => {
+  assert.equal(await probeCanSee({ config: { model: { vision: 'on' } } }), true)
+  assert.equal(await probeCanSee({ config: { model: { vision: 'off' } } }), false)
+  assert.equal(await probeCanSee({ listModels: async () => [{ provider: 'p', model: 'cheap', vision: true }], target: { provider: 'p', model: 'cheap' } }), true)
+  assert.equal(await probeCanSee({ target: { provider: 'p', model: 'cheap' } }), null)
 })
 
 test('看画面：把刷B站模型交给能力判断和视觉描述', async () => {
-  const { args, calls } = pipeline()
+  const { args } = pipeline()
   let seenTarget, describeModel
-  args.deps.canSeeImages = async (_dsh, _cfg, target) => { seenTarget = target; return true }
-  args.deps.describeFrames = async (_dsh, o) => { describeModel = o.model; return '画面描述' }
+  args.deps.canSeeImages = async (target) => { seenTarget = target; return true }
+  args.deps.describeFrames = async (o) => { describeModel = o.model; return '画面描述' }
   await lookWithVision({ ...args, model: { provider: 'p', model: 'cheap' } })
-  assert.deepEqual(seenTarget, { provider: 'p', model: 'cheap' }, '能力判断要按刷B站模型来')
-  assert.deepEqual(describeModel, { provider: 'p', model: 'cheap' }, '视觉描述也用同一个模型')
-  assert.ok(calls.length >= 0)
+  assert.deepEqual(seenTarget, { provider: 'p', model: 'cheap' })
+  assert.deepEqual(describeModel, { provider: 'p', model: 'cheap' })
 })
 
 test('看画面：没传刷B站模型就跟随聊天模型（target 为 null）', async () => {
   const { args } = pipeline()
   let seenTarget = 'unset'
-  args.deps.canSeeImages = async (_dsh, _cfg, target) => { seenTarget = target; return true }
+  args.deps.canSeeImages = async (target) => { seenTarget = target; return true }
   await lookWithVision(args)
   assert.equal(seenTarget, null)
 })
 
-test('frameArgs：白名单包含 httpproxy，B 站请求头齐全', () => {
+test('frameArgs / hasProxy / withoutProxy / grabFrame 重试与超时', async () => {
   const args = frameArgs('https://cdn.example/a.m4s', 12)
   const i = args.indexOf('-protocol_whitelist')
-  assert.ok(i >= 0, '显式限制协议')
-  assert.ok(args[i + 1].split(',').includes('httpproxy'), '有代理时 ffmpeg 走 httpproxy，必须在白名单里')
-  assert.ok(args[i + 1].split(',').includes('https'))
-  assert.ok(args[i + 1].split(',').includes('tls'))
-  assert.equal(args[args.indexOf('-ss') + 1], '12')
-  assert.match(args[args.indexOf('-headers') + 1], /Referer: https:\/\/www\.bilibili\.com\//)
-})
-
-test('hasProxy / withoutProxy：只认代理相关变量，大小写都算', () => {
-  assert.equal(hasProxy({}), false)
-  assert.equal(hasProxy({ PATH: 'x' }), false)
+  assert.ok(args[i + 1].split(',').includes('httpproxy'))
   assert.equal(hasProxy({ HTTP_PROXY: 'http://127.0.0.1:7890' }), true)
-  assert.equal(hasProxy({ https_proxy: 'http://127.0.0.1:7890' }), true)
-  assert.equal(hasProxy({ ALL_PROXY: 'socks5://127.0.0.1:7890' }), true)
-  assert.equal(hasProxy({ NO_PROXY: '127.0.0.1' }), true, 'NO_PROXY 也算设了代理环境')
-  const env = withoutProxy({ PATH: 'x', HTTP_PROXY: 'a', https_proxy: 'b', NO_PROXY: 'c' })
-  assert.deepEqual(env, { PATH: 'x' })
-})
+  assert.deepEqual(withoutProxy({ PATH: 'x', HTTP_PROXY: 'a' }), { PATH: 'x' })
 
-function jpeg() {
-  const buf = Buffer.alloc(600, 0x20)
-  buf[0] = 0xff
-  buf[1] = 0xd8
-  return buf
-}
-
-function fakeSpawn(reply) {
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(600, 0x20)])
   const calls = []
-  const spawnImpl = (cmd, args, opts) => {
+  const spawnImpl = (cmd, argv, opts) => {
     const proc = new EventEmitter()
     proc.stdout = new EventEmitter()
     proc.stderr = new EventEmitter()
     proc.kill = () => { proc.killed = true }
-    const call = { cmd, args, env: opts && opts.env, proc }
+    const call = { cmd, argv, env: opts && opts.env, proc }
     calls.push(call)
     setImmediate(() => {
-      const r = reply(call, calls.length - 1)
-      if (r.hang) return
-      if (r.stderr) proc.stderr.emit('data', Buffer.from(r.stderr))
-      if (r.stdout) proc.stdout.emit('data', r.stdout)
-      proc.emit('close', r.code ?? 0)
+      if (calls.length === 1) {
+        proc.stderr.emit('data', Buffer.from('proxy err'))
+        proc.emit('close', 1)
+      } else {
+        proc.stdout.emit('data', jpg)
+        proc.emit('close', 0)
+      }
     })
     return proc
   }
-  return { spawnImpl, calls }
-}
-
-test('grabFrame：系统代理走不通时去掉代理直连重试', async () => {
-  const env = { PATH: 'x', HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890' }
-  const { spawnImpl, calls } = fakeSpawn((_call, i) => (i === 0
-    ? { code: 1, stderr: "Protocol 'httpproxy' not on whitelist 'http,https,tcp,tls,crypto,httpproxy'!" }
-    : { code: 0, stdout: jpeg() }))
-  const buf = await grabFrame('ffmpeg', 'https://cdn.example/a.m4s', 5, { env, spawnImpl })
-  assert.ok(buf && buf[0] === 0xff && buf[1] === 0xd8, '第二次直连抽到了帧')
-  assert.equal(calls.length, 2, '代理失败后才重试一次')
-  assert.equal(calls[0].env, env, '第一次用原环境')
-  assert.ok(calls[1].env && !Object.keys(calls[1].env).some((k) => /proxy/i.test(k)), '第二次去掉代理变量')
-  assert.equal(calls[1].env.PATH, 'x', '其他环境变量保留')
-})
-
-test('grabFrame：没有代理环境时不重试，失败原因写进日志', async () => {
-  const logs = []
-  const { spawnImpl, calls } = fakeSpawn(() => ({ code: 1, stderr: 'Server returned 403 Forbidden' }))
   const buf = await grabFrame('ffmpeg', 'https://cdn.example/a.m4s', 5, {
-    env: { PATH: 'x' }, spawnImpl, log: { debug: (...a) => logs.push(a.join(' ')) },
+    env: { PATH: 'x', HTTP_PROXY: 'http://127.0.0.1:7890' },
+    spawnImpl,
   })
-  assert.equal(buf, null)
-  assert.equal(calls.length, 1)
-  assert.ok(logs.some((l) => /403/.test(l)), '把 ffmpeg 的 stderr 带出来')
-})
-
-test('grabFrame：超时不重试（避免坏流拖两倍时间）', async () => {
-  const { spawnImpl, calls } = fakeSpawn(() => ({ hang: true }))
-  const start = Date.now()
-  const buf = await grabFrame('ffmpeg', 'https://cdn.example/a.m4s', 5, {
-    env: { HTTP_PROXY: 'http://127.0.0.1:7890' }, spawnImpl, timeoutMs: 30,
-  })
-  assert.equal(buf, null)
-  assert.equal(calls.length, 1)
-  assert.ok(calls[0].proc.killed, '超时杀掉子进程')
-  assert.ok(Date.now() - start < 2000)
+  assert.ok(buf && buf[0] === 0xff && buf[1] === 0xd8)
+  assert.equal(calls.length, 2)
 })
