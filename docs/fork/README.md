@@ -15,7 +15,6 @@
 | [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
 | [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
 | [POLISH-BACKLOG.md](POLISH-BACKLOG.md) | 后续模块打磨、社区市场发布与上游差量收敛待办台账 | 规划台账 |
-| [DOUYIN-SAVE-V1-PLAN.md](DOUYIN-SAVE-V1-PLAN.md) | `douyin-save` v1.0 彻底去 `dtk` 极简重构与社区市场发布方案 | 开发规划 |
 
 ## 历史施工方案与 Follow-up 归档（`archive/`）
 
@@ -25,3 +24,4 @@
 | [archive/PRIVATE-MODS-PLAN.md](archive/PRIVATE-MODS-PLAN.md) | 私聊社区模块引入核验、风险排序与命令前缀冲突修复方案 |
 | [archive/BILI-JUDGE-FOLLOWUP.md](archive/BILI-JUDGE-FOLLOWUP.md) | B 站订阅判定重放实验暴露的问题与整改记录 |
 | [archive/FEED-TARGET-FOLLOWUP.md](archive/FEED-TARGET-FOLLOWUP.md) | 信息投放群（`feedChatId`）后续接入待决策清单 |
+| [archive/DOUYIN-SAVE-V1-PLAN.md](archive/DOUYIN-SAVE-V1-PLAN.md) | `douyin-save` v1.0 彻底去 `dtk` 极简重构与社区市场规范化方案（已完成并归档） |

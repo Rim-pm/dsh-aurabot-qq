@@ -6,13 +6,9 @@
 
 ## 一、扩展独立化与社区市场发布（逐个推进）
 
-### 1. `extensions/douyin-save`（当前第一优先级 · 方案已定稿）
+### 1. `extensions/douyin-save`（已完成 v1.0 重构 · 暂不对外发布）
 
-- **已定稿方向**：保留 `id: "douyin-save"`、彻底放弃 `dtk`、首批功能尽量齐全、完全对齐 `MODULE_SPEC.md` 规范。完整方案与 Phase 0~4 排期见 [DOUYIN-SAVE-V1-PLAN.md](DOUYIN-SAVE-V1-PLAN.md)（待切分支 `feat/douyin-save-v1` 开工）。
-- **核心改造项**：
-  - 彻底移除 `dtk` MCP/WSL/Windows 硬编码，内置纯 JS 抖音/B 站解析层 + `video-understand` 软依赖桥接。
-  - 新增 BGM 提取、富元数据/封面、B 站多 P 与码率自适应、直播/主页识别、本地历史与面板自检。
-  - 按 `dsh-aurabot-qq-mods` 规范补齐 `module.json`、`LICENSE`、访问网址清单，并消除测试对仓内 `src/` 的耦合。
+- **现状**：已完成去 `dtk` 纯 JS 抖音/B 站解析、BGM 提取、富元数据/封面、B 站多 P 与码率自适应、`video-understand` 软依赖桥接、本地历史与自检面板，以及国内 `line=1` 备选线路、15 秒断流切线与群聊引用取链优化；已按 `MODULE_SPEC.md` 规范补齐 `module.json`、`LICENSE`、`README.md` 与独立离线测试。暂不发布社区市场，作为规范自包含模块在 fork 内维护。施工方案归档见 [DOUYIN-SAVE-V1-PLAN.md](archive/DOUYIN-SAVE-V1-PLAN.md)。
 
 ### 2. `extensions/weather`
 

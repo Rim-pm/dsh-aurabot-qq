@@ -1,6 +1,6 @@
 # `douyin-save` v1.0 极简去 `dtk` 重构与社区市场发布方案
 
-> 状态：开发规划已定稿（待切分支 `feat/douyin-save-v1` 实施）
+> 状态：已完成并归档（Phase 1~4 重构与真机实测收尾完成；暂不对外发布社区市场，保持规范自包含扩展模块在 fork 内维护）
 > 目标：将 `extensions/douyin-save` 重构为**零外部服务依赖、跨平台安装即用**的极简模块，完全符合官方社区市场（`aureth-labs/dsh-aurabot-qq-mods`）`MODULE_SPEC.md` 规范。
 
 ---
@@ -121,7 +121,7 @@ extensions/douyin-save/
 
 ## 六、分支与提交流程约定
 
-按 [AGENTS.md](../../AGENTS.md) 规范，本次重构必须走 **独立分支 + PR + CI** 流程：
+按 [AGENTS.md](../../../AGENTS.md) 规范，本次重构必须走 **独立分支 + PR + CI** 流程：
 1. 从 `main` 切出 `feat/douyin-save-v1` 分支，按 Phase 粒度分步提交；
 2. 过程中因涉及 `scripts/sync-ext.mjs` 升级（属于 `scripts/` 核心工程脚本）及扩展整包重写，不可直推 `main`；
 3. 全部完成并通过本地 `npm run check` 后 `git push`，提 PR 跑通 `PR Check` CI，最后使用 **merge commit** 合入 `main`。
