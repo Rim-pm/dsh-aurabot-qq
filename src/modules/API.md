@@ -76,7 +76,6 @@ export default {
   version: '0.1.0',           // 你自己的版本号，随便写
   api: 1,                     // 按哪一版扩展接口写的（现在是 {{API}}）
   description: '一句话说明',
-  openNamespace: 'weather',   // 可选：手机 App 开放接口的命名空间，默认用 id
   defaults: { city: '北京' }, // 设置的默认值
   settings: [                 // 面板自动生成设置表单（见「面板」）
     { key: 'city', label: '城市', type: 'text' },
@@ -149,12 +148,7 @@ export default {
 | `api.every(毫秒, fn, 名字?)` | 定时任务（名字用在出错日志里） |
 | `api.later(毫秒, fn)` | 过一会儿做一次 |
 | `api.route('/路径', async (req, res) => 返回值, options?)` | 加一个网页接口：地址是 `/aurabot/api/ext/<id>/路径`；返回对象就当 JSON 回；要自己回（比如图片）就用 `api.core.http.send(res, 200, buf, 'image/png')`。**访问级别默认只许本机**（走宿主本机闸 + Host 闸 + CSRF 闸，和面板管理接口一样）；只有 `{ access: 'open' }` 才允许跨机直连，这时必须由模块自己验证客户端凭据（token / 签名），宿主只保留 CSRF 闸。`{ access: 'panel' }` 与不写等价，留作显式标注 |
-| `api.openRoute('/子路径', handler, options?)` | 加一个手机 App 开放接口，宿主统一校验 Bearer 并处理限流。模块停止或热重载时自动撤销 |
 | `api.onDispose(fn)` | 模块停下时要做的收尾 |
-
-普通用户模块的开放接口地址为 `/aurabot/api/open/app/<openNamespace>/子路径`。`openNamespace` 在模块定义里指定，默认取模块 `id`，只接受小写英文字母、数字和连字符。宿主和内置模块的保留命名空间不可使用，已被其他模块注册的路径也不可覆盖。沿用根路由的模块直接挂在 `/aurabot/api/open/app/子路径`。子路径只填接口部分，例如 `/status`。
-
-`options` 支持 `write: true`（要求 POST，默认也要求 JSON）、`json: false`（允许省略 JSON Content-Type）、`binary: true`（未鉴权时回 HTTP 401 空响应）以及 `max`、`bucket`、`rateMessage`（设置每 IP 每分钟的上限、共用的限流桶和提示）。写接口默认每分钟 10 次，只读接口默认不限流。省略 `bucket` 时以模块 id 和子路径区分配额。
 
 进入 `onDispose` 或导出的 `dispose` 时，`api.setConfig` 和 `api.saveSettings` 已停止写入。模块在停用时若要恢复它临时改过的配置，可以在同步收尾里调用 `api.core.setConfig({ ...要恢复的字段 })`。先用 `api.config()` 核对当时的值，免得盖掉用户后来的修改。异步收尾可写自己的 `api.dataDir()`。
 

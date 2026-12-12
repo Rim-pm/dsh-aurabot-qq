@@ -1,0 +1,101 @@
+// Aurabot 扩展：手机控制台（纯 ESM，零外部依赖）。
+//
+// 分层架构：
+//   lib/kit.mjs               —— Bearer 鉴权（独立密钥 / 联动复用）、反代感知限流、双宿主兼容路由封装
+//   lib/core-routes.mjs       —— info/send + overview/self/memory/expression/platforms/system/logs + persona/use + backup
+//   lib/thumb.mjs             —— 透明 WebP/PNG 缩略图生成与缓存
+//   lib/stickers.mjs          —— 表情包分页、原图/缩略图、内容哈希乐观锁与改删传
+//   lib/gallery.mjs           —— 画廊列表/原图与手机生图
+//   lib/memory.mjs            —— 记忆分页、星图统计与人物总览
+//   lib/little-notes-data.mjs —— 小本本数据读写与乐观锁辅助
+//   lib/little-notes.mjs      —— 小本本 /little-notes/* 开放路由
+//   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS 休眠兜底
+
+import { dirname } from 'node:path'
+import { createMobileKit } from './lib/kit.mjs'
+import { mountCoreRoutes } from './lib/core-routes.mjs'
+import { mountStickerRoutes } from './lib/stickers.mjs'
+import { mountGalleryRoutes } from './lib/gallery.mjs'
+import { mountMemoryRoutes } from './lib/memory.mjs'
+import { mountLittleNotesRoutes } from './lib/little-notes.mjs'
+import { createNamespaceRegistry } from './lib/registry.mjs'
+
+const BASE_PATH = '/aurabot/api/ext/mobile-console'
+
+export const defaults = {
+  token: '',
+}
+
+export const settingFields = [
+  {
+    key: 'token',
+    label: '独立访问密钥（可选）',
+    type: 'password',
+    hint: '留空则复用面板「扩展 → 联动」的 Bearer 密钥；填写后本扩展可脱离联动开关独立鉴权',
+  },
+]
+
+/** @type {import('../aurabot').AurabotModule} */
+export default {
+  id: 'mobile-console',
+  name: '手机控制台',
+  version: '1.0.0',
+  api: 1,
+  description: '面向手机 App 与远端客户端的开放接口网关：聚合总览、记忆、表情包、图库、小本本、系统备份及扩展反向挂载',
+  navGroup: 'market',
+  panel: 'panel.js',
+  defaults,
+  settings: settingFields,
+
+  setup(api, opts = {}) {
+    const startedAt = opts.startedAt || Date.now()
+    const settings = () => ({ ...defaults, ...(api.settings?.() || {}) })
+    const getConfig = () => api.config?.() || {}
+    const dataRoot = opts.dataRoot || dirname(dirname(api.dataDir()))
+    const modulesDataRoot = opts.modulesDataRoot || dirname(api.dataDir())
+
+    const kit = createMobileKit({ api, settings, getConfig })
+    const coreCtrl = mountCoreRoutes(kit, api, {
+      startedAt,
+      dataRoot,
+      backupLib: opts.backupLib,
+    })
+    mountStickerRoutes(kit, api, { dataRoot })
+    mountGalleryRoutes(kit, api, { dataRoot, paintings: opts.paintings })
+    mountMemoryRoutes(kit, api, { modulesDataRoot, dataRoot })
+    mountLittleNotesRoutes(kit, api, { modulesDataRoot, dataRoot })
+    const registry = createNamespaceRegistry(kit, api, { dataRoot })
+
+    const status = () => {
+      const cfg = getConfig()
+      const customToken = String(settings().token || '').trim()
+      return {
+        ok: true,
+        basePath: BASE_PATH,
+        authMode: customToken ? 'custom' : 'bridge',
+        bridgeHttp: Boolean(cfg.bridge?.http),
+        trustedProxy: cfg.security?.trustedProxy === true,
+        backupJob: coreCtrl.getBackupJob(),
+        modules: {
+          stickers: Boolean(api.has?.('stickers')),
+          memory: Boolean(api.has?.('memory')),
+          imagegen: Boolean(api.has?.('imagegen')),
+          littleNotes: Boolean(api.has?.('little-notes')),
+          oasNotify: Boolean(api.has?.('oas-notify')),
+        },
+        namespaces: registry.listNamespaces(),
+      }
+    }
+
+    // 面板自检接口：不加 access: 'open'，按管理面仅本机放行。
+    api.route('/panel-status', async () => status())
+
+    return {
+      basePath: BASE_PATH,
+      registerNamespace: registry.registerNamespace,
+      unregisterNamespace: registry.unregisterNamespace,
+      listNamespaces: registry.listNamespaces,
+      status,
+    }
+  },
+}

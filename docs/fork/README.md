@@ -6,14 +6,14 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [OPEN-APP-ARCHITECTURE.md](OPEN-APP-ARCHITECTURE.md) | `/open/app/*` 四层唯一归属、`kit.js` 契约、`api.openRoute` 隔离与 `moduleOff` 兜底 | 现行契约 |
+| [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md) | 独立扩展 `extensions/mobile-console`（`/ext/mobile-console/*`）契约、41 接口与反向挂载协议 | 现行契约 |
 | [FORK-DESIGN.md](FORK-DESIGN.md) | 本 fork 相对上游的定制设计与运维差异（扩展、`wrapUp`、`feed`、安全闸与快照） | 现行说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 本 fork 独有演进与修复记录（上游 `CHANGELOG.md` 保持同步） | 现行记录 |
 | [PITFALLS.md](PITFALLS.md) | 本 fork 排坑备忘（上游 `docs/pitfalls.md` 保持同步） | 现行记录 |
 | [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md) | 一键/云备份、长期内容寻址归档、本机定时备份、一次性启动快照四套机制对照 | 现行说明 |
 | [MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md) | 手机控制台 App 的开放接口鉴权、接口清单与社区模块适配方案 | 现行规格 |
 | [OAS-INTEGRATION.md](OAS-INTEGRATION.md) | OAS × RimBot 联动方案（`oas-notify`、记忆防火墙、主动观察与控制边界） | 现行方案 |
-| [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/open/app/oas/status`） | 方案定稿 |
+| [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/ext/mobile-console/oas/status`） | 方案定稿 |
 | [FAILURE-RECOVERY.md](FAILURE-RECOVERY.md) | 网关抖动 / 模型故障 / 重启场景下的暂存与补处理机制梳理 | 现行梳理 |
 | [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
 | [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
@@ -29,3 +29,4 @@
 | [archive/BILI-JUDGE-FOLLOWUP.md](archive/BILI-JUDGE-FOLLOWUP.md) | B 站订阅判定重放实验暴露的问题与整改记录 |
 | [archive/FEED-TARGET-FOLLOWUP.md](archive/FEED-TARGET-FOLLOWUP.md) | 信息投放群（`feedChatId`）后续接入待决策清单 |
 | [archive/DOUYIN-SAVE-V1-PLAN.md](archive/DOUYIN-SAVE-V1-PLAN.md) | `douyin-save` v1.0 彻底去 `dtk` 极简重构与社区市场规范化方案（已完成并归档） |
+| [archive/OPEN-APP-ARCHITECTURE.md](archive/OPEN-APP-ARCHITECTURE.md) | 第一阶段核内 `/open/app/*` 接口架构规范（已由 `extensions/mobile-console` 取代并归档） |

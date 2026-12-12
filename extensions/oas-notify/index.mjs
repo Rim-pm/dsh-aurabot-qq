@@ -10,7 +10,7 @@
 //   lib/watch.mjs       —— 状态变化主动告警、指数退避与收工聚合提醒
 //   lib/control.mjs     —— oasc/oas 受控执行、二次确认与行为记忆汇总
 //   lib/app-data.mjs    —— 手机 App 视图数据归一化、游标分页与 runs.csv 统计
-//   lib/app-routes.mjs  —— 可选 /open/app/oas/* 开放路由挂载（无 openRoute 时优雅跳过）
+//   lib/app-routes.mjs  —— 可选 /ext/mobile-console/oas/* 反向挂载（无 mobile-console 时优雅跳过）
 //   lib/handlers.mjs    —— 宿主命令、消息钩子、面板路由与定时器适配
 //
 // 记忆边界：
@@ -35,9 +35,8 @@ export { formatActions, formatAlert, formatErrors, formatStatus, parseControl, s
 /** @type {import('../aurabot').AurabotModule} */
 export default {
   id: 'oas-notify',
-  openNamespace: 'oas',
   name: 'OAS 联动',
-  version: '0.2.0',
+  version: '0.3.0',
   api: 1,
   description: '接收 OAS 通知、查询实例状态、用黑名单降噪、主动观察状态、受控启停；告警不进聊天流水和记忆',
   panel: 'panel.js',

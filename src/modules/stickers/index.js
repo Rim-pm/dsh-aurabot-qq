@@ -1,12 +1,10 @@
 // 内置模块：表情包。偷表情、回复时按情绪配一张、她自己整理表情库。
 // 导出的就是表情库（createStickerStore 的返回值），聊天中枢发表情、偷表情都找它。
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { createStickerStore, stickerPath, MAX_STICKER_BYTES, PANEL_UPLOAD_MAX_BYTES, THUMB_WIDTHS, thumbCachePath, thumbCacheFile, buildStickerThumb, libraryRev } from '../../features/stickers.js'
+import { readFileSync, existsSync } from 'node:fs'
+import { createStickerStore, stickerPath, MAX_STICKER_BYTES, PANEL_UPLOAD_MAX_BYTES } from '../../features/stickers.js'
 import { defineTool, int, str } from '../../tools/tools.js'
 import { fetchImage, segmentBytes, formatBytes } from '../../core/net.js'
-import { findSharp, findFfmpeg, ffmpegSupportsWebp } from '../../core/img.js'
 import { resolvePainting } from '../../features/paintings.js'
 import { imageSize } from '../../chat/inbound.js'
 
@@ -211,181 +209,19 @@ export default {
       return tools
     })
 
-    // 面板与手机 App 共用同一份取数逻辑，避免两处口径不一致。
-    const stickerPage = (req) => {
+    api.route('/stickers', async (req) => {
       const q = http.query(req)
       const limit = Math.min(200, Math.max(1, Math.trunc(Number(q.limit) || 40)))
       const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
-      const lib = store.library()
-      const rev = libraryRev(lib)
-      const all = lib.items.slice().reverse()
-      // 每条都带上库级 rev：App 写回时原样带回，服务端据此判断有没有被面板改过。
-      const items = all.slice(offset, offset + limit).map((it) => ({ ...it, rev }))
-      return { ok: true, items, total: all.length, hasMore: offset + limit < all.length, rev }
-    }
-    const stickerType = (it) => {
-      const ext = it.file.split('.').pop()
-      return ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg'
-    }
-    const etagMatches = (header, etag) => String(header || '').split(',').some((part) => {
-      const tag = part.trim().replace(/^W\//, '')
-      return tag === '*' || tag === etag
+      const all = store.library().items.slice().reverse()
+      return { ok: true, items: all.slice(offset, offset + limit), total: all.length, hasMore: offset + limit < all.length }
     })
-    const stickerImage = (req, res, cache = false) => {
+    api.route('/sticker/image', async (req, res) => {
       const it = store.library().items.find((i) => i.md5 === http.query(req).md5)
       if (!it || !existsSync(stickerPath(it))) return http.send(res, 404, '')
-      const type = stickerType(it)
-      if (!cache) return http.send(res, 200, readFileSync(stickerPath(it)), type)
-      // URL 里带 md5，内容永不变：给足一年 + immutable，客户端和中间层都不会再整批重下。
-      const etag = `"${it.md5}"`
-      res.setHeader?.('cache-control', 'public, max-age=31536000, immutable')
-      res.setHeader?.('etag', etag)
-      if (etagMatches(req.headers?.['if-none-match'], etag)) {
-        res.statusCode = 304
-        res.end?.()
-        return
-      }
-      res.statusCode = 200
-      res.setHeader?.('content-type', type)
-      res.end?.(readFileSync(stickerPath(it)))
-    }
-    api.route('/stickers', async (req) => stickerPage(req))
-    api.route('/sticker/image', async (req, res) => stickerImage(req, res))
-
-    const APP_UPLOAD_MAX_BYTES = 8 * 1024 * 1024
-    // rev 缺失 = 不校验（兼容旧客户端）；传了就必须是数字，非法值按冲突处理。
-    const revOf = (b) => (b && b.rev !== undefined && b.rev !== null && b.rev !== '' ? Number(b.rev) : undefined)
-    const APP_CONFLICT = (r) => ({ ok: false, code: 409, message: '表情已被别处修改', item: r.item, conflicts: r.conflicts, rev: r.rev })
-
-    // 缩略图转码只做一次：thumbs/ 命中后就是纯读文件；同一张并发请求也共用一次转码。
-    let sharpPromise = null
-    const getSharp = () => sharpPromise || (sharpPromise = findSharp())
-    const thumbInflight = new Map()
-    const loadThumb = async (it, w) => {
-      const cached = thumbCachePath(it.md5, w)
-      const sharp = await getSharp()
-      const ffmpeg = sharp ? '' : findFfmpeg(api.config().bili?.ffmpegPath || '')
-      const canWebp = Boolean(sharp) || (ffmpeg ? await ffmpegSupportsWebp(ffmpeg) : false)
-      // 旧版本留下的 PNG 缓存：宿主现在能出 WebP 就重新生成一次，否则会永远命中旧 PNG。
-      if (cached && !(cached.type === 'image/png' && canWebp)) {
-        try { return { buf: readFileSync(cached.path), type: cached.type } } catch (error) {}
-      }
-      const key = `${it.md5}-${w}`
-      if (thumbInflight.has(key)) return thumbInflight.get(key)
-      const job = (async () => {
-        let src
-        try { src = readFileSync(stickerPath(it)) } catch (error) { return null }
-        const out = await buildStickerThumb(src, w, { sharp, ffmpeg, webp: canWebp })
-        // 宿主既没有 sharp 也没有 ffmpeg：只能回退原图，且绝不能按缩略图 URL 缓存大原图。
-        if (!out) {
-          // 升级重生成失败时，旧的 PNG 还能用，别退成原图。
-          if (cached) {
-            try { return { buf: readFileSync(cached.path), type: cached.type } } catch (error) {}
-          }
-          return { buf: src, type: stickerType(it), fallback: true }
-        }
-        const file = thumbCacheFile(it.md5, w, out.ext)
-        try {
-          mkdirSync(dirname(file), { recursive: true })
-          writeFileSync(file, out.buf)
-          if (out.ext === 'webp' && cached?.type === 'image/png') unlinkSync(cached.path)
-        } catch (error) { api.log.warn('缩略图落盘失败：', error.message) }
-        return { buf: out.buf, type: out.type }
-      })().finally(() => thumbInflight.delete(key))
-      thumbInflight.set(key, job)
-      return job
-    }
-
-    api.openRoute?.('/stickers', async (req) => stickerPage(req))
-    api.openRoute?.('/sticker/image', async (req, res) => stickerImage(req, res, true), { binary: true })
-    api.openRoute?.('/sticker/thumb', async (req, res) => {
-      const q = http.query(req)
-      const md5 = String(q.md5 || '')
-      const it = store.library().items.find((i) => i.md5 === md5)
-      if (!it || !existsSync(stickerPath(it))) return http.send(res, 404, '')
-      const w = THUMB_WIDTHS.includes(Number(q.w)) ? Number(q.w) : 160
-      const etag = `"${md5}-${w}"`
-      // 缩略图是 md5 + 宽度的确定产物，缓存文件被清了也能放心回 304。
-      if (etagMatches(req.headers?.['if-none-match'], etag)) {
-        res.statusCode = 304
-        res.setHeader?.('cache-control', 'public, max-age=31536000, immutable')
-        res.setHeader?.('etag', etag)
-        res.end?.()
-        return
-      }
-      const out = await loadThumb(it, w)
-      if (!out) return http.send(res, 404, '')
-      res.statusCode = 200
-      res.setHeader?.('content-type', out.type)
-      if (out.fallback) {
-        res.setHeader?.('cache-control', 'no-store')
-      } else {
-        res.setHeader?.('cache-control', 'public, max-age=31536000, immutable')
-        res.setHeader?.('etag', etag)
-      }
-      res.end?.(out.buf)
-    }, { binary: true })
-
-    // 旧客户端会省略 Content-Type，改名和删除沿用同一份配额。
-    const appEditOpts = { write: true, json: false, max: 30, bucket: 'stickers:write' }
-    api.openRoute?.('/sticker/rename', async (req) => {
-      const b = await http.body(req)
-      const md5 = String(b?.md5 || '').trim()
-      if (!md5) return { ok: false, code: 400, message: '缺少 md5' }
-      if (b.name !== undefined && typeof b.name !== 'string') return { ok: false, code: 400, message: 'name 要是字符串' }
-      if (b.tags !== undefined && !Array.isArray(b.tags)) return { ok: false, code: 400, message: 'tags 要是数组' }
-      if (b.name === undefined && b.tags === undefined) return { ok: false, code: 400, message: '要说改成什么' }
-      const r = store.rename(md5, b.name, b.tags, { rev: revOf(b) })
-      if (r.conflict) return APP_CONFLICT(r)
-      if (!r.ok) return { ok: false, code: 404, message: '表情不存在' }
-      api.log.info('手机端改名 %s → %s', md5.slice(0, 8), r.item.name || '')
-      return { ok: true, item: r.item, rev: r.rev }
-    }, appEditOpts)
-    api.openRoute?.('/sticker/delete', async (req) => {
-      const b = await http.body(req)
-      const md5 = String(b?.md5 || '').trim()
-      if (!md5) return { ok: false, code: 400, message: '缺少 md5' }
-      // 默认只删本地库；只有 App 二次确认后才允许连机器人号 QQ 收藏一起删。
-      const fromQQ = b.fromQQ === true
-      const r = await store.remove(md5, { fromQQ, rev: revOf(b) })
-      if (r.conflict) return APP_CONFLICT(r)
-      if (r.ok) api.log.info('手机端删除表情 %s（QQ 收藏%s）', md5.slice(0, 8), fromQQ ? '一起删' : '保留')
-      // 对不存在的 md5 也回 ok：客户端重试安全。
-      return { ok: true, rev: r.rev }
-    }, appEditOpts)
-    api.openRoute?.('/sticker/delete-batch', async (req) => {
-      const b = await http.body(req)
-      const list = Array.isArray(b?.md5s) ? b.md5s.map((x) => String(x || '').trim()).filter(Boolean) : []
-      if (!list.length) return { ok: false, code: 400, message: '没选表情' }
-      const fromQQ = b.fromQQ === true
-      const r = await store.removeMany(list, { fromQQ, rev: revOf(b) })
-      if (r.conflict) return APP_CONFLICT(r)
-      if (!r.ok) return { ok: true, removed: 0, message: r.message }
-      api.log.info('手机端批量删除表情 %s 张（QQ 收藏%s）', r.removed, fromQQ ? '一起删' : '保留')
-      return { ok: true, removed: r.removed, rev: r.rev }
-    }, appEditOpts)
-    api.openRoute?.('/sticker/upload', async (req) => {
-      const b = await http.body(req)
-      const buf = Buffer.from(String(b?.data || '').replace(/^data:[^,]+,/, ''), 'base64')
-      if (!buf.length) return { ok: false, code: 400, message: '图片是空的' }
-      // 手机上传同样是 JSON + base64（体积 ×1.33、整份在内存里），单独卡 8MB。
-      if (buf.length > APP_UPLOAD_MAX_BYTES) {
-        return { ok: false, code: 413, message: `图片太大：${formatBytes(buf.length)}，手机上传最多 ${formatBytes(APP_UPLOAD_MAX_BYTES)}` }
-      }
-      // 手机上传默认只落本地库、不写机器人号 QQ 收藏：删除默认 fromQQ:false，
-      // 两者不对称会留下「App 里删了、QQ 收藏里还在」的不可见残留（第四轮交接）。
-      // 显式传 toQQ:true 才同步收藏；面板手动上传仍走旧路由、默认 true。
-      const toQQ = b.toQQ === true
-      const r = await store.addFromBuffer(buf, {
-        name: typeof b.name === 'string' ? b.name : '',
-        tags: Array.isArray(b.tags) ? b.tags : [],
-        from: 'panel',
-        toQQ,
-      })
-      if (!r.ok) return { ok: false, code: 400, message: r.reason || '没存成' }
-      api.log.info('手机端上传表情 %s%s', r.item.md5.slice(0, 8), r.existed ? '（已有）' : '')
-      return { ok: true, existed: Boolean(r.existed), item: r.item, rev: r.rev, toQQ }
-    }, { write: true, json: false, max: 5, bucket: 'stickers:upload' })
+      const ext = it.file.split('.').pop()
+      http.send(res, 200, readFileSync(stickerPath(it)), ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg')
+    })
     api.route('/sticker/rename', async (req) => {
       const b = await http.body(req)
       return store.rename(b.md5, b.name, Array.isArray(b.tags) ? b.tags : undefined)

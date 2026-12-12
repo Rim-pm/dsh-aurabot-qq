@@ -8,7 +8,6 @@ import { dataDir, readJson, writeJson } from '../core/store.js'
 import { imageSize, mimeOf, stickerSizeOk } from '../chat/inbound.js'
 import { segmentBytes, fetchImage } from '../core/net.js'
 import { askModel, canSeeImages, visionModelOf } from '../core/llm.js'
-import { thumbWithSharp, thumbWithFfmpeg, ffmpegSupportsWebp } from '../core/img.js'
 
 const dir = () => dataDir('stickers')
 const indexFile = () => join(dir(), 'index.json')
@@ -41,55 +40,6 @@ function saveLibrary(lib) {
 
 export function stickerPath(item) {
   return join(dir(), item.file)
-}
-
-/** 缩略图只开放这三档宽度：任意尺寸会让磁盘上的缓存文件失控。 */
-export const THUMB_WIDTHS = [160, 320, 480]
-
-const thumbDir = () => join(dir(), 'thumbs')
-
-/** 已落盘的缩略图（WebP 优先，ffmpeg 兜底时是 PNG）；没有返回 null。 */
-export function thumbCachePath(md5, w) {
-  for (const ext of ['webp', 'png']) {
-    const file = join(thumbDir(), `${md5}-${w}.${ext}`)
-    if (existsSync(file)) return { path: file, type: ext === 'webp' ? 'image/webp' : 'image/png' }
-  }
-  return null
-}
-
-export function thumbCacheFile(md5, w, ext) {
-  return join(thumbDir(), `${md5}-${w}.${ext}`)
-}
-
-/** 库级版本号：任何写操作成功后 +1，用来给手机 App 的写接口做乐观锁。 */
-export function libraryRev(lib) {
-  const n = Number(lib?.rev)
-  return Number.isInteger(n) && n >= 0 ? n : 0
-}
-
-function bumpRev(lib) {
-  lib.rev = libraryRev(lib) + 1
-  return lib.rev
-}
-
-function withRev(item, lib) {
-  return { ...item, rev: libraryRev(lib) }
-}
-
-/** 生成缩略图：sharp（WebP）优先，ffmpeg（带 libwebp 时 WebP，否则 PNG）兜底；都不可用返回 null。 */
-export async function buildStickerThumb(buf, w, { sharp = null, ffmpeg = '', webp = null } = {}) {
-  const webpOut = await thumbWithSharp(sharp, buf, w)
-  if (webpOut) return { buf: webpOut, type: 'image/webp', ext: 'webp' }
-  if (!ffmpeg) return null
-  const useWebp = webp === null ? await ffmpegSupportsWebp(ffmpeg) : webp === true
-  const out = await thumbWithFfmpeg(buf, w, ffmpeg, { codec: useWebp ? 'webp' : 'png' })
-  if (out) return { buf: out, type: useWebp ? 'image/webp' : 'image/png', ext: useWebp ? 'webp' : 'png' }
-  // 探测说支持、真编的时候却失败（坏图 / 编解码器异常）：退回 PNG，宁可大一点也不能裂图。
-  if (useWebp) {
-    const png = await thumbWithFfmpeg(buf, w, ffmpeg, { codec: 'png' })
-    if (png) return { buf: png, type: 'image/png', ext: 'png' }
-  }
-  return null
 }
 
 /** 模糊匹配：备注 / 标签里包含关键词得分高；完全找不到返回 null。 */
@@ -238,7 +188,6 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
       item.emojiId = await addToQQ(join(dir(), file), '自动收藏')
     }
     lib.items.push(item)
-    bumpRev(lib)
     saveLibrary(lib)
     log.info(`收了一张表情 ${md5.slice(0, 8)}（${width}x${height}）`)
     await trim()
@@ -250,7 +199,6 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
         if (!it) return
         it.name = name || item.summary || '表情'
         it.tags = tags.length ? tags : it.tags
-        bumpRev(l)
         saveLibrary(l)
         if (it.emojiId && it.name) {
           try { await onebot.call('modify_custom_face', { emoji_id: it.emojiId, desc: it.name.slice(0, 20) }) } catch (error) { log.warn('写回 QQ 备注失败：', error.message) }
@@ -292,8 +240,8 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
       let touched = false
       if (name && !exist.name) { exist.name = String(name).slice(0, 12); touched = true }
       if (Array.isArray(tags) && tags.length && !(exist.tags || []).length) { exist.tags = tags; touched = true }
-      if (touched) { bumpRev(lib); saveLibrary(lib) }
-      return { ok: true, item: withRev(exist, lib), existed: true, touched, rev: libraryRev(lib) }
+      if (touched) saveLibrary(lib)
+      return { ok: true, item: exist, existed: true, touched }
     }
     const mime = mimeOf(buf)
     if (!mime.startsWith('image/')) return { ok: false, reason: '不是图片' }
@@ -309,9 +257,8 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
       }
     }
     lib.items.push(item)
-    bumpRev(lib)
     saveLibrary(lib)
-    return { ok: true, item: withRev(item, lib), rev: libraryRev(lib) }
+    return { ok: true, item }
   }
 
   /** 表情库超过上限就清掉最少用的（QQ 收藏表情有数量上限，满了就收不进去了）。 */
@@ -337,32 +284,24 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
     saveLibrary(lib)
   }
 
-  const revMismatch = (lib, rev) => rev !== undefined && Number(rev) !== libraryRev(lib)
-  const conflictOf = (lib, item) => ({ ok: false, conflict: true, code: 409, message: '表情已被别处修改', item: withRev(item, lib), rev: libraryRev(lib) })
-
-  async function remove(md5, { fromQQ = true, rev } = {}) {
+  async function remove(md5, { fromQQ = true } = {}) {
     const lib = loadLibrary()
     const it = lib.items.find((i) => i.md5 === md5)
     if (!it) return { ok: false, reason: '没有这张' }
-    if (revMismatch(lib, rev)) return conflictOf(lib, it)
     if (fromQQ && it.emojiId) {
       try { await onebot.call('delete_custom_face', { emoji_id: it.emojiId }) } catch (error) { log.warn('从 QQ 收藏里删除失败：', error.message) }
     }
     try { unlinkSync(join(dir(), it.file)) } catch (error) {}
     lib.items = lib.items.filter((i) => i.md5 !== md5)
-    bumpRev(lib)
     saveLibrary(lib)
-    return { ok: true, rev: libraryRev(lib) }
+    return { ok: true }
   }
 
   /** 一次删一批：面板多选后一键删掉。fromQQ = 连 QQ 收藏里的那张一起删。 */
-  async function removeMany(md5s, { fromQQ = true, rev } = {}) {
+  async function removeMany(md5s, { fromQQ = true } = {}) {
     const list = [...new Set((Array.isArray(md5s) ? md5s : []).map((x) => String(x || '').trim()).filter(Boolean))]
     if (!list.length) return { ok: false, removed: 0, message: '没选表情' }
-    const lib = loadLibrary()
-    // 库级乐观锁：任一冲突就整批不动，把当前版本和请求里的 md5 一起回给客户端。
-    if (revMismatch(lib, rev)) return { ok: false, conflict: true, code: 409, message: '表情已被别处修改', conflicts: list, rev: libraryRev(lib) }
-    const found = lib.items.filter((i) => list.includes(i.md5))
+    const found = loadLibrary().items.filter((i) => list.includes(i.md5))
     if (!found.length) return { ok: false, removed: 0, message: '这些表情已经不在库里了' }
     let qqFailed = 0
     if (fromQQ && !getConfig().dryRun) {
@@ -376,23 +315,20 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
     // 重新读一遍再写：后台可能刚给别的表情起完名，别把那些改动冲掉
     const fresh = loadLibrary()
     fresh.items = fresh.items.filter((i) => !gone.has(i.md5))
-    bumpRev(fresh)
     saveLibrary(fresh)
     log.info(`批量删掉 ${found.length} 张表情${fromQQ ? '' : '（QQ 收藏保留）'}`)
-    return { ok: true, removed: found.length, qqFailed, rev: libraryRev(fresh), message: `删掉了 ${found.length} 张${qqFailed ? `（${qqFailed} 张没从 QQ 收藏删掉）` : ''}` }
+    return { ok: true, removed: found.length, qqFailed, message: `删掉了 ${found.length} 张${qqFailed ? `（${qqFailed} 张没从 QQ 收藏删掉）` : ''}` }
   }
 
-  function rename(md5, name, tags, { rev } = {}) {
+  function rename(md5, name, tags) {
     const lib = loadLibrary()
     const it = lib.items.find((i) => i.md5 === md5)
     if (!it) return { ok: false }
-    if (revMismatch(lib, rev)) return conflictOf(lib, it)
     if (name !== undefined) it.name = String(name).trim().slice(0, 12)
     if (tags !== undefined) it.tags = [...new Set((Array.isArray(tags) ? tags : []).map((t) => String(t).replace(/^#/, '').trim().slice(0, 8)).filter(Boolean))].slice(0, 5)
-    bumpRev(lib)
     saveLibrary(lib)
     if (it.emojiId && !getConfig().dryRun) onebot.call('modify_custom_face', { emoji_id: it.emojiId, desc: it.name }).catch(() => {})
-    return { ok: true, item: withRev(it, lib), rev: libraryRev(lib) }
+    return { ok: true, item: it }
   }
 
   /** 发表情用的消息段：商城表情按商城表情原样发（带 emoji_id，网关会认回成 mface）；其余本地图片按表情（sub_type=1）发。 */
@@ -441,7 +377,6 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
             if (!it || it.name) continue
             it.name = name || '表情'
             if (tags.length) it.tags = tags
-            bumpRev(l)
             saveLibrary(l)
           }
         })().catch((error) => log.warn('给导入的表情起名出错：', error.message))
@@ -542,7 +477,6 @@ export function createStickerStore({ dsh, getConfig, onebot, log }) {
         if (!cur) { job.skipped++; job.done++; continue }
         cur.name = name
         if (tags.length) cur.tags = tags
-        bumpRev(l)
         saveLibrary(l)
         if (cur.emojiId && !getConfig().dryRun) {
           try { await onebot.call('modify_custom_face', { emoji_id: cur.emojiId, desc: cur.name.slice(0, 20) }) } catch (error) { log.warn('写回 QQ 备注失败：', error.message) }

@@ -1,6 +1,9 @@
-# Open App（`/open/app/*`）接口架构规范
+# Open App（`/open/app/*`）接口架构规范（已归档）
 
-> 状态：现行契约（第一阶段重构基准）
+> ⚠️ **已归档（2026-12）**：第一阶段核内 `src/open-app/` 底座与 `api.openRoute` 已在 `feat/mobile-console-ext` 中彻底解耦并迁出为独立扩展 `extensions/mobile-console`。
+> 现行架构契约见 [MOBILE-CONSOLE-ARCHITECTURE.md](../MOBILE-CONSOLE-ARCHITECTURE.md)。
+
+> 原状态：现行契约（第一阶段重构基准）
 > 适用范围：RimBot 手机 App 远端接口（`/aurabot/api/open/app/*`）
 
 ## 一、背景与目标

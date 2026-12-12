@@ -170,8 +170,7 @@ export default {
       ]
     })
 
-    // 面板与手机 App 共用同一份取数逻辑，避免两处口径不一致。
-    const memoriesPage = async (req) => {
+    api.route('/memories', async (req) => {
       const q = http.query(req)
       // 面板「翻一翻」也带向量检索：只按字面找的话，搜「最近老是睡不好」是找不到「主人经常熬夜」的
       let vec = []
@@ -183,10 +182,7 @@ export default {
       const offset = Math.max(0, Math.trunc(Number(q.offset) || 0))
       const page = memory.page(q.q || '', { limit, offset }, vec)
       return { ok: true, items: page.items, total: page.total, hasMore: page.hasMore, stats: memory.stats() }
-    }
-    api.route('/memories', async (req) => memoriesPage(req))
-
-    api.openRoute?.('/memories', async (req) => memoriesPage(req))
+    })
     // 面板「联想预览」：走真正的 recall 路径，能看见 A→B→C 到底带出了什么、第几跳、打了几折。
     // /memories 用的是 list()，不经过联想扩散，所以那边看不到跳数。
     api.route('/memory/assoc/preview', async (req) => {
@@ -456,7 +452,7 @@ export default {
       })
       // /state 是**只读**统计接口：不能调 buildGraph，那会顺带把布局写盘（副作用）。
       // 这里直接拿原始数据算，开销也小得多（buildGraph 要建边 + 跑布局，约 79ms）。
-      const graphState = () => {
+      api.route('/memory/graph/state', async () => {
         const now = Date.now()
         const meta = new Map((memory.metaAll() || []).map((x) => [x.id, x]))
         const live = (memory.list('') || []).filter((m) => !m.invalidAt)
@@ -489,9 +485,7 @@ export default {
             lastSync: cached.at || 0,
           },
         }
-      }
-      api.route('/memory/graph/state', async () => graphState())
-      api.openRoute?.('/memory/graph-state', async () => graphState())
+      })
       api.route('/memory/graph/autorecall', async (req) => {
         let body = {}
         try { body = (await http.body(req)) || {} } catch {}
@@ -499,7 +493,6 @@ export default {
       })
     }
     api.route('/persona/overview', async () => ({ ok: true, list: memory.personaOverview() }))
-    api.openRoute?.('/persona/overview', async () => ({ ok: true, list: memory.personaOverview() }))
     api.route('/persona/graph', async () => ({ ok: true, ...memory.personaGraph() }))
     api.route('/memory/platforms', async () => ({ ok: true, list: memory.platformStats() }))
     api.route('/memory/related', async (req) => {

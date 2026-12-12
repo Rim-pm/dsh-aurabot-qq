@@ -137,20 +137,18 @@ export function registerOasHandlers({
     }
     return list
   }
-  if (typeof api.openRoute === 'function') {
-    mountOasAppRoutes(api, {
-      dataDir: store.rootDir,
-      settings,
-      ownerQQ,
-      fetchStatus: client.fetchStatus,
-      fetchConfigList: client.fetchConfigList,
-      applyInstancePolicy: client.applyInstancePolicy,
-      catalog,
-      controlAction: control.controlAction,
-      muteAlert: alerts.muteAlert,
-      unmuteAlert: alerts.unmuteAlert,
-    })
-  }
+  mountOasAppRoutes(api, {
+    dataDir: store.rootDir,
+    settings,
+    ownerQQ,
+    fetchStatus: client.fetchStatus,
+    fetchConfigList: client.fetchConfigList,
+    applyInstancePolicy: client.applyInstancePolicy,
+    catalog,
+    controlAction: control.controlAction,
+    muteAlert: alerts.muteAlert,
+    unmuteAlert: alerts.unmuteAlert,
+  })
 
   return {
     normalizePayload,

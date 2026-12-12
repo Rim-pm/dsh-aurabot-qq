@@ -17,11 +17,15 @@
   - 补齐社区市场 `module.json` 与能力声明。
   - 打磨错误提示与边界校验，核对发布前默认配置与 README 说明。
 
-### 3. `extensions/oas-notify`（已完成 v0.2.0 模块化收口）
+### 3. `extensions/oas-notify`（已升级 v0.3.0 · 反向挂载 `mobile-console`）
 
-- **现状**：已完成薄入口 + `lib/store.mjs` / `lib/handlers.mjs` 分层收口，核心领域模块实现零 `api` / `api.core` 耦合；已清理 `RimBot` 文案与仓内相对类型路径，补齐 `module.json`、`LICENSE`、`scripts/install.mjs` 与独立分层单测，并在文档与代码层面明确原版 Aurabot 与本 fork（`noMemory` / `api.openRoute`）的优雅降级行为。
+- **现状**：已完成薄入口 + `lib/store.mjs` / `lib/handlers.mjs` 分层收口，核心领域模块实现零 `api` / `api.core` 耦合；v0.3.0 已去掉对内核 `api.openRoute` 与 `openNamespace` 的依赖，改为通过 `api.use('mobile-console').registerNamespace('oas', ...)` 反向挂载并支持乱序启动与停用清理。
 - **后续可选方向**：
   - 推动 `noMemory` 透传进入上游（见 §三.3），进一步消除 fork 与上游的记忆防火墙差异。
+
+### 5. `extensions/mobile-console`（已完成 v1.0.0 彻底解耦）
+
+- **现状**：已将全部 41 条手机控制台开放接口从 `src/open-app/` 及内置模块（`stickers` / `imagegen` / `memory` / `qzone-social` / `bridge.js` / `img.js`）完整剥离至独立扩展 `extensions/mobile-console`，支持双模式 Bearer 鉴权、`trustedProxy` 反代限流、双宿主兼容与 `registerNamespace` 反向挂载；上述 7 个内核文件已还原至与上游一致。详情见 [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)。
 
 ### 4. `extensions/bili-observer` → `extensions/bili-gzr`（已完成 v2.0.0 重构）
 
@@ -31,8 +35,8 @@
 
 ## 二、仓库规范化小收尾（已完成）
 
-1. **收敛 `src/features/little-notes-open.js`** ✅
-   - 已迁至 `src/open-app/adapters/little-notes-open.js`，彻底收拢至 `src/open-app/adapters/`，减少对 `src/features/` 的侵入。
+1. **收敛 `src/features/little-notes-open.js` 与 `src/open-app/`** ✅
+   - 已先收拢至 `src/open-app/`，随后在 `feat/mobile-console-ext` 中连同 `src/open-app/` 一并迁出至独立扩展 `extensions/mobile-console`，内核零保留。
 2. **收窄上游根目录文档改动面** ✅
    - 已将相对上游的定制说明、变更记录与排坑笔记迁出至 [FORK-DESIGN.md](FORK-DESIGN.md)、[CHANGELOG.md](CHANGELOG.md)、[PITFALLS.md](PITFALLS.md)，并将根目录 `README.md`、`README_EN.md`、`CHANGELOG.md` 与 `docs/` 根目录上游文档恢复与 `upstream/main` 一致。
 3. **清理 `src/` 中遗留的旧 `bili-observer` 耦合** ✅

@@ -1,0 +1,16 @@
+{
+  "id": "mobile-console",
+  "name": "手机控制台",
+  "version": "1.0.0",
+  "description": "面向手机 App 与远端客户端的 Bearer 开放接口网关：聚合总览、记忆、表情包、图库、小本本、系统备份，并支持其他扩展反向挂载。",
+  "category": "companion",
+  "tags": ["手机控制台", "远程", "开放接口"],
+  "platforms": ["qq"],
+  "author": "Rim-pm",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem", "plugin-config", "plugin-internals"],
+  "homepage": "https://github.com/Rim-pm/dsh-aurabot-qq/tree/main/extensions/mobile-console"
+}

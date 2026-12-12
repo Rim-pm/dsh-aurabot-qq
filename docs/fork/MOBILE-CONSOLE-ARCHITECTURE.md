@@ -1,0 +1,78 @@
+# 手机控制台扩展（`mobile-console`）架构契约
+
+> 状态：现行契约（已取代归档的 `OPEN-APP-ARCHITECTURE.md`）
+> 适用范围：独立扩展 `extensions/mobile-console`（路由前缀 `/aurabot/api/ext/mobile-console/*`）
+
+---
+
+## 一、设计目标与边界
+
+1. **零内核入侵**：全部手机 App 开放接口从 `src/open-app/`、内置模块与 `bridge.js` 剥离，收敛为标准扩展 `extensions/mobile-console`，同步上游几乎零差量。
+2. **双宿主与服务器部署友好**：
+   - **双宿主兼容**：`registerOpen` 优先带 `{ access: 'open' }` 注册；遇到原版上游只认 `panel` 报错时自动降级为普通 `api.route`，同一份扩展包可直接在原版 Aurabot 与本 fork 运行。
+   - **双模式 Bearer 鉴权**：留空默认复用宿主 `bridge.authorized(req)`；在扩展设置填写独立 `token` 后，可脱离 `bridge.http` 开关独立鉴权。
+   - **反代限流感知**：开启 `security.trustedProxy` 时从 `X-Forwarded-For` 解析最左合法 IP，避免 Nginx / Caddy / Tunnel 反代后全员共用 `127.0.0.1` 限流桶。
+3. **停用安全边界**：`mobile-console` 停用时，所有 `/ext/mobile-console/*` 路由从模块表注销，远端请求落入宿主管理面闸并返回 HTTP `403`，不向外暴露扩展启用状态。
+
+---
+
+## 二、全量接口清单（统一基路径 `/aurabot/api/ext/mobile-console`）
+
+### 1. 基础通信与核心聚合（11 条）
+- `GET /info`：运行状态、在线、登录号、模块清单与 `startedAt`
+- `POST /send`：发送消息到主人或白名单目标，返回稳定 `status: 'sent' | 'dryrun' | 'disabled'`
+- `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`）
+- `GET /self`：当前人格摘要（无 `raw`）、语音偏好与记忆数
+- `GET /memory`：记忆总量、归档、向量状态与联想统计
+- `GET /expression`：表情包数、翻唱状态、生图就绪度、Edge 语音状态
+- `GET /platforms`：空间互动（含近似日报 `report.approx = true`）、抖音转存统计、小黑盒（不泄 `cookie`）
+- `GET /system`：脱敏节点地址、模块运行数、扩展独立 `backupJob` 进度、白名单与群模式
+- `GET /logs`：最近日志（`limit` 1..500）
+- `POST /persona/use`：切换当前人格（`max: 6/分`）
+- `POST /backup/create`：触发扩展独立异步备份（`max: 3/分`）
+
+### 2. 表情包（7 条，内容哈希 `rev` + `thumbs/` 独立缓存）
+- `GET /stickers`、`GET /sticker/image`、`GET /sticker/thumb`（支持 `ETag` 与 `304`，缓存落在 `modules-data/mobile-console/thumbs/`）
+- `POST /sticker/rename`、`POST /sticker/delete`、`POST /sticker/delete-batch`（`fromQQ` 默认 `false`）、`POST /sticker/upload`（`toQQ` 默认 `false`，≤8MB）
+
+### 3. 画廊与生图（3 条）
+- `GET /gallery`、`GET /gallery/image`、`POST /image/draw`（`items[].url` 返回 `/ext/mobile-console/gallery/image?file=...`）
+
+### 4. 记忆详情（3 条）
+- `GET /memories`、`GET /memory/graph-state`、`GET /persona/overview`
+
+### 5. 小本本（7 条）
+- `GET /little-notes/overview`、`GET /little-notes/notes`、`POST /little-notes/add`、`POST /little-notes/delete`、`POST /little-notes/restore`、`POST /little-notes/pin`、`POST /little-notes/lock`
+
+### 6. OAS 联动反向挂载（10 条）
+- `GET /oas/overview`、`GET /oas/status`、`GET /oas/alerts`、`GET /oas/stats`、`POST /oas/settings`、`POST /oas/mute`、`POST /oas/unmute`、`GET /oas/control/catalog`、`POST /oas/control`、`GET /oas/actions`
+
+---
+
+## 三、扩展反向挂载协议（`registerNamespace`）
+
+`mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
+1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`）。
+2. **乱序启动与热卸载**：挂载方（如 `oas-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
+3. **OAS 休眠预占位**：`mobile-console` 预先注册 `/oas/*` 10 条精确路径槽位；`oas-notify` 未装/停用时先验 Bearer，再回 `moduleOff: true` 与脱敏休眠默认态。
+
+---
+
+## 四、相对旧版内核方案的 4 项降级口径
+
+| 项 | 原因 | 现行处理 |
+|---|---|---|
+| `stickers.rev` | 不再侵入 `src/features/stickers.js` 写操作 | 改为对表情列表关键字段算 `sha1:<16位>`；未传 `rev` 放行，传错回 `409` |
+| `overview.outbox` | `outbox` 为 `src/host.js` 私有闭包 | 固定返回 `{ count: 0, oldestAt: 0, unavailable: true }` |
+| `backup/create` | `backupJob` 为 `src/host.js` 私有闭包 | 扩展内维护独立 `backupJob` 互斥锁；与 Web 面板按钮不共享锁 |
+| `platforms.qzone.report` | 不再改 `src/features/qzone-social.js` 持久化 | 按 `state().history`（最多 15 条）今日聚合，带 `approx: true`；今日无记录回 `null` |
+
+---
+
+## 五、手机 App 客户端迁移清单
+
+1. **接口基路径**：`/aurabot/api/open/app/*` → `/aurabot/api/ext/mobile-console/*`；`/open/info` 与 `/open/send` 同步迁至 `/ext/mobile-console/info` 与 `/ext/mobile-console/send`（`/open/think`、`/open/call`、`/open/events` 仍在宿主 `/open/*`）。
+2. **图片拼接路径**：表情原图/缩略图、画廊原图 URL 换至 `/aurabot/api/ext/mobile-console/...`。
+3. **`stickers.rev` 兼容**：将 `rev` 按不透明字符串（`sha1:...`）原样回传，不再假定为自增整数。
+4. **轻量降级展示**：`overview.outbox.unavailable === true` 时隐藏积压角标；`platforms.qzone.report?.approx === true` 可按近似值展示或忽略。
+5. **扩展停用提示**：当 `mobile-console` 未启用时远端访问返回 HTTP `403`，App 将 `403` 提示为「手机控制台扩展未启用或密钥被拒绝」。
