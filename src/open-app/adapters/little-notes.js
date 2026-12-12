@@ -6,7 +6,7 @@ export function mountLittleNotesAdapter(kit, deps) {
   const { open, openWrite } = kit
   const { getConfig, readBody, query, dataDir, mods, hub, log } = deps
 
-  // 模块是社区模块，只提供面板本地路由；这里按 docs/MOBILE-APP-CONSOLE.md 方案 B
+  // 模块是社区模块，只提供面板本地路由；这里按 docs/fork/MOBILE-APP-CONSOLE.md 方案 B
   // 在宿主侧开 /open/app/little-notes/*，读写同一份 notes.json，社区模块一行不改。
   const littleNotesDir = () => dataDir('modules-data', 'little-notes')
   const littleNotesSettings = () => littleNotes.settingsOf(getConfig().ext?.['little-notes'])

@@ -28,15 +28,17 @@
 
 ---
 
-## 阶段三：流程与仓库文档治理
+## 阶段三：流程与仓库文档治理 ✅ 已完成
 
-1. **补全 GitHub Actions CI 检查**
-   - 将 `.github/workflows/pr-check.yml` 中的 `npm test` 升级为 `npm run check`（一次覆盖 `lint` + `sync-ext:check` + `test`；未安装用户扩展时 `sync-ext:check` 自动跳过，不会在 CI 误报）。
+> 阶段三 3 项已在分支 `refactor/phase3-governance` 全部落地并通过验证。
 
-2. **对齐 Git 分支/PR 规则与实际工作流**
-   - 清理合并 1.3.2 后残留的过期本地分支 `backup/pre-merge-1.3.2`。
-   - 修订 `AGENTS.md` 中的分支/PR 分层规则（例如：改动 `src/`、`client/` 或公共契约必须走分支 + PR；纯 `extensions/` 单提交允许直推或明确豁免条件），让制度可执行，避免再出现积累多件事的「杂烩 PR」。
+1. **补全 GitHub Actions CI 检查** ✅
+   - 已将 `.github/workflows/pr-check.yml` 中的 `npm test` 升级为 `npm run check`（一次覆盖 `lint` + `sync-ext:check` + `test`；未安装用户扩展时 `sync-ext:check` 自动跳过，不会在 CI 误报）。
 
-3. **整理 `docs/` 目录层次**
-   - 将 fork 现行有效的设计契约归入 `docs/fork/`（如 `MOBILE-APP-CONSOLE.md`、`OAS-INTEGRATION.md`、`INSTANCE-STATUS-DESIGN.md`、`FAILURE-RECOVERY.md`）。
-   - 将已完成的历史施工方案与 followup（如 `BILI-OBSERVER-PLAN.md`、`PRIVATE-MODS-PLAN.md`、`BILI-JUDGE-FOLLOWUP.md`、`FEED-TARGET-FOLLOWUP.md`）归档到 `docs/fork/archive/`，把 fork 文档与上游文档彻底分开。
+2. **对齐 Git 分支/PR 规则与实际工作流** ✅
+   - 已删除合并 1.3.2 后残留的过期本地分支 `backup/pre-merge-1.3.2`。
+   - 已修订 `AGENTS.md` 中的分支/PR 分层规则（明确 `src/`、`client/`、`scripts/`、`.github/`、公共契约与跨模块改造必须走单主题分支 + PR；同步上游、单扩展内部改动、纯 fork 文档调整在满足检查前提下可直推 `main`），避免再出现积累多件事的「杂烩 PR」。
+
+3. **整理 `docs/` 目录层次** ✅
+   - 已将 fork 现行有效的设计契约与参考档案归入 `docs/fork/`（`MOBILE-APP-CONSOLE.md`、`OAS-INTEGRATION.md`、`INSTANCE-STATUS-DESIGN.md`、`FAILURE-RECOVERY.md`、`rim-dossier.md`）。
+   - 已将已完成的历史施工方案与 followup 归档到 `docs/fork/archive/`（`BILI-OBSERVER-PLAN.md`、`PRIVATE-MODS-PLAN.md`、`BILI-JUDGE-FOLLOWUP.md`、`FEED-TARGET-FOLLOWUP.md`），新增总索引 `docs/fork/README.md` 并同步更新仓库引用，使 `docs/` 根目录仅保留纯上游文档。

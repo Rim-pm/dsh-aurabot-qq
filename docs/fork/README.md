@@ -1,0 +1,25 @@
+# Fork 文档索引
+
+> 说明：`docs/` 根目录保持上游文档；本目录（`docs/fork/`）存放本 fork 现行有效的设计契约、集成规格与运维对照；已完成的历史施工方案与 followup 归档在 [archive/](archive/)。
+
+## 现行设计契约与参考文档
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [OPEN-APP-ARCHITECTURE.md](OPEN-APP-ARCHITECTURE.md) | `/open/app/*` 四层唯一归属、`kit.js` 契约、`api.openRoute` 隔离与 `moduleOff` 兜底 | 现行契约 |
+| [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md) | 一键/云备份、长期内容寻址归档、本机定时备份、一次性启动快照四套机制对照 | 现行说明 |
+| [MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md) | 手机控制台 App 的开放接口鉴权、接口清单与社区模块适配方案 | 现行规格 |
+| [OAS-INTEGRATION.md](OAS-INTEGRATION.md) | OAS × RimBot 联动方案（`oas-notify`、记忆防火墙、主动观察与控制边界） | 现行方案 |
+| [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/open/app/oas/status`） | 方案定稿 |
+| [FAILURE-RECOVERY.md](FAILURE-RECOVERY.md) | 网关抖动 / 模型故障 / 重启场景下的暂存与补处理机制梳理 | 现行梳理 |
+| [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
+| [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
+
+## 历史施工方案与 Follow-up 归档（`archive/`）
+
+| 文档 | 内容 |
+|---|---|
+| [archive/BILI-OBSERVER-PLAN.md](archive/BILI-OBSERVER-PLAN.md) | B 站模块「观察者模式」改造施工方案（已拆为 `extensions/bili-observer`） |
+| [archive/PRIVATE-MODS-PLAN.md](archive/PRIVATE-MODS-PLAN.md) | 私聊社区模块引入核验、风险排序与命令前缀冲突修复方案 |
+| [archive/BILI-JUDGE-FOLLOWUP.md](archive/BILI-JUDGE-FOLLOWUP.md) | B 站订阅判定重放实验暴露的问题与整改记录 |
+| [archive/FEED-TARGET-FOLLOWUP.md](archive/FEED-TARGET-FOLLOWUP.md) | 信息投放群（`feedChatId`）后续接入待决策清单 |

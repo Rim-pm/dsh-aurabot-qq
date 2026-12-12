@@ -9,6 +9,7 @@
 - 入口 `src/host.js`，Web 面板在 `client/client.js`（用 `React.createElement`，不是 JSX）。
 - 模块在 `src/modules/*`，内置模块清单在 `src/modules/index.js` 的 `BUILTINS`。
 - 扩展在 `extensions/*`（自带 `panel.js`，路由挂 `/ext/<name>/*`）。
+- 文档分层：`docs/` 根目录保持上游文档；本 fork 现行设计/契约放 `docs/fork/`，已完成的历史施工方案与 followup 归档在 `docs/fork/archive/`，索引见 `docs/fork/README.md`。
 - 测试在 `test/*.test.js` 与 `extensions/**/*.test.mjs`，用 Node 内置 `node --test`。
 - **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，机器人实际加载的是 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。改完仓库扩展必须跑 `npm run sync-ext -- <id>`，否则运行中的还是旧副本（重启也一样）。
 
@@ -52,9 +53,21 @@ npm run snapshot:list / snapshot:prune  # 查看 / 手动清理快照
 ## 分支与合并
 
 - `origin` = 自己的 fork（`Rim-pm/dsh-aurabot-qq`），`upstream` = 原作者仓（`aureth-labs/dsh-aurabot-qq`）。
-- 同步上游走 release/beta 线：`git fetch upstream` 后 `git merge upstream/release/1.3.0`（或 `upstream/beta`）。
-- 合进 `main` 一律走分支 + PR + CI（`.github/workflows/pr-check.yml`），**用 merge commit，不要 squash**，否则丢上游提交归属。
-- PR 正文写清楚「哪些差异是有意的」，尤其是与上游相反的设计（见下）。
+- 同步上游走 release/beta 线：`git fetch upstream` 后 `git merge upstream/release/1.3.x`（或 `upstream/beta`）。
+- **一个 PR 只做一件事**（单一逻辑主题），避免积累多件事混杂的「杂烩 PR」；合入 `main` 一律用 **merge commit，不要 squash**，否则丢上游提交归属与分步记录；PR 正文写清「哪些差异是有意的」，尤其是与上游相反的设计（见下）。
+
+### 必须走分支 + PR + CI（`.github/workflows/pr-check.yml`）
+
+- 改动 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 或公共契约/架构文档（如 `docs/fork/OPEN-APP-ARCHITECTURE.md`）。
+- 跨多个模块或扩展的联动改造，或包含多个逻辑主题的变更。
+
+### 允许直推 `main` 的豁免条件
+
+仅限**单提交、单一主题**；推前必须在本地跑通 `npm run check`，推后按需执行 `gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main` 补留 CI 记录：
+
+1. **同步上游机械合并**（见下节「同步上游不开 PR」）。
+2. **单个 `extensions/<id>/` 内部小修或独立迭代**：不触碰 `src/`、`client/` 或跨扩展公共契约，且已跑 `npm run sync-ext -- <id>`、对应测试与 `npm run lint`。
+3. **纯 fork 文档 / 运维笔记调整**：仅改动 `docs/fork/**`、`RIMBOT.md`、`AGENTS.md`，不触碰代码与 CI 配置。
 
 ### 同步上游不开 PR
 
@@ -62,8 +75,8 @@ npm run snapshot:list / snapshot:prune  # 查看 / 手动清理快照
 
 ```powershell
 git fetch upstream
-git merge upstream/release/1.3.0   # 或 upstream/beta
-npm test                           # 冲突解决后必跑
+git merge upstream/release/1.3.x   # 换成当前 release 分支，或 upstream/beta
+npm run check                      # 冲突解决后必跑（lint + sync-ext:check + test）
 git push origin main
 gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 ```
