@@ -59,9 +59,26 @@ test('sync-ext：把仓库扩展写进用户模块副本，之后 --check 通过
     assert.equal(r.status, 0, r.stdout + r.stderr)
     assert.match(r.stdout, /已同步/)
     assert.equal(readFileSync(join(modDir, 'index.mjs'), 'utf8'), readFileSync(REPO_INDEX, 'utf8'))
+    assert.equal(
+      readFileSync(join(modDir, 'module.json'), 'utf8'),
+      readFileSync(join(ROOT, 'extensions', 'douyin-save', 'module.json'), 'utf8'),
+    )
+    assert.equal(
+      readFileSync(join(modDir, 'LICENSE'), 'utf8'),
+      readFileSync(join(ROOT, 'extensions', 'douyin-save', 'LICENSE'), 'utf8'),
+    )
+    assert.equal(
+      readFileSync(join(modDir, 'lib', 'providers', 'index.mjs'), 'utf8'),
+      readFileSync(join(ROOT, 'extensions', 'douyin-save', 'lib', 'providers', 'index.mjs'), 'utf8'),
+    )
     const again = run(['--check', 'douyin-save'], dir)
     assert.equal(again.status, 0, again.stdout + again.stderr)
     assert.match(again.stdout, /已是最新/)
+
+    writeFileSync(join(modDir, 'lib', 'providers', 'index.mjs'), '// 过期嵌套文件\n')
+    const drifted = run(['--check', 'douyin-save'], dir)
+    assert.equal(drifted.status, 1, '子目录文件漂移也要检出')
+    assert.match(drifted.stdout, /lib[\\/]providers[\\/]index\.mjs/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
