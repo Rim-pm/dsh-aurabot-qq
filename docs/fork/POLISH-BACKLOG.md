@@ -29,14 +29,14 @@
 
 ---
 
-## 二、仓库规范化小收尾（降低上游合并冲突与残留债）
+## 二、仓库规范化小收尾（已完成）
 
-1. **收敛 `src/features/little-notes-open.js`**
-   - 当前仍位于 `src/features/`，但仅由 `src/open-app/adapters/little-notes.js` 引入，后续可合入 `src/open-app/adapters/` 目录，减少对 `src/features/` 的侵入。
-2. **收窄上游根目录文档改动面**
-   - 审视 `README.md`、`README_EN.md`、`CHANGELOG.md`、`docs/DESIGN.md`、`docs/USER-MANUAL.md`、`docs/BILI-DANMAKU.md`、`docs/AUTOTELIC-TAKEOVER.md` 中相对上游的改动，能迁回 `docs/fork/` 的尽量迁出，减少合并上游时的文档冲突。
-3. **检视 `src/core/config.js` 的个人偏好策略**
-   - 梳理哪些是通用安全保护、哪些属于个人强约束（如 posture/observer 强关），避免无意耦合。
+1. **收敛 `src/features/little-notes-open.js`** ✅
+   - 已迁至 `src/open-app/adapters/little-notes-open.js`，彻底收拢至 `src/open-app/adapters/`，减少对 `src/features/` 的侵入。
+2. **收窄上游根目录文档改动面** ✅
+   - 已将相对上游的定制说明、变更记录与排坑笔记迁出至 [FORK-DESIGN.md](FORK-DESIGN.md)、[CHANGELOG.md](CHANGELOG.md)、[PITFALLS.md](PITFALLS.md)，并将根目录 `README.md`、`README_EN.md`、`CHANGELOG.md` 与 `docs/` 根目录上游文档恢复与 `upstream/main` 一致。
+3. **清理 `src/` 中遗留的旧 `bili-observer` 耦合** ✅
+   - 已将 `src/core/config.js` 的 `bili` 配置段与 `src/autotelic/takeover.js` 对齐上游，移除孤立的 `src/core/examples.js`，并清理 `src/modules/diary/sources.js` 的旧 `bili-observer` 回退；`profilePerms` 保持移除 B 站写权限、`feed` / `wrapUp` / `backup.archive` 保留在核内。
 
 ---
 

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import * as littleNotes from '../../features/little-notes-open.js'
+import * as littleNotes from './little-notes-open.js'
 
 export function mountLittleNotesAdapter(kit, deps) {
   const { open, openWrite } = kit

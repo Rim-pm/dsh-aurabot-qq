@@ -7,6 +7,9 @@
 | 文档 | 内容 | 状态 |
 |---|---|---|
 | [OPEN-APP-ARCHITECTURE.md](OPEN-APP-ARCHITECTURE.md) | `/open/app/*` 四层唯一归属、`kit.js` 契约、`api.openRoute` 隔离与 `moduleOff` 兜底 | 现行契约 |
+| [FORK-DESIGN.md](FORK-DESIGN.md) | 本 fork 相对上游的定制设计与运维差异（扩展、`wrapUp`、`feed`、安全闸与快照） | 现行说明 |
+| [CHANGELOG.md](CHANGELOG.md) | 本 fork 独有演进与修复记录（上游 `CHANGELOG.md` 保持同步） | 现行记录 |
+| [PITFALLS.md](PITFALLS.md) | 本 fork 排坑备忘（上游 `docs/pitfalls.md` 保持同步） | 现行记录 |
 | [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md) | 一键/云备份、长期内容寻址归档、本机定时备份、一次性启动快照四套机制对照 | 现行说明 |
 | [MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md) | 手机控制台 App 的开放接口鉴权、接口清单与社区模块适配方案 | 现行规格 |
 | [OAS-INTEGRATION.md](OAS-INTEGRATION.md) | OAS × RimBot 联动方案（`oas-notify`、记忆防火墙、主动观察与控制边界） | 现行方案 |

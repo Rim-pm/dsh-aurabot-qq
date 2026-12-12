@@ -9,7 +9,7 @@
 1. 核心聚合接口与部分写接口直接堆在 `src/host.js` 尾部；
 2. `stickers` / `imagegen` / `memory` 在模块内部各自手写 `appAuthed`、`APP_401` 与 IP 滑窗限流；
 3. 自研扩展 `oas-notify` 被拆成「扩展本体 + `src/features/oas-app.js` 旁路数据层 + `src/host.js` 路由/风控胶水」三层；
-4. 社区模块 `little-notes` 的宿主适配器散落在 `src/features/little-notes-open.js` 与 `src/host.js` 中。
+4. 社区模块 `little-notes` 的宿主适配器曾散落在 `src/features/little-notes-open.js` 与 `src/host.js` 中（现已统一收拢至 `src/open-app/adapters/`）。
 
 本规范确立两条核心原则：
 - **最小化核心补丁面**：`src/host.js` 只保留 `mountOpenApp(...)` 1 行挂载与前缀兜底，不再堆砌具体 App 业务路由。
