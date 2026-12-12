@@ -56,7 +56,6 @@ import { createNoticeRelay, normalizeWorkspace } from './features/notice.js'
 import { captureSystemPrompt } from './security/leak-guard.js'
 import { applyPendingRestore, cancelRestore, createBackup, listBackups, pendingModules, pendingRestore, setPendingModules, stageReceivedBackup, stageRestore } from './core/backup.js'
 import { pushBackup, listWebdavBackups, downloadWebdavBackup } from './core/backup-push.js'
-import { mountArchiveRoutes } from './core/archive.js'
 import { cleanText } from './core/text.js'
 import { createBridge } from './core/bridge.js'
 import { createDangerGuard, safeOwnedSession } from './security/danger.js'
@@ -186,7 +185,6 @@ export function apply(ctx) {
   let bridge = null
   // 备份与云备份推送的任务状态声明在顶部：setConfig 里改云备份设置时要提前排定时器
   let backupJob = null // { running, done, total, error, result }
-  let archiveCtrl = null // 长期归档路由与定时调度控制器
   let pushJob = null // { running, ok, error, result, at }
   let pushTimer = null // 云备份每日定时
   // 主动发言出站策略服务（docs/OUTBOUND-POLICY-DESIGN.md），装配在模块之前
@@ -218,7 +216,6 @@ export function apply(ctx) {
     if (mods && (JSON.stringify(before.modules) !== JSON.stringify(cfg.modules) || before.safeMode !== cfg.safeMode)) mods.sync().catch(() => {})
     mods?.emit('config', cfg, before)
     if (JSON.stringify(before.backup?.remote) !== JSON.stringify(cfg.backup?.remote)) scheduleRemoteBackup()
-    if (JSON.stringify(before.backup?.archive) !== JSON.stringify(cfg.backup?.archive)) archiveCtrl?.schedule()
     return cfg
   }
   secrets()
@@ -1380,7 +1377,6 @@ export function apply(ctx) {
     unloaded = true
     clearTimeout(firstWatch)
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null } // 云备份的每日定时也要收尾，别留悬空回调
-    archiveCtrl?.dispose() // 长期归档的每日定时同样收尾
     dangerGuard?.dispose()
     approvalRelay?.dispose()
     hub.dispose()
@@ -2724,11 +2720,6 @@ export function apply(ctx) {
     pushTimer = setTimeout(() => { pushTimer = null; if (alive()) doPush(true) }, next.getTime() - Date.now())
     pushTimer.unref?.()
   }
-  // ---------- 长期归档：内容寻址去重，从开始到现在持续保存，换电脑时合成无冗余整体 ----------
-  archiveCtrl = mountArchiveRoutes({
-    route, backupAction, readBody, getConfig, setConfig, mergeFromPanel,
-    workspaceDirOf, openFolder, dataDir, version: VERSION, alive, log,
-  })
   route('/local/status', async () => ({ ok: true, dir: local.dir(), list: local.status() }))
   route('/local/template', async (req) => {
     const slot = String((await readBody(req)).slot || '')
@@ -3023,7 +3014,6 @@ export function apply(ctx) {
   })
 
   scheduleRemoteBackup() // 云备份：到点自动打包推送（配置里关着就是空操作）
-  archiveCtrl.schedule() // 长期归档：到点自动归档（配置里关着就是空操作）
   log.info(`Aurabot v${VERSION} 已加载｜总开关 ${cfg.enabled ? '开' : '关'}｜试运行 ${cfg.dryRun ? '开' : '关'}｜工作区 ${workspaceDirOf(cfg)}`)
 
   return {

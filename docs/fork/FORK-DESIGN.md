@@ -4,7 +4,7 @@
 
 ---
 
-## 一、五个独立社区化扩展（`extensions/*`）
+## 一、六个独立社区化扩展（`extensions/*`）
 
 | 扩展 | 定位 | 独立运行目录 | 备注 |
 |---|---|---|---|
@@ -13,6 +13,7 @@
 | `extensions/weather` | 天气 · 早安（v1.1.0） | `modules/weather` | Open-Meteo + wttr.in 双源容错，早安问候与突变天气提醒 |
 | `extensions/oas-notify` | OAS 联动（v0.3.0） | `modules/oas-notify` | 接收 OAS 通知、黑名单降噪、主动观察与受控执行；支持原版降级与可选手机控制台反向挂载 |
 | `extensions/mobile-console` | 手机控制台（v1.0.0） | `modules/mobile-console` | `/aurabot/api/ext/mobile-console/*` Bearer 开放接口网关、反代限流、缩略图缓存与扩展命名空间注册 |
+| `extensions/archive` | 长期归档（v1.0.0） | `modules/archive` | 内容寻址去重归档、GFS 快照淘汰、按日期导出，以及服务器轻盘 `serverOnly` + 家用电脑 `pull.mjs` 增量拉取 |
 
 - 仓库内 `extensions/<id>/` 是源码，运行副本在 `~/.dsh/plugins-data/aurabot/modules/<id>/`，改后需执行 `npm run sync-ext -- <id>`。
 - 本 fork 的 B 站写权限（`biliSign` / `biliAvatar` / `biliComment`）及弹幕发送（`src/bili/danmaku.js`、`src/modules/bili/danmaku.js`）均已彻底裁剪；`src/modules/video-understand/bili.js` 保留纯只读 B 站辅助。

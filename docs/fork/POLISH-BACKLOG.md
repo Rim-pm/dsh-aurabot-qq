@@ -27,6 +27,10 @@
 
 - **现状**：已将全部 41 条手机控制台开放接口从 `src/open-app/` 及内置模块（`stickers` / `imagegen` / `memory` / `qzone-social` / `bridge.js` / `img.js`）完整剥离至独立扩展 `extensions/mobile-console`，支持双模式 Bearer 鉴权、`trustedProxy` 反代限流、双宿主兼容与 `registerNamespace` 反向挂载；上述 7 个内核文件已还原至与上游一致。详情见 [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)。
 
+### 6. `extensions/archive`（已完成 v1.0.0 彻底解耦）
+
+- **现状**：已将 `src/core/archive.js` 与主面板长期归档卡片完整剥离至独立扩展 `extensions/archive`，内置纯 JS 标准 ZIP 写入器与目录扫描器，新增 GFS（日/周/月）快照淘汰与自动 GC、可配外部目录、按历史日期导出，以及面向小磁盘服务器的 `serverOnly` Bearer Pull 同步协议与家用电脑 `scripts/pull.mjs`；`src/core/archive.js` 已删除，`src/host.js`、`src/core/config.js`、`client/client.js` 归档差量已清零。
+
 ### 4. `extensions/bili-observer` → `extensions/bili-gzr`（已完成 v2.0.0 重构）
 
 - **现状**：已完成更名并彻底解耦为 `extensions/bili-gzr`（v2.0.0），实现零宿主内部库引用、零 fork 私有依赖、独立 `api.settings()` / `api.dataDir()`（带首次启动只读无损迁移）、纯粹观察者内核与独立离线测试，并已清理旧 `extensions/bili-observer/` 与 `test/helpers/bili-lib.js`。施工方案归档见 [BILI-GZR-V2-PLAN.md](archive/BILI-GZR-V2-PLAN.md)。
@@ -57,5 +61,4 @@
 7. **测试沙盒防污染兜底**（`src/core/store.js`）：`NODE_TEST_CONTEXT` 下拦截意外写回真实数据目录。
 8. **长期能力评估**：
    - `src/chat/wrap-up.js`（私聊 `<wait>` / `<close>` 收尾机制）
-   - `src/core/archive.js`（内容寻址去重长期归档）
    - 运维工具脚本（`scripts/snapshot-*`、`scripts/backup-local.js`）
