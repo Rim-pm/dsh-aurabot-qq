@@ -9479,20 +9479,18 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
     /** 备份：打包数据目录，换电脑时导入，重启 DSH 后换上。 */
     function Backup({ toast, st }) {
       const [s, setS] = useState(null)
-      const [as, setAs] = useState(null)
       const [path, setPath] = useState('')
       const [busy, setBusy] = useState(false)
       const [over, setOver] = useState(false)
       const fileRef = useRef(null)
-      const load = () => Promise.all([get('/backup/state'), get('/archive/state')]).then(([b, a]) => { setS(b); setAs(a) })
+      const load = () => get('/backup/state').then(setS)
       useEffect(() => { load() }, [])
       const running = Boolean(s && s.job && s.job.running)
-      const archRunning = Boolean(as && as.job && as.job.running)
       useEffect(() => {
-        if (!running && !archRunning) return
+        if (!running) return
         const t = setInterval(load, 1000)
         return () => clearInterval(t)
-      }, [running, archRunning])
+      }, [running])
       const call = (p, body) => fetch(API + p, { method: 'POST', headers: { 'x-aurabot-backup': '1', 'content-type': 'application/json' }, body: JSON.stringify(body || {}) }).then((r) => r.json())
       const after = (r) => { toast(r.ok ? (r.message || ('备份已导入（' + r.files + ' 个文件），重启 DSH 后换上')) : r.message, r.ok ? 'ok' : 'err'); load() }
       const upload = async (file) => {
@@ -9525,20 +9523,6 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
               h('input', { className: 'ab-input', placeholder: '文件很大时填完整路径，如 D:\\aurabot-backup.zip', value: path, onChange: (e) => setPath(e.target.value) }),
               h(Btn, { small: true, disabled: busy || !path.trim(), onClick: async () => { if (!confirm('导入这个备份？重启 DSH 后会替换这台电脑上的数据。')) return; setBusy(true); try { after(await call('/backup/restore-path', { path })) } finally { setBusy(false) } } }, '导入')),
           ]),
-        h(Card, { title: '长期归档（从开始到现在）', desc: '与上面的全量备份互补：按内容去重，只存每天新增或改动的数据，长期累积成一份无冗余的归档库。换电脑时一键合成整体备份，不用每份都全量重复。' },
-          h('div', { className: 'ab-note warn', style: { marginBottom: 10 } }, '归档库同样含账号凭证和聊天记录，只存在本机数据目录，不会自动上传，导出的整体备份别发给别人。'),
-          h(Row, { label: '每天自动归档', hint: '到点自动把当天的新增/改动存进归档库，长期累积' },
-            h(Switch, { on: as && as.config && as.config.autoRun === true, onChange: async (v) => { const r = await call('/archive/config', { autoRun: v, time: (as && as.config && as.config.time) || '03:45' }); toast(r.message, r.ok ? 'ok' : 'err'); load() } })),
-          as && as.config && as.config.autoRun ? h(Row, { label: '归档时间', hint: '每天几点自动归档' },
-            h('input', { className: 'ab-input', style: { width: 90 }, value: as.config.time, onChange: (e) => { const v = e.target.value; if (/^\d{1,2}:\d{2}$/.test(v)) call('/archive/config', { autoRun: true, time: v }) } })) : null,
-          h('div', { className: 'ab-flex', style: { marginTop: 10 } },
-            h(Btn, { small: true, kind: 'primary', disabled: archRunning, onClick: async () => { const r = await call('/archive/run'); toast(r.ok ? '归档已开始，跑完看状态' : r.message, r.ok ? 'ok' : 'err'); load() } }, archRunning ? '归档中 ' + (as.job.done || 0) + ' / ' + (as.job.total || '…') : '立即归档'),
-            h(Btn, { small: true, disabled: archRunning, onClick: async () => { const r = await call('/archive/compact'); toast(r.message, r.ok ? 'ok' : 'err'); load() } }, '合并清理'),
-            h(Btn, { small: true, disabled: archRunning, onClick: async () => { const r = await call('/archive/export'); toast(r.message, r.ok ? 'ok' : 'err'); load() } }, '导出整体备份'),
-            h(Btn, { small: true, onClick: async () => { const r = await call('/archive/open'); if (!r.ok) toast(r.message) } }, '打开备份文件夹')),
-          archRunning && as.job.error ? h('div', { className: 'ab-note err', style: { marginTop: 10 } }, '归档失败：' + as.job.error) : null,
-          as && as.status ? h('div', { className: 'ab-small ab-muted', style: { marginTop: 10 } }, '对象库：' + as.status.objects + ' 个对象（' + size(as.status.bytes) + '）；快照：' + as.status.snapshots + ' 份' + (as.status.latest ? '（最新 ' + as.status.latest + '）' : '')) : null,
-          as && as.snapshots && as.snapshots.length ? h('div', { style: { marginTop: 8 } }, as.snapshots.slice(-8).reverse().map((d) => h('div', { key: d, className: 'ab-small' }, d))) : null),
         h(Card, { title: '不会带过去的', desc: '这些要在新电脑上重新弄一下。' },
           h('div', { className: 'ab-small ab-muted' }, 'DSH 自己的设置和模型密钥、QQ 网关 SnowLuma 的登录、QQ 工作区以外的 DSH 会话；抖音和小黑盒的浏览器登录要重新扫码；日志和缓存不备份；翻唱环境和桌宠的 Electron 要重新安装；数据目录以外的路径（比如 ffmpeg、本地图片文件夹）在新电脑上要重新填。')))
     }

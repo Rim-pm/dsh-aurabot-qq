@@ -239,7 +239,7 @@ function centralHeader(entry) {
  * sources: [{ name, mtime, data?: Buffer, read?: async () => Buffer|null }]，data 与 read 二选一，
  *   read 返回 null 表示该条目读不到（计入 skipped）；data 为空 Buffer 是合法文件，不算跳过。
  * buildManifest: ({ files, bytes, skipped }) => 对象，数据条目写完后调用，序列化结果作为 aurabot-backup.json 写入。
- * 返回 { files, bytes, skipped }。长期归档库导出整体备份时复用，产出的 zip 与现有备份格式完全一致，
+ * 返回 { files, bytes, skipped }。可供全量备份与其他打包工具复用，产出的 zip 与现有备份格式完全一致，
  * 可直接走 stageRestore 恢复，无需另写恢复链路。
  */
 export async function writeBackupZip(targetPath, sources, buildManifest, { onProgress = () => {}, now = new Date() } = {}) {

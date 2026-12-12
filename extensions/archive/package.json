@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-archive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 长期内容寻址归档扩展：本地 GFS 留存、按日期导出与服务器轻盘 Pull 同步。",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "install-to-aurabot": "node scripts/install.mjs"
+  }
+}

@@ -454,11 +454,6 @@ export const DEFAULTS = {
       autoCreate: true, // 远端没有这个仓库时自动建一个私有的
       forceOverwrite: false, // 允许覆盖「已有内容但不是本工具推的」仓库（清空远端历史重推）：面板显式勾选才开
     },
-    // 长期归档：内容寻址去重，每天把新增/改动存进对象库，累积成无冗余的归档库
-    archive: {
-      autoRun: false, // 每天到点自动归档一次（只存本机，不上传）
-      time: '03:45', // 每天几点自动归档
-    },
   },
   tabs: {}, // 面板记住的小偏好
   // 模块：内置的和数据目录 modules/ 里自己写的。{ 模块id: { enabled, useBuiltin } }，没写的算开着
@@ -1164,10 +1159,6 @@ export function normalize(raw) {
   br.keep = Math.round(num(br.keep, 7, 1, 365))
   br.autoCreate = bool(br.autoCreate, true)
   br.forceOverwrite = bool(br.forceOverwrite, false)
-  if (!isObj(c.backup.archive)) c.backup.archive = { ...DEFAULTS.backup.archive }
-  const ba = c.backup.archive
-  ba.autoRun = bool(ba.autoRun, false)
-  ba.time = hhmm(ba.time, '03:45')
   if (!isObj(c.modules)) c.modules = {}
   for (const [id, m] of Object.entries(c.modules)) {
     if (!isObj(m)) { delete c.modules[id]; continue }
