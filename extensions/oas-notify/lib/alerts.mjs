@@ -1,7 +1,14 @@
-import { writeFileSync } from 'node:fs'
-import { KINDS, KIND_LABEL, MAX_ALERTS } from './constants.mjs'
+import { KINDS, KIND_LABEL } from './constants.mjs'
 import { fmtWindow, formatAlert } from './format.mjs'
-import { appendJsonl, clean, num, parseHM, readJsonl, saveJson, seqOfRow, withTimeout } from './utils.mjs'
+import { clean, num, parseHM, seqOfRow, withTimeout } from './utils.mjs'
+
+const NOOP_LOG = { info() {}, warn() {}, error() {}, debug() {} }
+
+function defaultScheduleLater(ms, fn) {
+  const timer = setTimeout(fn, ms)
+  if (timer && typeof timer.unref === 'function') timer.unref()
+  return () => clearTimeout(timer)
+}
 
 /** 没带 kind 时按文字猜一个，宁可标 error 也别把致命错误当普通消息。 */
 export function inferKind(text) {
@@ -56,9 +63,10 @@ export function decideAlert(recent, alert, { now = Date.now(), dedupeSec = 120, 
 }
 
 export function createAlertService({
-  api, settings, state, saveState, black, blackFile, alertsFile,
-  mainMode, routeMode, pushOn, targetChatId, allowedInstance,
+  settings, store, mainMode, routeMode, pushOn, targetChatId, allowedInstance,
+  sendText, ask, getPersona = () => '', scheduleLater = defaultScheduleLater, log = NOOP_LOG,
 }) {
+  const { state, black } = store
   let pending = []
   let flushTimer = null
 
@@ -71,11 +79,11 @@ export function createAlertService({
   }
 
   function saveBlack() {
-    saveJson(blackFile, black)
+    store.saveBlack()
   }
 
   function readAlerts() {
-    return readJsonl(alertsFile)
+    return store.readAlerts()
   }
 
   function inQuiet(kind, now = new Date()) {
@@ -108,14 +116,10 @@ export function createAlertService({
       appVisible: true,
     }
     if (note) row.note = note
-    appendJsonl(alertsFile, row)
+    store.appendAlert(row)
     state.lastAlert = {
       id: row.id, seq: row.seq, sig: alert.sig, instance: alert.instance,
       task: alert.task, kind: alert.kind, content: alert.content, at: alert.at,
-    }
-    const all = readAlerts()
-    if (all.length > MAX_ALERTS) {
-      try { writeFileSync(alertsFile, all.slice(-MAX_ALERTS).map((r) => JSON.stringify(r)).join('\n') + '\n') } catch (error) {}
     }
     return row
   }
@@ -123,29 +127,33 @@ export function createAlertService({
   // 告警/观察/测试走的推送口：受 pushEnabled + routeMode 管。
   async function sendPush(text) {
     if (!pushOn()) return false
-    const to = targetChatId()
-    if (!to) {
-      api.log.warn('OAS 通知没有目标：主人 QQ 未配置，面板也没填 target')
+    if (typeof sendText !== 'function') {
+      log.warn?.('OAS 通知发送失败：缺少 sendText 回调')
       return false
     }
-    await api.sendText(to, text)
+    const to = targetChatId()
+    if (!to) {
+      log.warn?.('OAS 通知没有目标：主人 QQ 未配置，面板也没填 target')
+      return false
+    }
+    await sendText(to, text)
     return true
   }
 
   async function compose(alert, extra = '') {
     const direct = formatAlert(alert, extra)
-    if (String(settings().mode || 'direct') !== 'persona') return direct
+    if (String(settings().mode || 'direct') !== 'persona' || typeof ask !== 'function') return direct
     try {
-      const persona = api.core.personas?.current?.() || ''
+      const persona = getPersona() || ''
       const system = [
         persona,
         '你在转述一条游戏脚本的告警。只保留事实（哪个实例、什么任务、什么错误），用你自己的口气说一两句；不要编造，不要堆栈和路径，不要列条目。',
       ].filter(Boolean).join('\n\n')
-      const out = await withTimeout(api.ask({ system, text: direct, maxTokens: 180 }), 5000)
+      const out = await withTimeout(ask({ system, text: direct, maxTokens: 180 }), 5000)
       const text = String(out || '').trim()
       return text || direct
     } catch (error) {
-      api.log.warn('OAS 告警人设转述失败，回退原文：', error.message)
+      log.warn?.('OAS 告警人设转述失败，回退原文：', error.message)
       return direct
     }
   }
@@ -181,15 +189,15 @@ export function createAlertService({
     if (mergeSec <= 0) {
       // 不合并时等发送完成再回 webhook：OAS 能立刻知道这次有没有送达。
       return sendAlert(alert).catch((error) => {
-        api.log.warn('OAS 告警发送失败：', error.message)
+        log.warn?.('OAS 告警发送失败：', error.message)
         return false
       })
     }
     pending.push(alert)
     if (flushTimer) return undefined
-    flushTimer = api.later(mergeSec * 1000, () => {
+    flushTimer = scheduleLater(mergeSec * 1000, () => {
       flushTimer = null
-      flush().catch((error) => api.log.warn('OAS 合并告警发送失败：', error.message))
+      flush().catch((error) => log.warn?.('OAS 合并告警发送失败：', error.message))
     })
     return undefined
   }
@@ -201,13 +209,13 @@ export function createAlertService({
     const alert = normalizePayload(body)
     if (!allowedInstance(alert.instance)) {
       const row = persistAlert(alert, 'skipped', '实例不在白名单')
-      saveState()
+      store.saveState()
       return { ok: true, skipped: true, id: row.id, seq: row.seq, reason: 'instance' }
     }
     const muted = matchBlacklist(black.items, alert)
     if (muted) {
       const row = persistAlert(alert, 'muted', muted.id)
-      saveState()
+      store.saveState()
       return { ok: true, muted: true, id: row.id, seq: row.seq }
     }
     const now = Date.now()
@@ -216,32 +224,32 @@ export function createAlertService({
     state.recent[alert.sig] = decision.rec
     if (decision.action === 'skip') {
       const row = persistAlert(alert, 'deduped')
-      saveState()
+      store.saveState()
       return { ok: true, deduped: true, id: row.id, seq: row.seq }
     }
     if (main === 'paused') {
       const row = persistAlert(alert, 'paused')
-      saveState()
+      store.saveState()
       return { ok: true, paused: true, id: row.id, seq: row.seq }
     }
     if (inQuiet(alert.kind)) {
       const row = persistAlert(alert, 'quiet')
-      saveState()
+      store.saveState()
       return { ok: true, quiet: true, id: row.id, seq: row.seq }
     }
     if (!pushOn()) {
       const row = persistAlert(alert, 'push-off')
-      saveState()
+      store.saveState()
       return { ok: true, id: row.id, seq: row.seq, pushDisabled: true }
     }
     // 收工提示是主人明确要的完成通知，split 模式下也推 QQ；app 模式仍然只进 App。
     if (!qqAllowed(alert.kind) && !forceQq) {
       const row = persistAlert(alert, 'app')
-      saveState()
+      store.saveState()
       return { ok: true, id: row.id, seq: row.seq, appOnly: true }
     }
     const row = persistAlert(alert, decision.action === 'escalate' ? 'escalated' : 'queued')
-    saveState()
+    store.saveState()
     if (decision.action === 'escalate') {
       await sendAlert(alert, `（同一问题在 ${fmtWindow(dedupeSec)} 内重复了 ${decision.rec.count} 次）`)
     } else {
@@ -279,7 +287,7 @@ export function createAlertService({
       at: Date.now(),
     })
     saveBlack()
-    saveState()
+    store.saveState()
     return `已加入黑名单（${all ? '该实例同类告警' : '完全相同的告警'}）。`
   }
 
@@ -318,7 +326,7 @@ export function createAlertService({
     }
     black.items.push(item)
     saveBlack()
-    saveState()
+    store.saveState()
     return { ok: true, item, message: '已静音' }
   }
 
