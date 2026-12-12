@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-pause-'))
-import { loginSessionKey, recoverLoginPause } from '../extensions/bili-gzr/lib/login-pause.mjs'
+import { loginSessionKey, recoverLoginPause } from '../lib/login-pause.mjs'
 const day = '2026-10-31'
 const key = loginSessionKey('SESSDATA=fake; bili_jct=csrf; buvid3=device')
 const state = (reason = 'B 站没登录或 Cookie 过期了') => ({ day, pauseDay: day, pauseReason: reason, comments: 2, replies: 1, history: [{ kind: 'error', text: '-101' }] })

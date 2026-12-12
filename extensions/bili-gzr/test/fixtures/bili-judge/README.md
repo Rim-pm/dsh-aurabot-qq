@@ -10,4 +10,4 @@
 
 样本量只有 1 天、1 个号、3 个批次，只用于防回归，不能当作模型能力的统计结论。
 重放脚本不入库（在 `E:\scratch\tmp\opencode\`）；要加样本就照 `replay.json` 的结构追加，
-并在 `test/bili-judge-golden.test.js` 里补对应断言。
+并在 `extensions/bili-gzr/test/bili-judge-golden.test.mjs` 里补对应断言。

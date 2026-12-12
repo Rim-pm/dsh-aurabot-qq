@@ -9,8 +9,8 @@ import { join } from 'node:path'
 const initRoot = mkdtempSync(join(tmpdir(), 'aurabot-feed-bili-duty-init-'))
 process.env.AURABOT_DATA_DIR = initRoot
 
-const { createBili } = await import('../extensions/bili-gzr/lib/duty.mjs')
-const { appendReport, dateKey } = await import('../extensions/bili-gzr/lib/report.mjs')
+const { createBili } = await import('../lib/duty.mjs')
+const { appendReport, dateKey } = await import('../lib/report.mjs')
 
 const OWNER = '10000001'
 const GROUP = '1128591624'

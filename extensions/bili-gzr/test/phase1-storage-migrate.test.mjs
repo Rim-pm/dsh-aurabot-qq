@@ -39,8 +39,10 @@ test('util：inHourWindow 支持跨天与全天', () => {
 })
 
 test('util：offpeakSkipReason 识别北京时间峰谷与节假日', () => {
-  // 2026-01-05 周一 10:00 北京时间 = UTC 02:00（峰时）
+  // 2026-01-05 周一 10:00 北京时间 = UTC 02:00（上午峰时）
   const monPeak = Date.UTC(2026, 0, 5, 2, 0)
+  // 2026-01-05 周一 14:00 北京时间 = UTC 06:00（下午峰时）
+  const monPeakPm = Date.UTC(2026, 0, 5, 6, 0)
   // 2026-01-05 周一 13:00 北京时间 = UTC 05:00（谷时）
   const monOff = Date.UTC(2026, 0, 5, 5, 0)
   // 2026-01-03 周六 10:00（周末全天谷价）
@@ -48,9 +50,11 @@ test('util：offpeakSkipReason 识别北京时间峰谷与节假日', () => {
 
   assert.equal(util.offpeakSkipReason({ offpeak: false }, {}, monPeak), '')
   assert.match(util.offpeakSkipReason({ offpeak: true }, {}, monPeak), /峰时/)
+  assert.match(util.offpeakSkipReason({ offpeak: true }, {}, monPeakPm), /峰时/)
   assert.equal(util.offpeakSkipReason({ offpeak: true }, {}, monOff), '')
   assert.equal(util.offpeakSkipReason({ offpeak: true }, {}, sat), '')
   assert.equal(util.offpeakSkipReason({ offpeak: true }, { cost: { offPeakHolidays: ['2026-01-05'] } }, monPeak), '')
+  assert.equal(util.offpeakSkipReason(undefined, undefined, monPeak), '')
 })
 
 test('util：isSilence 与 cleanOutboundText 清洗 DSML 与控制标记', () => {

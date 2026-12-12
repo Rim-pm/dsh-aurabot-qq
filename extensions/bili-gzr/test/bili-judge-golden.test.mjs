@@ -1,7 +1,7 @@
 // B 站判定 golden set 回归：用 2026-11-19 真实重放存下来的模型原始输出，锁住
 // 「解析 → 判定 → 摘要」这条链的输出。不联网、不调模型。
 //
-// 样本说明见 test/fixtures/bili-judge/README.md：raw 是当次模型输出逐字记录，
+// 样本说明见 extensions/bili-gzr/test/fixtures/bili-judge/README.md：raw 是当次模型输出逐字记录，
 // 空字符串代表那一次被 max-tokens 截断。
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,7 +15,7 @@ let judge
 
 before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-golden-'))
-  judge = await import('../extensions/bili-gzr/lib/judge.mjs')
+  judge = await import('../lib/judge.mjs')
 })
 
 const silent = { info() {}, warn() {}, debug() {} }
