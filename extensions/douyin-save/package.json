@@ -1,15 +1,15 @@
 {
   "name": "aurabot-douyin-save",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Aurabot 的抖音 / B站链接转存扩展：走本机 DouYinDownload 的 MCP 解析，把视频 / 图集直接发回 QQ；明确要的时候还能读文字稿、读评论。下载服务按需启动、空闲自动关闭",
+  "description": "Aurabot 的抖音 / B站链接转存扩展：零外部容器纯 JS 解析，支持视频与图集无水印转存、原声 BGM 提取、富元数据预览、热评读取、直播/主页识别与本地历史",
   "license": "MIT",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test index.test.mjs",
+    "test": "node --test index.test.mjs test/*.test.mjs",
     "install:module": "node scripts/install.mjs"
   }
 }

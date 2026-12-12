@@ -175,6 +175,7 @@ function fakeService({ title = '测试视频', kind = 'video', images = 0, trans
       aweme_type: 0,
       desc: title,
       video: { duration: 125000, play_addr: { url_list: ['http://127.0.0.1:1/media.mp4'] } },
+      music: { title: '测试原声', author: '作者', duration: 30, play_url: { url_list: ['http://127.0.0.1:1/bgm.mp3'] } },
     }
   const html = `<html><script>window._ROUTER_DATA=${JSON.stringify({ loaderData: { 'video_(id)/page': { videoInfoRes: { item_list: [item] } } } })}</script></html>`
   globalThis.fetch = async (url) => {
@@ -200,8 +201,9 @@ function fakeService({ title = '测试视频', kind = 'video', images = 0, trans
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     const image = /\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)
+    const audio = /\.(mp3|m4a)(\?|$)/i.test(u)
     const body = image && imageBytes ? imageBytes : new Uint8Array([1, 2, 3])
-    return new Response(body, { status: 200, headers: { 'content-type': image ? 'image/jpeg' : 'video/mp4' } })
+    return new Response(body, { status: 200, headers: { 'content-type': image ? 'image/jpeg' : audio ? 'audio/mpeg' : 'video/mp4' } })
   }
   return { calls, transcript, restore: () => { globalThis.fetch = original } }
 }
@@ -406,7 +408,7 @@ test('douyin_transcript quiet：不发聊天，文字稿进返回值', async () 
   const f = fakeService({ transcript: '第一句。第二句。' })
   try {
     const box = fakeApi({ transcript: f.transcript })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[1]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', quiet: true }, {})
     assert.equal(r.ok, true)
     assert.match(r.message, /第一句。第二句。/)
@@ -421,7 +423,7 @@ test('douyin_transcript 默认（quiet 没给）还是发聊天', async () => {
   const f = fakeService({ transcript: '第一句。' })
   try {
     const box = fakeApi({ transcript: f.transcript })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[1]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.match(box.sent.join('\n'), /第一句。/)
@@ -434,7 +436,7 @@ test('douyin_comments quiet：评论进返回值，不刷进聊天', async () =>
   const f = fakeService({ comments: [{ text: '好家伙', author: { nickname: '甲' }, digg_count: 3 }] })
   try {
     const box = fakeApi()
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[2]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_comments')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', quiet: true }, {})
     assert.equal(r.ok, true)
     assert.match(r.message, /好家伙/)
@@ -448,7 +450,7 @@ test('douyin_look 视频：一次给标题、时长、文字稿、热评，且�
   const f = fakeService({ transcript: '讲了三件事。', comments: [{ text: '说到心坎里了', author: { nickname: '乙' }, digg_count: 8 }] })
   try {
     const box = fakeApi({ transcript: f.transcript })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', comments: 5 }, {})
     assert.equal(r.ok, true)
     assert.match(r.message, /《测试视频》/)
@@ -466,7 +468,7 @@ test('douyin_look 视频：comments 默认 0 就不去读评论', async () => {
   const f = fakeService({ transcript: '只有口播。' })
   try {
     const box = fakeApi({ transcript: f.transcript })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.ok(!f.calls.includes('list_comments'))
@@ -482,7 +484,7 @@ test('douyin_look 图集：能看图时返回 image 块，不调转写', async (
       visual: true,
       imageLib: { imageToolBlock: async (_dsh, buf) => ({ type: 'image', attachment: 'a-' + buf.length, mediaType: 'image/jpeg' }) },
     })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.equal(r.images.length, 3, '最多给三张，别把上下文塞满')
@@ -499,8 +501,8 @@ test('douyin_look 图集：能看图时返回 image 块，不调转写', async (
 test('douyin_look 图集：模型看不了图就如实说，不硬塞图片块', async () => {
   const f = fakeService({ kind: 'image_album', images: 2 })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, visual: false })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const box = fakeApi({ visual: false })
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.deepEqual(r.images, [])
@@ -517,7 +519,6 @@ test('douyin_look 图集：webp 先转成 jpeg 再交给模型（模型接口不
   try {
     const seen = []
     const box = fakeApi({
-      settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
       visual: true,
       imageLib: {
         findFfmpeg: () => 'ffmpeg',
@@ -525,7 +526,7 @@ test('douyin_look 图集：webp 先转成 jpeg 再交给模型（模型接口不
         imageToolBlock: async (_dsh, buf) => { seen.push(buf[0] === 0xff ? 'jpeg' : 'raw'); return { type: 'image', attachment: 'a' + seen.length, mediaType: 'image/jpeg' } },
       },
     })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.equal(r.images.length, 2)
@@ -540,7 +541,6 @@ test('douyin_look 图集：转不了 jpeg 时退回原图，别一张都不给',
   const f = fakeService({ kind: 'image_album', images: 1, imageBytes: webp })
   try {
     const box = fakeApi({
-      settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
       visual: true,
       imageLib: {
         findFfmpeg: () => '',
@@ -548,7 +548,7 @@ test('douyin_look 图集：转不了 jpeg 时退回原图，别一张都不给',
         imageToolBlock: async (_dsh, buf) => ({ type: 'image', attachment: 'a-' + buf.length, mediaType: 'image/webp' }),
       },
     })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.images.length, 1)
   } finally {
@@ -581,11 +581,11 @@ test('douyin_look 没给参数时按设置里的默认值走：读评论、限�
   })
   try {
     const box = fakeApi({
-      settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k', lookComments: 2, lookImages: 2 },
+      settings: { lookComments: 2, lookImages: 2 },
       visual: true,
       imageLib: { imageToolBlock: async () => ({ type: 'image', attachment: 'a', mediaType: 'image/jpeg' }) },
     })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.equal(r.images.length, 2, '按 lookImages 只给两张')
@@ -600,7 +600,7 @@ test('douyin_look：设置里关了读稿，默认就不转写；显式 transcri
   const f = fakeService({ transcript: '不该出现。' })
   try {
     const box = fakeApi({ settings: { lookTranscript: false }, transcript: f.transcript })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_look')
     const off = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.doesNotMatch(off.message, /不该出现/)
     assert.equal(box.vuCalls.length, 0)
@@ -617,14 +617,14 @@ test('quietRead 开着：douyin_transcript 默认不发聊天，显式 quiet:fal
   const f = fakeService({ transcript: '安静地读完。' })
   try {
     const quietBox = fakeApi({ settings: { quietRead: true }, config: { workspaceDir: tmpdir() }, transcript: f.transcript })
-    const quietTool = quietBox.factory({ chat: ownerChat, level: 'full' })[1]
+    const quietTool = quietBox.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
     const r = await quietTool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.match(r.message, /安静地读完/)
     assert.deepEqual(quietBox.sent, [], 'quietRead 默认就不刷聊天')
 
     const loudBox = fakeApi({ settings: { quietRead: true }, config: { workspaceDir: tmpdir() }, transcript: f.transcript })
-    const loudTool = loudBox.factory({ chat: ownerChat, level: 'full' })[1]
+    const loudTool = loudBox.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
     await loudTool.execute({ url: 'https://v.douyin.com/abc/', quiet: false }, {})
     assert.ok(loudBox.sent.length, '显式 quiet:false 要照旧发到聊天')
   } finally {
@@ -705,11 +705,11 @@ test('auto 开着：明说「再发一遍」就去重让路', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dy-auto-'))
   const f = fakeService()
   try {
-    const box = fakeApi({ settings: { auto: true, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: dir } })
+    const box = fakeApi({ settings: { auto: true }, config: { workspaceDir: dir } })
     const owner = (text) => ({ chatId: 'private:1', kind: 'private', userId: '1', text })
     await box.onMessage(owner('https://v.douyin.com/abc/'))
     await box.onMessage(owner('再发一遍 https://v.douyin.com/abc/'))
-    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 2)
+    assert.equal(box.onebot.length, 2, '明说再发一遍就要真的再发一次')
   } finally {
     f.restore()
     rmSync(dir, { recursive: true, force: true })
@@ -718,8 +718,8 @@ test('auto 开着：明说「再发一遍」就去重让路', async () => {
 
 // ---------- 挂载与设置 ----------
 
-function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
-  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [] }
+function fakeApi({ settings = {}, sent = [], files = [], voices = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
+  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, voices, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [] }
   box.api = {
     id: mod.id,
     config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
@@ -741,6 +741,7 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
     sendImage: async (chatId) => { box.chatIds.push(chatId) },
     sendSegments: async (chatId, segs) => { box.chatIds.push(chatId); box.segments.push(segs) },
     sendFile: async (chatId, file, name) => { box.chatIds.push(chatId); files.push({ file, name }) },
+    sendVoiceFile: async (chatId, file, note) => { box.chatIds.push(chatId); voices.push({ file, note }) },
     dsh: {},
     lib: (key) => {
       if (key !== 'core/img.js') throw new Error('没有这个内部文件')
@@ -758,32 +759,46 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
 
 const ownerChat = { chatId: 'private:1', kind: 'private' }
 
-test('setup：群聊 / 系统会话没有工具，主人私聊有四个', () => {
+test('setup：群聊 / 系统会话没有工具，主人私聊有五个', () => {
   const box = fakeApi()
   assert.deepEqual(box.factory({ chat: { chatId: 'group:1', kind: 'group' }, level: 'social' }), [])
   assert.deepEqual(box.factory({ chat: { chatId: 'system', kind: 'system' }, level: 'full' }), [])
   const tools = box.factory({ chat: ownerChat, level: 'full' })
-  assert.deepEqual(tools.map((t) => t.name), ['douyin_save', 'douyin_transcript', 'douyin_comments', 'douyin_look'])
-  assert.equal(tools[1].slow, true, '转写要几十秒，得挂慢工具提示')
-  assert.ok(tools[3].slow, '看图也要几十秒，得挂慢工具提示')
-  assert.equal(typeof tools[3].output.render, 'function', 'douyin_look 要能往结果里带图')
+  assert.deepEqual(tools.map((t) => t.name), ['douyin_save', 'douyin_bgm', 'douyin_transcript', 'douyin_comments', 'douyin_look'])
+  const tr = tools.find((t) => t.name === 'douyin_transcript')
+  const lk = tools.find((t) => t.name === 'douyin_look')
+  assert.equal(tr.slow, true, '转写要几十秒，得挂慢工具提示')
+  assert.ok(lk.slow, '看图也要几十秒，得挂慢工具提示')
+  assert.equal(typeof lk.output.render, 'function', 'douyin_look 要能往结果里带图')
 })
 
 test('setup：readAuto 关着时，工具描述只认「主人明说」', () => {
   const off = fakeApi({ settings: { readAuto: false } })
   const on = fakeApi({ settings: { readAuto: true } })
-  const offTools = off.factory({ chat: ownerChat, level: 'full' })
-  const onTools = on.factory({ chat: ownerChat, level: 'full' })
-  assert.match(offTools[1].description, /只有主人明确说要/)
-  assert.match(offTools[2].description, /只有主人明确说要/)
-  assert.match(onTools[1].description, /可以自己判断|主人问起/)
-  assert.doesNotMatch(onTools[1].description, /绝对不要用/)
+  const offTr = off.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
+  const offCm = off.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_comments')
+  const onTr = on.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_transcript')
+  assert.match(offTr.description, /只有主人明确说要/)
+  assert.match(offCm.description, /只有主人明确说要/)
+  assert.match(onTr.description, /可以自己判断|主人问起/)
+  assert.doesNotMatch(onTr.description, /绝对不要用/)
 })
 
-test('setup：默认只发媒体（readAuto 默认关）', () => {
+test('setup：默认只发媒体，且已清理全部 dtk 设置项', () => {
+  assert.equal(mod.version, '1.0.0')
   assert.equal(mod.defaults.readAuto, false)
   assert.equal(mod.defaults.transcriptChars, 6000)
   assert.equal(mod.defaults.commentCount, 10)
+  assert.equal(mod.defaults.bgmMode, 'auto')
+  for (const oldKey of ['mcpUrl', 'apiKey', 'accountFile', 'autoStart', 'idleMinutes']) {
+    assert.equal(oldKey in mod.defaults, false, `不应残留 dtk 默认字段 ${oldKey}`)
+    assert.equal(mod.settings.some((s) => s.key === oldKey), false, `不应残留 dtk 设置项 ${oldKey}`)
+  }
+  for (const newKey of ['douyinCookie', 'biliCookie', 'bgmMode']) {
+    assert.ok(mod.settings.some((s) => s.key === newKey), `应包含设置项 ${newKey}`)
+  }
+  const maxImg = mod.settings.find((s) => s.key === 'maxImages')
+  assert.equal(maxImg.max, 9)
 })
 
 test('setup：规则只进私聊，且点明读稿 / 读评论要主人明说', () => {
@@ -791,6 +806,7 @@ test('setup：规则只进私聊，且点明读稿 / 读评论要主人明说', 
   assert.equal(box.rule('social'), '')
   const rule = box.rule('private')
   assert.match(rule, /douyin_save/)
+  assert.match(rule, /douyin_bgm/)
   assert.match(rule, /douyin_transcript/)
   assert.match(rule, /douyin_comments/)
   assert.match(rule, /douyin_look/)
@@ -798,10 +814,82 @@ test('setup：规则只进私聊，且点明读稿 / 读评论要主人明说', 
   assert.match(rule, /别提工具名/, '别让她在聊天里报工具名 / 失败原因')
 })
 
-test('setup：/dy 默认走转存；没链接时说清楚', async () => {
-  const box = fakeApi()
-  assert.match(await box.command.run('', { chatId: 'private:1', kind: 'private' }), /没有抖音 \/ B站链接/)
-  assert.match(await box.command.run('随便说点什么', { chatId: 'private:1', kind: 'private' }), /没有抖音 \/ B站链接/)
+test('setup：/dy 默认走转存，支持 /dy bgm 提取原声', async () => {
+  const f = fakeService()
+  try {
+    const box = fakeApi()
+    assert.match(await box.command.run('', { chatId: 'private:1', kind: 'private' }), /没有抖音 \/ B站链接/)
+    assert.match(await box.command.run('随便说点什么', { chatId: 'private:1', kind: 'private' }), /没有抖音 \/ B站链接/)
+    assert.deepEqual(parseCommand('bgm https://v.douyin.com/abc/'), { mode: 'bgm', text: 'https://v.douyin.com/abc/' })
+    assert.deepEqual(parseCommand('音乐 https://v.douyin.com/abc/'), { mode: 'bgm', text: 'https://v.douyin.com/abc/' })
+    const res = await box.command.run('bgm https://v.douyin.com/abc/', { chatId: 'private:1', kind: 'private' })
+    assert.match(res, /语音条/)
+    assert.equal(box.voices.length, 1)
+  } finally {
+    f.restore()
+  }
+})
+
+test('面板 /status、/history 与 /resend 联动', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-panel-'))
+  const data = mkdtempSync(join(tmpdir(), 'dy-panel-data-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { douyinCookie: 'sessionid=x' }, config: { workspaceDir: dir }, dataDir: data })
+    const st = await box.routes['/status']()
+    assert.equal(st.ok, true)
+    assert.equal(st.parser, 'builtin-js')
+    assert.equal(st.cookies.douyin, true)
+    assert.equal(st.cookies.bilibili, false)
+    assert.equal(st.videoUnderstand.available, true)
+
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_save')
+    await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
+    const hist = await box.routes['/history']()
+    assert.equal(hist.ok, true)
+    assert.equal(hist.items.length, 1)
+    assert.equal(hist.items[0].title, '测试视频')
+
+    const rs = await box.routes['/resend']({ body: { id: hist.items[0].id } })
+    assert.equal(rs.ok, true)
+    assert.equal(box.onebot.length, 2)
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(data, { recursive: true, force: true })
+  }
+})
+
+test('直播间与主页识别：save 返回友好信息而非报错', async () => {
+  const orig = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    const u = String(url)
+    if (u.includes('api.live.bilibili.com/room/v1/Room/get_info')) {
+      return new Response(JSON.stringify({ code: 0, data: { room_id: 6, uid: 2, title: '测试直播中', live_status: 1, online: 120 } }), { status: 200 })
+    }
+    if (u.includes('api.live.bilibili.com/live_user/v1/Master/info')) {
+      return new Response(JSON.stringify({ code: 0, data: { info: { uname: '主播X' } } }), { status: 200 })
+    }
+    if (u.includes('/x/web-interface/card')) {
+      return new Response(JSON.stringify({ code: 0, data: { follower: 888, archive_count: 12, card: { mid: 2, name: 'UP主Y', sign: '简介' } } }), { status: 200 })
+    }
+    return new Response('{}', { status: 404 })
+  }
+  try {
+    const box = fakeApi()
+    const tool = box.factory({ chat: ownerChat, level: 'full' }).find((t) => t.name === 'douyin_save')
+    const live = await tool.execute({ url: 'https://live.bilibili.com/6' }, {})
+    assert.equal(live.ok, true)
+    assert.equal(live.kind, 'live')
+    assert.match(box.sent[0], /直播间/)
+
+    const prof = await tool.execute({ url: 'https://space.bilibili.com/2' }, {})
+    assert.equal(prof.ok, true)
+    assert.equal(prof.kind, 'profile')
+    assert.match(box.sent[1], /主页/)
+  } finally {
+    globalThis.fetch = orig
+  }
 })
 
 test('模块定义符合扩展接口', () => {
