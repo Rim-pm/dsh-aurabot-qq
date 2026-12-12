@@ -1,6 +1,6 @@
 # 后续优化与社区化待办清单
 
-> 说明：承接已完成的三阶段架构收口（见 [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md)）；本清单专门记录「面向社区可复用性、代码打磨、减少上游差量」的后续逐项优化台账。
+> 说明：承接已完成的三阶段架构收口（见 [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md)）；**模块解耦阶段已正式收官**（6 个独立扩展全部就位，核内 5 组常驻补丁台账见 [FORK-DESIGN.md](FORK-DESIGN.md) §六）。本清单仅作社区发布与可选差量参考归档。
 
 ---
 
@@ -61,4 +61,4 @@
 7. **测试沙盒防污染兜底**（`src/core/store.js`）：`NODE_TEST_CONTEXT` 下拦截意外写回真实数据目录。
 8. **长期能力评估**：
    - `src/chat/wrap-up.js`（私聊 `<wait>` / `<close>` 收尾机制）
-   - 运维工具脚本（`scripts/snapshot-*`、`scripts/backup-local.js`）
+   - 运维工具脚本（`scripts/backup-local.js`）
