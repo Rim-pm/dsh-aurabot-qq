@@ -1,6 +1,6 @@
 // 小本本（little-notes）的 App 开放接口数据层。
 //
-// 模块本身装在用户模块目录、只提供面板本地路由；这里按 docs/MOBILE-APP-CONSOLE.md
+// 模块本身装在用户模块目录、只提供面板本地路由；这里按 docs/fork/MOBILE-APP-CONSOLE.md
 // 的方案 B 做宿主适配：读写同一份 modules-data/little-notes/notes.json，社区模块一行不改。
 // 逻辑与模块 index.mjs 的 add/trim/match 保持一致，避免 App 记的和面板记的长得不一样。
 

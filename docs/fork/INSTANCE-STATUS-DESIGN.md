@@ -2,7 +2,7 @@
 
 > 日期：2026-12-08
 > 状态：方案定稿（待 OAS → RimBot → App 分阶段实现）
-> 关联：`docs/OAS-INTEGRATION.md`、`归档/rimbot协作/RimBot侧-环境启停-工单.md`
+> 关联：`docs/fork/OAS-INTEGRATION.md`、`归档/rimbot协作/RimBot侧-环境启停-工单.md`
 
 ## 1. 背景
 

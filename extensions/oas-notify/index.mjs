@@ -1,6 +1,6 @@
 // OAS 联动扩展：接住 OAS 的通知、查只读状态、用黑名单降噪、主动观察、受控执行。
 //
-// 记忆边界（docs/OAS-INTEGRATION.md §7）：
+// 记忆边界（docs/fork/OAS-INTEGRATION.md §7）：
 //   · 告警一律走 api.sendText()，只发送、不写聊天流水；
 //   · 自然语言查询返回 { handled: true, noMemory: true }，宿主跳过 logIncoming()；
 //   · 报错文本不进记忆库；只有控制成功后的「行为」可以按 memoryMode 写入。

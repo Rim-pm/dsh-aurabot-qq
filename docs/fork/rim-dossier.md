@@ -40,7 +40,7 @@
 ### 落位建议
 
 - **原始文本**：继续放 `.local/rim/`，已 gitignore。不要提交到公开仓库。
-- **分析文档**：`docs/rim-dossier.md`（本文件）可提交；只放分析、短引文和来源索引。
+- **分析文档**：`docs/fork/rim-dossier.md`（本文件）可提交；只放分析、短引文和来源索引。
 - **进一步分析**：22K 字符完全可以直接整包喂给模型，不需要向量库；如果要拆，按 `01` 语气、`02` 剧情、`03` 战斗/客串、`04` 元数据四块即可。
 - **如果要移出仓库**：可整体复制到 `E:\scratch\rim\` 或 `E:\trickcal\work\rim\`，但 `.local/rim/` 已经是隔离位置，没必要再搬。
 
@@ -250,7 +250,7 @@
 
 **先读**
 
-- `docs/rim-dossier.md` 第 3、4、8 节（人物核心、设计建议、外部验证）
+- `docs/fork/rim-dossier.md` 第 3、4、8 节（人物核心、设计建议、外部验证）
 - `personas/dafeiyu.md`（格式与 QQ 聊天风格参考，不要照搬性格）
 - `src/persona/personas.js`（frontmatter 只解析 `name` / `tags`；正文会注入系统提示词最前面）
 - `.local/rim/05-external-verification.md`（外部证据，git 忽略）

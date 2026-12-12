@@ -575,7 +575,7 @@ return { handled: true, noMemory: true }
 6. 只读：`/oas status`（走 `GET /home/status`）、`/oas errors [--all]`。
 7. 记忆：告警走 `sendText`；自然语言走 `noMemory`；测试断言流水不新增。
 8. 面板：地址/端口、实例范围、通知目标、通知模式、黑名单管理、测试发送。
-9. 文档：README、设置说明，同步 `docs/OAS-INTEGRATION.md`。
+9. 文档：README、设置说明，同步 `docs/fork/OAS-INTEGRATION.md`。
 
 P1 验收：OAS 异常能在 QQ 收到；误报能加入黑名单；聊天流水和记忆库不出现原始报错；`npm test` 通过。
 
@@ -618,7 +618,7 @@ P1 验收：OAS 异常能在 QQ 收到；误报能加入黑名单；聊天流水
 - `kind` 采用 `fatal/error/warning/info`；`eventId` 用 `oas-{instance}-{task}-{kind}-{epochMs}`，RimBot 只当不透明去重键。
 - P2 的 `progress` 并入 `/home/status`，不单开接口。
 
-OAS 侧反馈已回写；后续如需变更字段，先改 `docs/OAS-INTEGRATION.md` 与交接文档，再实现，避免两边漂移。
+OAS 侧反馈已回写；后续如需变更字段，先改 `docs/fork/OAS-INTEGRATION.md` 与交接文档，再实现，避免两边漂移。
 
 ## 12. 附录：相关代码位置
 
@@ -694,7 +694,7 @@ RimBot：
 
 ### 12.3 角色收敛与实例状态透传（2026-12-08）
 
-> 背景：App 已能直连承载通知/控制，RimBot 继续做「App↔OAS 交接员」会持续有损转译（如 `oasInstances` 曾丢掉 `schedule`）。设计见 `docs/INSTANCE-STATUS-DESIGN.md`。
+> 背景：App 已能直连承载通知/控制，RimBot 继续做「App↔OAS 交接员」会持续有损转译（如 `oasInstances` 曾丢掉 `schedule`）。设计见 `docs/fork/INSTANCE-STATUS-DESIGN.md`。
 
 - **OAS 已出 `statusVersion: 2`**（OAS 仓 `23cb3bb3`）：`instanceStartedAt/instanceElapsedSec`、`taskStartedAt/taskElapsedSec`、`schedule`、`progress.kind/done/limit`，并额外给 Exploration 的 `timeLimitSec/timeRemainingSec`、RealmRaid 的 `tickets/ticketTotal`。
 - **RimBot 只做透明代理**：新增 `GET /open/app/oas/status`，原样返回 OAS `/home/status`（Bearer + 2s TTL），不改形状。
