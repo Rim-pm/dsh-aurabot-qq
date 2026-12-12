@@ -1,5 +1,5 @@
 // 看画面：从 B 站流按时间点抽帧，交给标准 api.ask 视觉模型描述画面。
-// 零 __lib、零 fork 私有依赖：优先用宿主 api.core.media.ffmpegPath() 和 api.core.listModels()，缺失时优雅降级。
+// 零内部耦合、零 fork 私有依赖：优先用宿主 api.core.media.ffmpegPath() 和 api.core.listModels()，缺失时优雅降级。
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
