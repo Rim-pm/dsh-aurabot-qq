@@ -2,6 +2,58 @@
 
 import { MOBILE_UA, UA } from '../links.mjs'
 
+let ttwidCache = { value: '', at: 0 }
+const TTWID_TTL_MS = 6 * 3600_000
+
+/** 清空内存中的匿名 ttwid 缓存（供单元测试隔离）。 */
+export function resetTtwidCache() {
+  ttwidCache = { value: '', at: 0 }
+}
+
+/**
+ * 免登录申请匿名访客 ttwid（缓存 6 小时）：
+ * 2025/2026 年起 iesdouyin 分享页需要 ttwid Cookie 才会下发 videoInfoRes，否则只吐空壳 SSR。
+ */
+export async function ensureTtwid({ fetchImpl = fetch, timeoutMs = 8000, force = false } = {}) {
+  if (!force && ttwidCache.value && Date.now() - ttwidCache.at < TTWID_TTL_MS) {
+    return ttwidCache.value
+  }
+  try {
+    const res = await fetchImpl('https://ttwid.bytedance.com/ttwid/union/register/', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'user-agent': MOBILE_UA,
+      },
+      body: JSON.stringify({
+        region: 'cn',
+        aid: 1768,
+        needFid: false,
+        service: 'www.ixigua.com',
+        migrate_info: { ticket: '', source: 'node' },
+        cbUrlProtocol: 'https',
+        union: true,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const sc = String(res.headers?.get?.('set-cookie') || '')
+    const m = sc.match(/ttwid=([^;\s]+)/)
+    if (m && m[1]) {
+      ttwidCache = { value: m[1], at: Date.now() }
+      return m[1]
+    }
+  } catch {
+    // 离线测试或网络受限环境下不强阻断，交由后续分享页响应决定
+  }
+  return ''
+}
+
+function mergeCookie(userCookie, ttwid) {
+  const raw = String(userCookie || '').trim()
+  if (!ttwid || /(?:^|;\s*)ttwid=/.test(raw)) return raw
+  return raw ? `${raw}; ttwid=${ttwid}` : `ttwid=${ttwid}`
+}
+
 /** 把抖音带水印播放链接转换为无水印直链。 */
 export function toNoWatermarkUrl(url) {
   return String(url || '').replace(/\/playwm\b/g, '/play')
@@ -30,17 +82,24 @@ export function extractRouterData(html) {
 }
 
 function findAwemeItem(routerData) {
+  let filterReason = ''
   const loader = routerData?.loaderData
   if (loader && typeof loader === 'object') {
     for (const val of Object.values(loader)) {
       if (!val || typeof val !== 'object') continue
       const list = val.videoInfoRes?.item_list || val.noteInfoRes?.item_list || (val.aweme_detail ? [val.aweme_detail] : null)
-      if (Array.isArray(list) && list[0]) return { item: list[0], rawComments: val.commentInfoRes?.comments || val.comments || null }
+      if (Array.isArray(list) && list[0]) {
+        return { item: list[0], rawComments: val.commentInfoRes?.comments || val.comments || null, filterReason: '' }
+      }
+      const fl = val.videoInfoRes?.filter_list || val.noteInfoRes?.filter_list
+      if (!filterReason && Array.isArray(fl) && fl[0]?.filter_reason) {
+        filterReason = String(fl[0].filter_reason)
+      }
     }
   }
-  if (routerData?.aweme?.detail) return { item: routerData.aweme.detail, rawComments: null }
-  if (routerData?.item_list?.[0]) return { item: routerData.item_list[0], rawComments: null }
-  return { item: null, rawComments: null }
+  if (routerData?.aweme?.detail) return { item: routerData.aweme.detail, rawComments: null, filterReason: '' }
+  if (routerData?.item_list?.[0]) return { item: routerData.item_list[0], rawComments: null, filterReason: '' }
+  return { item: null, rawComments: null, filterReason }
 }
 
 function findUserInfo(routerData) {
@@ -162,8 +221,13 @@ function makeHeaders(cookie = '', ua = MOBILE_UA, referer = 'https://www.iesdouy
   return h
 }
 
-function isRiskPage(html) {
-  return /验证码|滑块|安全验证|captcha|verifycenter/i.test(String(html || ''))
+function isRiskPage(html, router) {
+  // 正常分享页内联 SDK 脚本会包含 captcha 配置字样；已解析出 _ROUTER_DATA 时不当作验证页拦截
+  if (router) return false
+  const s = String(html || '')
+  const title = s.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || ''
+  if (/验证|captcha/i.test(title)) return true
+  return /verifycenter|请完成安全验证|滑块验证|_\$jsvmprt/i.test(s)
 }
 
 async function fetchSharePage(url, { cookie, fetchImpl, timeoutMs }) {
@@ -188,6 +252,9 @@ export async function parseDouyin(classified, { cookie = '', fetchImpl = fetch, 
     throw new Error('没从抖音链接里认出作品 ID（可能是合集或活动页）')
   }
 
+  const userHasTtwid = /(?:^|;\s*)ttwid=/.test(String(cookie || ''))
+  let reqCookie = userHasTtwid ? String(cookie).trim() : mergeCookie(cookie, await ensureTtwid({ fetchImpl }))
+
   const isAlbum = classified.targetKind === 'image_album'
   const primary = isAlbum
     ? `https://www.iesdouyin.com/share/note/${classified.id}/`
@@ -196,18 +263,32 @@ export async function parseDouyin(classified, { cookie = '', fetchImpl = fetch, 
     ? `https://www.iesdouyin.com/share/video/${classified.id}/`
     : `https://www.iesdouyin.com/share/note/${classified.id}/`
 
-  let html = await fetchSharePage(primary, { cookie, fetchImpl, timeoutMs })
+  let html = await fetchSharePage(primary, { cookie: reqCookie, fetchImpl, timeoutMs })
   let router = extractRouterData(html)
   let found = findAwemeItem(router)
 
-  if (!found.item) {
-    html = await fetchSharePage(backup, { cookie, fetchImpl, timeoutMs }).catch(() => html)
+  // 匿名 ttwid 过期导致有 _ROUTER_DATA 但没有 item_list 和 filterReason 时，刷新一次重试
+  if (!found.item && !found.filterReason && !userHasTtwid && router) {
+    const refreshed = await ensureTtwid({ fetchImpl, force: true })
+    if (refreshed) {
+      reqCookie = mergeCookie(cookie, refreshed)
+      html = await fetchSharePage(primary, { cookie: reqCookie, fetchImpl, timeoutMs })
+      router = extractRouterData(html)
+      found = findAwemeItem(router)
+    }
+  }
+
+  if (!found.item && !found.filterReason) {
+    html = await fetchSharePage(backup, { cookie: reqCookie, fetchImpl, timeoutMs }).catch(() => html)
     router = extractRouterData(html)
     found = findAwemeItem(router)
   }
 
   if (!found.item) {
-    if (isRiskPage(html)) {
+    if (found.filterReason) {
+      throw new Error(`该抖音作品已删除、设为私密或暂不可访问（${found.filterReason}）`)
+    }
+    if (isRiskPage(html, router)) {
       throw new Error('抖音分享页触发了安全验证（滑块/验证码），可在面板设置填入可选 douyinCookie 或稍后再试')
     }
     throw new Error('抖音分享页里没有作品数据（作品可能已删除、私密或页面结构已变动）')

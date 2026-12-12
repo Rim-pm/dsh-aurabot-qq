@@ -73,7 +73,7 @@ Aurabot 扩展模块：纯 Node.js ESM 实现，**零外部容器、零 Python/D
 
 本扩展仅在用户主动触发解析、试看、转存或读取评论时请求以下公开平台域名及其 CDN：
 
-- **抖音域名**：`v.douyin.com`、`www.douyin.com`、`www.iesdouyin.com`、`live.douyin.com`、`webcast.amemv.com` 及抖音返回的视频/音频/图片 CDN（如 `aweme.snssdk.com`、`*.douyinpic.com`、`*.byteimg.com`、`*.amemv.com` 等）
+- **抖音域名**：`v.douyin.com`、`www.douyin.com`、`www.iesdouyin.com`、`live.douyin.com`、`webcast.amemv.com`、`ttwid.bytedance.com`（免登录自动获取匿名访客 `ttwid`）及抖音返回的视频/音频/图片 CDN（如 `aweme.snssdk.com`、`*.douyinpic.com`、`*.byteimg.com`、`*.amemv.com` 等）
 - **B 站域名**：`b23.tv`、`bili2233.cn`、`www.bilibili.com`、`api.bilibili.com`、`api.live.bilibili.com`、`space.bilibili.com` 及 B 站媒体/字幕 CDN（如 `*.bilivideo.com`、`*.hdslb.com`）
 
 ---

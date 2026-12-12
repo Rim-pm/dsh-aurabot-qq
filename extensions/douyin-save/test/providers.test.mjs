@@ -6,7 +6,7 @@ import {
   pickLink, platformOf, isShortLink, expandShortUrl, classifyLink, parseBlacklist, inBlacklist,
 } from '../lib/links.mjs'
 import {
-  toNoWatermarkUrl, extractRouterData, normalizeDouyinItem, parseDouyin, fetchDouyinComments,
+  toNoWatermarkUrl, extractRouterData, normalizeDouyinItem, parseDouyin, fetchDouyinComments, resetTtwidCache,
 } from '../lib/providers/douyin.mjs'
 import {
   parseBiliCookie, wbiSign, pickBiliStream, createBiliProvider,
@@ -172,12 +172,68 @@ test('douyin：直播间与作者主页友好识别及风控降级', async () =>
   assert.equal(profilePost.profile.name, '摄影师小王')
   assert.equal(profilePost.profile.followers, 12000)
 
-  const captchaHtml = '<html><body>请完成安全验证滑块 captcha</body></html>'
+  const captchaHtml = '<html><head><title>验证码</title></head><body>请完成安全验证滑块 verifycenter</body></html>'
   await assert.rejects(
     () => parseDouyin(classifyLink('https://www.douyin.com/video/111'), {
       fetchImpl: async () => new Response(captchaHtml, { status: 200 }),
     }),
     /安全验证|douyinCookie/,
+  )
+})
+
+test('douyin：自动申请并缓存匿名 ttwid，不覆盖用户自带 ttwid', async () => {
+  resetTtwidCache()
+  let ttwidReq = 0
+  const seenCookies = []
+  const html = makeRouterHtml({
+    'video_(id)/page': {
+      videoInfoRes: {
+        item_list: [{ aweme_id: '777', desc: '自动ttwid测试', video: { duration: 4000, play_addr: { url_list: ['https://cdn/play/v.mp4'] } } }],
+      },
+    },
+  })
+  const fakeFetch = async (url, init) => {
+    const u = String(url)
+    if (u.includes('ttwid.bytedance.com/ttwid/union/register/')) {
+      ttwidReq++
+      return new Response('{"status_code":0}', { status: 200, headers: { 'set-cookie': 'ttwid=anon_123; Path=/; HttpOnly' } })
+    }
+    seenCookies.push(init?.headers?.cookie || '')
+    return new Response(html, { status: 200 })
+  }
+
+  const p1 = await parseDouyin(classifyLink('https://www.douyin.com/video/777'), { fetchImpl: fakeFetch })
+  const p2 = await parseDouyin(classifyLink('https://www.douyin.com/video/778'), { fetchImpl: fakeFetch })
+  assert.equal(p1.contentId, '777')
+  assert.equal(p2.contentId, '777')
+  assert.equal(ttwidReq, 1, 'ttwid 应缓存复用，不每次重复申请')
+  assert.deepEqual(seenCookies, ['ttwid=anon_123', 'ttwid=anon_123'])
+
+  await parseDouyin(classifyLink('https://www.douyin.com/video/779'), { cookie: 'ttwid=user_999; sessionid=abc', fetchImpl: fakeFetch })
+  assert.equal(ttwidReq, 1)
+  assert.equal(seenCookies[2], 'ttwid=user_999; sessionid=abc', '用户自带 ttwid 时不覆盖')
+  resetTtwidCache()
+})
+
+test('douyin：识别 filter_list 过滤原因，不被正常页面 SDK 中的 captcha 字样误判', async () => {
+  resetTtwidCache()
+  const filteredHtml = '<!doctype html><html><script>var sdk = { captcha: true };</script>'
+    + `<script>window._ROUTER_DATA = ${JSON.stringify({
+      loaderData: {
+        'note_(id)/page': {
+          videoInfoRes: {
+            filter_list: [{ aweme_id: '999', filter_reason: 'author_invalid&status_audit_self_see' }],
+            item_list: [],
+          },
+        },
+      },
+    })};</script></html>`
+  await assert.rejects(
+    () => parseDouyin(classifyLink('https://www.iesdouyin.com/share/note/999/'), {
+      cookie: 'ttwid=user_1',
+      fetchImpl: async () => new Response(filteredHtml, { status: 200 }),
+    }),
+    /已删除、设为私密或暂不可访问（author_invalid&status_audit_self_see）/,
   )
 })
 
