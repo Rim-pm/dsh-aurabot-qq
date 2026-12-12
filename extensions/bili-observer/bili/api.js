@@ -6,45 +6,11 @@ const __lib = globalThis.aurabot.lib // 插件内部源码（复制出来后靠�
 // 写闸门：账号对外只有「点赞」和「收藏」两种私有写入。observer 下其余写方法（评论、改资料、弹幕）
 // 直接返回 { ok: false, blocked: 'observer' }，一个网络请求都不发——策略不依赖面板有没有点错。
 
-import { createHash } from 'node:crypto'
 import { inflateRawSync, inflateSync } from 'node:zlib'
 const { cleanOutboundText } = __lib('chat/reply.js')
+const { UA, parseCookie, wbiSign, findVideoId, createBiliApi: createReadonlyBiliApi } = __lib('modules/video-understand/bili.js')
 
-export const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
-const MIXIN = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52]
-
-/** 把用户粘贴的 Cookie 解析成键值；只认 B 站用得到的几个。 */
-export function parseCookie(raw) {
-  const out = {}
-  for (const part of String(raw || '').split(/;\s*/)) {
-    const i = part.indexOf('=')
-    if (i <= 0) continue
-    const k = part.slice(0, i).trim()
-    if (['SESSDATA', 'bili_jct', 'DedeUserID', 'buvid3', 'buvid4', 'DedeUserID__ckMd5', 'sid'].includes(k)) out[k] = part.slice(i + 1).trim()
-  }
-  return out
-}
-
-/** WBI 签名：按 mixin 表从两段 key 里取出 32 位，参数排序后连上它取 md5。 */
-export function wbiSign(params, imgKey, subKey, now = Date.now()) {
-  const raw = imgKey + subKey
-  const mixin = MIXIN.map((i) => raw[i]).join('').slice(0, 32)
-  const p = { ...params, wts: Math.round(now / 1000) }
-  const query = Object.keys(p).sort().map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(String(p[k]).replace(/[!'()*]/g, ''))}`).join('&')
-  return query + '&w_rid=' + createHash('md5').update(query + mixin).digest('hex')
-}
-
-/** 从链接或文字里认出视频号：BV 号、av 号、b23.tv 短链（短链要先跳转）。 */
-export function findVideoId(text) {
-  const s = String(text || '')
-  const bv = s.match(/\b(BV[0-9A-Za-z]{10})\b/)
-  if (bv) return { bvid: bv[1] }
-  const av = s.match(/\bav(\d{3,})\b/i)
-  if (av) return { aid: av[1] }
-  const short = s.match(/https?:\/\/b23\.tv\/[0-9A-Za-z]+/)
-  if (short) return { short: short[0] }
-  return null
-}
+export { UA, parseCookie, wbiSign, findVideoId }
 
 const stripHtml = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'")
 
@@ -166,17 +132,12 @@ export function pickDanmaku(list, limit = 30) {
 }
 
 export function createBiliApi({ getCookie, log, fetchImpl = fetch, allowWrite = () => true }) {
-  let wbi = null // { img, sub, at }
-  let buvid = ''
+  // 只读接口与 WBI / buvid 缓存复用 core 模块，保持单份实现且零写能力侵入核心。
+  const ro = createReadonlyBiliApi({ getCookie, log, fetchImpl })
+  const { cookieHeader, ensureBuvid, nav, signed, view, playurl, subtitle, resolveShort } = ro
 
   /** 写闸门：null = 放行；否则返回拒绝结果，调用方直接返回它，一个请求都不发。 */
   const deny = (kind) => (!allowWrite(kind) ? { ok: false, blocked: 'observer', kind } : null)
-
-  function cookieHeader() {
-    const c = parseCookie(getCookie())
-    if (!c.buvid3 && buvid) c.buvid3 = buvid
-    return Object.entries(c).map(([k, v]) => `${k}=${v}`).join('; ')
-  }
 
   async function req(url, { method = 'GET', form, multipart, timeoutMs = 20000, signal, envelope = false } = {}) {
     const headers = { 'user-agent': UA, referer: 'https://www.bilibili.com/', origin: 'https://www.bilibili.com', cookie: cookieHeader() }
@@ -197,34 +158,6 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch, allowWrite = 
       throw e
     }
     return j.data
-  }
-
-  /** 没有 buvid3 时申请一个（搜索等接口没有它会被风控）。 */
-  async function ensureBuvid() {
-    if (buvid || parseCookie(getCookie()).buvid3) return
-    try {
-      const d = await req('https://api.bilibili.com/x/frontend/finger/spi')
-      buvid = d.b_3 || ''
-    } catch (error) {
-      log?.debug('申请 buvid 失败：', error.message)
-    }
-  }
-
-  /** 登录状态 + WBI 签名用的 key（没登录也能拿到 key）。 */
-  async function nav() {
-    const headers = { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie: cookieHeader() }
-    const r = await fetchImpl('https://api.bilibili.com/x/web-interface/nav', { headers, signal: AbortSignal.timeout(15000) })
-    const j = await r.json()
-    const d = j.data || {}
-    const key = (u) => String(u || '').split('/').pop().split('.')[0]
-    if (d.wbi_img) wbi = { img: key(d.wbi_img.img_url), sub: key(d.wbi_img.sub_url), at: Date.now() }
-    return { isLogin: Boolean(d.isLogin), uname: d.uname || '', mid: d.mid || 0 }
-  }
-
-  async function signed(base, params) {
-    if (!wbi || Date.now() - wbi.at > 6 * 3600_000) await nav()
-    if (!wbi) throw new Error('拿不到 B 站的签名 key')
-    return base + '?' + wbiSign(params, wbi.img, wbi.sub)
   }
 
   /** 搜视频：[{bvid, aid, title, author, play, pubdate, duration, desc}] */
@@ -258,53 +191,6 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch, allowWrite = 
         play: v.stat?.view || 0, pubdate: (v.pubdate || 0) * 1000,
         duration: v.duration, desc: stripHtml(v.desc || '').slice(0, 200),
       }))
-  }
-
-  /** 视频信息。 */
-  async function view({ bvid, aid }) {
-    await ensureBuvid()
-    // 不签名的旧接口经常被风控（412），用 WBI 签名的那个
-    const d = await req(await signed('https://api.bilibili.com/x/web-interface/wbi/view', bvid ? { bvid } : { aid }))
-    return {
-      bvid: d.bvid, aid: d.aid, cid: d.cid, title: d.title, desc: String(d.desc || '').slice(0, 600), author: d.owner?.name, authorMid: d.owner?.mid,
-      play: d.stat?.view || 0, like: d.stat?.like || 0, reply: d.stat?.reply || 0, pubdate: (d.pubdate || 0) * 1000, duration: d.duration, tname: d.tname,
-    }
-  }
-
-  /** DASH / 渐进式音视频流地址，视频流供 ffmpeg 定位抽帧。 */
-  async function playurl({ bvid, aid, cid, qn = 64 }) {
-    await ensureBuvid()
-    // fnval 4048 = DASH + HDR + 4K + 杜比等全要；很多账号 / 视频现在只回 durl（渐进式 MP4），所以两种都带出去。
-    const d = await req(await signed('https://api.bilibili.com/x/player/wbi/playurl', {
-      ...(bvid ? { bvid } : { aid }), cid, qn, fnval: 4048, fnver: 0, fourk: 1,
-    }))
-    const one = (x) => (x ? { id: x.id, width: x.width, height: x.height, codecs: x.codecs || '', bandwidth: x.bandwidth || 0, baseUrl: x.baseUrl || x.base_url || '' } : null)
-    // 没有 DASH 时退回 durl：每段是渐进式 MP4，length 是这一段的毫秒数（按顺序拼起来是全片）。
-    const durl = (d.durl || [])
-      .map((x) => ({ order: Number(x.order) || 0, url: x.url || '', length: Number(x.length) || 0, size: Number(x.size) || 0 }))
-      .filter((x) => x.url)
-    return {
-      video: (d.dash?.video || []).map(one).filter((v) => v && v.baseUrl),
-      audio: (d.dash?.audio || []).map(one).filter((v) => v && v.baseUrl),
-      durl,
-    }
-  }
-
-  /** 字幕全文（优先中文；AI 字幕要登录才有）。拿不到返回 ''。 */
-  async function subtitle({ bvid, aid, cid }) {
-    try {
-      const d = await req(await signed('https://api.bilibili.com/x/player/wbi/v2', { ...(bvid ? { bvid } : { aid }), cid }))
-      const list = d.subtitle?.subtitles || []
-      const pick = list.find((s) => /zh|中文/.test(s.lan + s.lan_doc)) || list[0]
-      if (!pick?.subtitle_url) return ''
-      const url = pick.subtitle_url.startsWith('//') ? 'https:' + pick.subtitle_url : pick.subtitle_url
-      const r = await fetchImpl(url, { headers: { 'user-agent': UA, referer: 'https://www.bilibili.com/' }, signal: AbortSignal.timeout(15000) })
-      const j = await r.json()
-      return (j.body || []).map((x) => x.content).join(' ')
-    } catch (error) {
-      log?.debug('拿字幕失败：', error.message)
-      return ''
-    }
   }
 
   /** 热门评论：[{rpid, name, mid, text, like, replies}] */
@@ -494,12 +380,6 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch, allowWrite = 
     const a = d.item?.modules?.module_author || {}
     if (!a.mid) throw new Error('这条动态里没读到作者')
     return { mid: String(a.mid), name: String(a.name || '') }
-  }
-
-  /** b23.tv 短链跳一下拿到真实地址。 */
-  async function resolveShort(url) {
-    const r = await fetchImpl(url, { redirect: 'manual', headers: { 'user-agent': UA }, signal: AbortSignal.timeout(10000) })
-    return r.headers.get('location') || ''
   }
 
   // 发弹幕的接口（x/v2/dm/post）连同分P / 番剧元数据一起删掉了：观察者不产生任何公开内容。

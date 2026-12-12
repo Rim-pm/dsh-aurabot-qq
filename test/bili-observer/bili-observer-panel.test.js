@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const src = readFileSync(join(import.meta.dirname, '..', 'extensions', 'bili-observer', 'panel.js'), 'utf8')
+const src = readFileSync(join(import.meta.dirname, '..', '..', 'extensions', 'bili-observer', 'panel.js'), 'utf8')
 
 function textOf(node) {
   if (node == null || node === false || node === true) return ''

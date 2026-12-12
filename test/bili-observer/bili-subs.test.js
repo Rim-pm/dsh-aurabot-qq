@@ -1,5 +1,5 @@
 // B 站动态订阅：解析、游标、过滤器，以及「被风控也不漏」的那几条规则。用假的 B 站接口测。
-import './helpers/bili-lib.js'
+import '../helpers/bili-lib.js'
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -13,10 +13,10 @@ let dataDir
 
 before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-subs-'))
-  api = await import('../extensions/bili-observer/bili/api.js')
-  dyn = await import('../extensions/bili-observer/bili/dynamics.js')
-  ;({ normalize } = await import('../src/core/config.js'))
-  ;({ dataDir } = await import('../src/core/store.js'))
+  api = await import('../../extensions/bili-observer/bili/api.js')
+  dyn = await import('../../extensions/bili-observer/bili/dynamics.js')
+  ;({ normalize } = await import('../../src/core/config.js'))
+  ;({ dataDir } = await import('../../src/core/store.js'))
 })
 
 const reset = () => rmSync(dataDir('bili-subs.json'), { force: true })
@@ -396,7 +396,7 @@ test('配置：订阅项去重、只留数字 UID、过滤词切成数组', () =
 })
 
 test('面板保存不会抹掉订阅（订阅只走「添加 / 取消」接口）', async () => {
-  const { mergeFromPanel } = await import('../src/core/config.js')
+  const { mergeFromPanel } = await import('../../src/core/config.js')
   const cur = normalize({ bili: { subs: [{ mid: '161775300', name: '明日方舟' }] } })
   // 面板里那份草稿是加订阅之前的，保存时不能把新订阅覆盖掉
   const next = mergeFromPanel(cur, { bili: { subIntervalMin: 30, subs: [] } })

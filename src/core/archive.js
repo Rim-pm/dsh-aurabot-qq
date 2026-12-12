@@ -235,3 +235,114 @@ export function archiveStatus() {
     return { objects: objs.length, bytes, snapshots: snaps.length, latest: snaps[snaps.length - 1] || null, headDate }
   } catch { return { objects: 0, bytes: 0, snapshots: 0, latest: null, headDate: null } }
 }
+
+/**
+ * 挂载面板 `/archive/*` 路由并管理每日长期归档定时调度（从 host.js 收口出来，降低主入口体积）。
+ * @returns {{ schedule: () => void, dispose: () => void }}
+ */
+export function mountArchiveRoutes({
+  route,
+  backupAction,
+  readBody,
+  getConfig,
+  setConfig,
+  mergeFromPanel,
+  workspaceDirOf,
+  openFolder,
+  dataDir: dataDirFn = dataDir,
+  version = '',
+  alive = () => true,
+  log,
+  ops = {},
+}) {
+  const statusFn = ops.archiveStatus || archiveStatus
+  const snapshotsFn = ops.listSnapshots || listSnapshots
+  const runFn = ops.runArchive || runArchive
+  const compactFn = ops.compactArchive || compactArchive
+  const exportFn = ops.exportArchive || exportArchive
+
+  let archiveJob = null // { running, done, total, error, result }
+  let archiveTimer = null // 长期归档每日定时
+
+  const schedule = () => {
+    if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null }
+    const a = getConfig()?.backup?.archive
+    if (!a?.autoRun || !alive()) return
+    const [hh, mm] = String(a.time || '03:45').split(':').map(Number)
+    const next = new Date()
+    next.setHours(hh, mm, 0, 0)
+    if (next.getTime() <= Date.now()) next.setDate(next.getDate() + 1)
+    archiveTimer = setTimeout(() => {
+      archiveTimer = null
+      if (!alive() || archiveJob?.running) return
+      runFn({ version, workspaceDir: workspaceDirOf(getConfig()) })
+        .then((r) => log?.info?.(`定时长期归档完成：${r.date}，新增 ${r.objects} 个对象，复用 ${r.reused}`))
+        .catch((error) => log?.error?.('定时长期归档失败：', error.message))
+    }, next.getTime() - Date.now())
+    archiveTimer.unref?.()
+  }
+
+  const dispose = () => {
+    if (archiveTimer) { clearTimeout(archiveTimer); archiveTimer = null }
+  }
+
+  route('/archive/state', async () => {
+    const cfg = getConfig()
+    return {
+      ok: true,
+      job: archiveJob,
+      status: statusFn(),
+      snapshots: snapshotsFn(),
+      config: { autoRun: cfg.backup?.archive?.autoRun === true, time: cfg.backup?.archive?.time || '03:45' },
+    }
+  })
+
+  route('/archive/config', backupAction(async (req) => {
+    const patch = { ...(await readBody(req)) }
+    const next = setConfig(mergeFromPanel(getConfig(), { backup: { archive: { autoRun: patch.autoRun === true, time: String(patch.time || '03:45') } } }))
+    log?.info?.(`长期归档设置已更新｜${next.backup.archive.autoRun ? '每天 ' + next.backup.archive.time + ' 自动归档' : '关'}`)
+    return { ok: true, message: '存好了' }
+  }))
+
+  route('/archive/run', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    archiveJob = { running: true, done: 0, total: 0 }
+    runFn({ version, workspaceDir: workspaceDirOf(getConfig()), onProgress: (p) => { archiveJob = { ...archiveJob, ...p } } })
+      .then((result) => {
+        archiveJob = { running: false, result }
+        log?.info?.(`长期归档完成：${result.date}，${result.files} 个文件，新增 ${result.objects} 个对象，复用 ${result.reused}`)
+      })
+      .catch((error) => {
+        archiveJob = { running: false, error: error.message }
+        log?.error?.('长期归档失败：', error.message)
+      })
+    return { ok: true, message: '开始归档了' }
+  }))
+
+  route('/archive/compact', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    try {
+      const r = await compactFn()
+      log?.info?.(`归档合并完成：清掉 ${r.removed} 个孤儿对象，保留 ${r.kept} 个`)
+      return { ok: true, message: `合并完成：清掉 ${r.removed} 个无引用的孤儿对象，保留 ${r.kept} 个` }
+    } catch (error) { return { ok: false, message: error.message } }
+  }))
+
+  route('/archive/export', backupAction(async () => {
+    if (archiveJob?.running) return { ok: false, message: '上一次归档还在跑' }
+    archiveJob = { running: true, done: 0, total: 0 }
+    try {
+      const r = await exportFn({ version, onProgress: (p) => { archiveJob = { ...archiveJob, ...p } } })
+      archiveJob = { running: false, result: r }
+      log?.info?.(`整体导出完成：${r.name}，${r.files} 个文件`)
+      return { ok: true, message: `已导出 ${r.name}（${r.files} 个文件），到备份文件夹可导入恢复`, file: r.name }
+    } catch (error) {
+      archiveJob = { running: false, error: error.message }
+      return { ok: false, message: error.message }
+    }
+  }))
+
+  route('/archive/open', backupAction(async () => openFolder(dataDirFn('backups'))))
+
+  return { schedule, dispose }
+}

@@ -9,8 +9,6 @@ import { fishSpeech } from './fish.js'
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, statSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { buildWav } from './wav.js'
-// RimTTS 引擎已弃用（见 rimtts.js 头部与 docs/RIM-TTS.md）：保留挂载，切换引擎后不再走到。
-import { rimttsSynth } from './rimtts.js'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { randomUUID } from 'node:crypto'
@@ -582,8 +580,7 @@ export async function textToSpeech(text, opt = {}, log) {
   if (!clean) throw new Error('没有要念的文字')
   let file = ''
   let engine = ''
-  // rimtts 已弃用：保留映射只为让旧配置（engine=rimtts）继续能用，切换引擎后这段不会被命中。
-  const local = { cosyvoice: cosyvoiceSynth, gptsovits: gptsovitsSynth, http: httpSynth, volcano: volcanoSynth, breeze: breezeSynth, minimax: minimaxSynth, rimtts: rimttsSynth }[opt.engine]
+  const local = { cosyvoice: cosyvoiceSynth, gptsovits: gptsovitsSynth, http: httpSynth, volcano: volcanoSynth, breeze: breezeSynth, minimax: minimaxSynth }[opt.engine]
   if (opt.engine === 'fish-free') {
     file = saveAudio(await runCloud('fish-free', opt.fishApiKey, opt.keyPools?.['fish-free'], key => fishSpeech(clean, key, undefined, opt.fishReferenceId)))
     engine = 'fish-free'
@@ -601,8 +598,6 @@ export async function textToSpeech(text, opt = {}, log) {
       } else file = await local(clean, c, log)
       engine = opt.engine
     } catch (error) {
-      // RimTTS 这类「自己管进程」的引擎：起不来时宁可这条改发文字，也别换成机械音
-      if (c.noFallback) throw error
       // 云端音色的调用方可显式选择 Edge 或文字回退，不能再悄悄降成系统机械声。
       if (opt.engine === 'http' && opt.http?.fallback === 'edge') {
         log?.warn(`http 失败：${error.message} → 改用 Edge 语音`)

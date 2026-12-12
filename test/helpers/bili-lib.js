@@ -3,6 +3,7 @@
 // 测试要直接 import 这些文件，所以这里先按同样的映射把 lib 桩装好。
 // 必须在 import 扩展里的文件之前执行：把它放在测试文件的第一行 import。
 
+import * as examples from '../../src/core/examples.js'
 import * as store from '../../src/core/store.js'
 import * as config from '../../src/core/config.js'
 import * as llm from '../../src/core/llm.js'
@@ -13,8 +14,10 @@ import * as timeWindow from '../../src/core/time-window.js'
 import * as reply from '../../src/chat/reply.js'
 import * as sessionBackoff from '../../src/chat/session-backoff.js'
 import * as tools from '../../src/tools/tools.js'
+import * as vuBili from '../../src/modules/video-understand/bili.js'
 
 const libs = {
+  'core/examples.js': examples,
   'core/store.js': store,
   'core/config.js': config,
   'core/llm.js': llm,
@@ -25,6 +28,7 @@ const libs = {
   'chat/reply.js': reply,
   'chat/session-backoff.js': sessionBackoff,
   'tools/tools.js': tools,
+  'modules/video-understand/bili.js': vuBili,
 }
 
 globalThis.aurabot = {

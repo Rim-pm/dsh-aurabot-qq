@@ -149,7 +149,7 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch }) {
     return r.headers.get('location') || ''
   }
 
-  return { nav, view, playurl, subtitle, resolveShort }
+  return { cookieHeader, ensureBuvid, signed, nav, view, playurl, subtitle, resolveShort }
 }
 
 /* ---------------- 抽帧 ---------------- */

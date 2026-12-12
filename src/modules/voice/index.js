@@ -9,9 +9,6 @@ import { fishBalances, fishPrimary } from '../../voice/fish.js'
 import { runCloud } from '../../voice/tts.js'
 import { VOLCANO_VOICES } from '../../voice/volcano-voices.js'
 import { breezeBalance, breezeClaim, breezeSession, autoClaimOnce, breezeVoices } from '../../voice/breeze.js'
-// RimTTS 引擎已弃用（见 src/voice/rimtts.js 头部与 docs/RIM-TTS.md）。下面四件事都只在
-// voice.engine === 'rimtts' 时才真正起作用；切成别的引擎后它们不会触发，代码保留待彻底移除。
-import { status as rimttsStatus, stop as rimttsStop, hot as rimttsHot, prewarm as rimttsPrewarm } from '../../voice/rimtts.js'
 import { createSongVoice } from '../../voice/rvc.js'
 import { toMono16k } from '../../voice/wav.js'
 import { fileOf } from '../../local/local.js'
@@ -49,7 +46,7 @@ export default {
   version: '1.0.0',
   description: '发语音条：把她的话念出来（关掉后想发语音时改发文字）',
   tab: 'voice',
-  files: ['voice/tts.js', 'voice/key-pool.mjs', 'voice/fish.js', 'voice/asr.js', 'voice/rvc.js', 'voice/volcano-voices.js', 'voice/breeze.js', 'voice/rimtts.js'],
+  files: ['voice/tts.js', 'voice/key-pool.mjs', 'voice/fish.js', 'voice/asr.js', 'voice/rvc.js', 'voice/volcano-voices.js', 'voice/breeze.js'],
   setup(api) {
     const { hub, onebot, local, http } = api.core
 
@@ -74,21 +71,6 @@ export default {
       if (!body || !body.voice || typeof body.voice !== 'object') return saved.voice
       try { return normalize(mergeFromPanel(saved, { voice: body.voice })).voice } catch (error) { return saved.voice }
     }
-
-    // RimTTS（大模型按需起）：趁模型还在想怎么回，先把推理服务拉起来，冷启动的 37 秒就能藏掉大半。
-    // 已弃用：engine !== 'rimtts' 时 prewarm/hot 都退化成空操作，route 只服务面板状态条。
-    const rimCfg = () => api.config().voice.rimtts || {}
-    const prewarm = () => rimttsPrewarm(rimCfg(), api.log)
-    // 服务热着吗：别的引擎（edge / windows / 在线）本来就是秒出，一律算热
-    const hot = () => (api.config().voice.engine === 'rimtts' ? rimttsHot() : true)
-    api.route('/voice/rimtts', async (req) => {
-      const b = req.method === 'POST' ? await http.body(req) : {}
-      if (b.action === 'stop') {
-        await rimttsStop()
-        return { ok: true, message: 'RimTTS 已经关掉，内存和显存都还回去了' }
-      }
-      return { ok: true, ...rimttsStatus(rimCfg()) }
-    })
 
     // 语音条变声：如果面板里选了「翻唱里导入的音色」，TTS 后再用 RVC 换成她的声音。
     // 挂在 tts.js 的 voiceConverters 上（卸载时摘掉）；变声失败会保留 TTS 原声。
@@ -253,6 +235,6 @@ export default {
     // 每小时醒一次：只有「选了 Breeze + 云端 + 开了自动领取 + 填了账号」才真的去领，一天最多一次
     api.every(3600_000, () => autoClaimOnce(api.config(), { log: api.log }), '领 Breeze 额度')
 
-    return { speak, edgeInstalled, prewarm, hot }
+    return { speak, edgeInstalled }
   },
 }

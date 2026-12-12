@@ -1,5 +1,5 @@
 // 把扩展装进 Aurabot 的用户模块目录。没有依赖，不需要构建。
-import { mkdirSync, copyFileSync, renameSync } from 'node:fs'
+import { mkdirSync, copyFileSync, renameSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
@@ -11,6 +11,13 @@ if (resolve(source).toLowerCase() === target.toLowerCase()) throw new Error('当
 
 mkdirSync(target, { recursive: true })
 for (const name of ['README.md', 'package.json', 'panel.js']) copyFileSync(join(source, name), join(target, name))
+const sourceLib = join(source, 'lib')
+const targetLib = join(target, 'lib')
+mkdirSync(targetLib, { recursive: true })
+for (const file of readdirSync(sourceLib, { withFileTypes: true })) {
+  if (!file.isFile() || !file.name.endsWith('.mjs')) continue
+  copyFileSync(join(sourceLib, file.name), join(targetLib, file.name))
+}
 // 入口最后换，避免模块在文件没齐的时候被热重载
 copyFileSync(join(source, 'index.mjs'), join(target, 'index.mjs.next'))
 renameSync(join(target, 'index.mjs.next'), join(target, 'index.mjs'))

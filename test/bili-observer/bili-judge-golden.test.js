@@ -3,7 +3,7 @@
 //
 // 样本说明见 test/fixtures/bili-judge/README.md：raw 是当次模型输出逐字记录，
 // 空字符串代表那一次被 max-tokens 截断。
-import './helpers/bili-lib.js'
+import '../helpers/bili-lib.js'
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
@@ -11,15 +11,15 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const fixture = JSON.parse(readFileSync(new URL('./fixtures/bili-judge/replay.json', import.meta.url), 'utf8'))
+const fixture = JSON.parse(readFileSync(new URL('../fixtures/bili-judge/replay.json', import.meta.url), 'utf8'))
 
 let judge
 let normalize
 
 before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-golden-'))
-  judge = await import('../extensions/bili-observer/bili/judge.js')
-  ;({ normalize } = await import('../src/core/config.js'))
+  judge = await import('../../extensions/bili-observer/bili/judge.js')
+  ;({ normalize } = await import('../../src/core/config.js'))
 })
 
 const silent = { info() {}, warn() {}, debug() {} }
