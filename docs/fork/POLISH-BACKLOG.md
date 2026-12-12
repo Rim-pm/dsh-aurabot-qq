@@ -6,15 +6,13 @@
 
 ## 一、扩展独立化与社区市场发布（逐个推进）
 
-### 1. `extensions/douyin-save`（当前第一优先级）
+### 1. `extensions/douyin-save`（当前第一优先级 · 方案已定稿）
 
-- **现状**：仅依赖上游标准模块 API，但重度绑定本机 Windows/WSL 下的 `DouYinDownload`（`dtk`）6 容器 MCP 后端，且缺少社区市场 `module.json`。
-- **待优化方向**：
-  - **抽离解析后端**：评估内置零依赖轻量直连解析 vs 可插拔后端（把 `dtk` MCP 降级为可选高级后端），做到默认安装即可用。
-  - **消除 Windows/WSL 硬编码**：清理 `LOCALAPPDATA/DouYinDownload/dtk.exe`、`dtk where` 盘符正则、账号文件默认路径与 WSL 提示文案。
-  - **精简与重组设置项**：对 19 个平铺配置项进行分组与精简，降低首次配置门槛。
-  - **面板自检能力**：在 `panel.js` 增加服务连通性、API Key 有效性、ffmpeg 可用性与当前解析模式的自检面板。
-  - **文档与规范补齐**：修复失效的 `../../README.md` 链接；按 `dsh-aurabot-qq-mods` 规范补齐 `module.json`（含 `id`、`version`、`api`、`minPluginVersion`、`capabilities` 等）与能力声明。
+- **已定稿方向**：保留 `id: "douyin-save"`、彻底放弃 `dtk`、首批功能尽量齐全、完全对齐 `MODULE_SPEC.md` 规范。完整方案与 Phase 0~4 排期见 [DOUYIN-SAVE-V1-PLAN.md](DOUYIN-SAVE-V1-PLAN.md)（待切分支 `feat/douyin-save-v1` 开工）。
+- **核心改造项**：
+  - 彻底移除 `dtk` MCP/WSL/Windows 硬编码，内置纯 JS 抖音/B 站解析层 + `video-understand` 软依赖桥接。
+  - 新增 BGM 提取、富元数据/封面、B 站多 P 与码率自适应、直播/主页识别、本地历史与面板自检。
+  - 按 `dsh-aurabot-qq-mods` 规范补齐 `module.json`、`LICENSE`、访问网址清单，并消除测试对仓内 `src/` 的耦合。
 
 ### 2. `extensions/weather`
 

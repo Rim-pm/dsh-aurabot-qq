@@ -15,6 +15,7 @@
 | [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
 | [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
 | [POLISH-BACKLOG.md](POLISH-BACKLOG.md) | 后续模块打磨、社区市场发布与上游差量收敛待办台账 | 规划台账 |
+| [DOUYIN-SAVE-V1-PLAN.md](DOUYIN-SAVE-V1-PLAN.md) | `douyin-save` v1.0 彻底去 `dtk` 极简重构与社区市场发布方案 | 开发规划 |
 
 ## 历史施工方案与 Follow-up 归档（`archive/`）
 
