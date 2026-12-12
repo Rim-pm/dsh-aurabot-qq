@@ -41,6 +41,68 @@ export function parseCommand(arg) {
   return { mode: 'save', text: raw }
 }
 
+/** 从 OneBot get_msg 响应中提取首个抖音 / B站链接（兼容文本段、JSON 分享卡片、XML 与 raw_message）。 */
+export function extractLinkFromOnebotMsg(payload) {
+  const msgObj = payload?.data && typeof payload.data === 'object' ? payload.data : payload
+  if (!msgObj || typeof msgObj !== 'object') return ''
+  const texts = []
+  const push = (v) => {
+    const s = String(v || '').trim()
+    if (s) texts.push(s)
+  }
+
+  if (Array.isArray(msgObj.message)) {
+    for (const seg of msgObj.message) {
+      if (!seg || typeof seg !== 'object') continue
+      const d = seg.data || {}
+      if (seg.type === 'text') push(d.text)
+      else if (seg.type === 'json') {
+        const jsonVal = typeof seg.data === 'string' ? seg.data : d.data
+        const raw = typeof jsonVal === 'string' ? jsonVal : JSON.stringify(jsonVal || '')
+        try {
+          const j = typeof jsonVal === 'string' ? JSON.parse(jsonVal) : jsonVal
+          const meta = j?.meta || {}
+          const card = meta.detail_1 || meta.news || meta.music || Object.values(meta)[0] || {}
+          push(card.qqdocurl)
+          push(card.jumpUrl)
+          push(card.url)
+          push(card.desc)
+          push(card.title)
+        } catch {}
+        push(raw.replace(/\\\//g, '/'))
+      } else if (seg.type === 'xml') {
+        const xmlVal = typeof seg.data === 'string' ? seg.data : d.data
+        push(String(xmlVal || '').replace(/\\\//g, '/'))
+      }
+    }
+  } else if (typeof msgObj.message === 'string') {
+    push(msgObj.message)
+  }
+  if (typeof msgObj.raw_message === 'string') push(msgObj.raw_message)
+
+  for (const t of texts) {
+    const link = pickLink(t)
+    if (link) return link
+  }
+  return ''
+}
+
+async function quotedGroupLink(api, msg) {
+  const id = String(msg?.replyId || '').trim()
+  if (!id) return ''
+  const callOnebot = typeof api?.onebot === 'function'
+    ? api.onebot
+    : api?.core?.onebot?.call?.bind(api.core.onebot)
+  if (typeof callOnebot !== 'function') return ''
+  try {
+    const res = await callOnebot('get_msg', { message_id: Number(id) || id }, { timeoutMs: 5000, retries: 0 })
+    return extractLinkFromOnebotMsg(res)
+  } catch (error) {
+    api.log?.debug?.('读取引用消息失败：', error.message)
+    return ''
+  }
+}
+
 /** 挂载面板接口、工具、命令、消息与上下文钩子。 */
 export function registerDouyinHandlers({ api, settings, actions }) {
   /** 面板自检：解析器、ffmpeg、video-understand、可选 Cookie 与今日计数。 */
@@ -164,7 +226,7 @@ export function registerDouyinHandlers({ api, settings, actions }) {
       const here = pickLink(msg.text)
       if (here) actions.rememberGroupLink(msg, here)
       if (!msg.mentioned || !GROUP_DOWNLOAD_RE.test(String(msg.text || ''))) return false
-      const link = here || actions.groupLinkOf(msg)
+      const link = here || (msg.replyId ? await quotedGroupLink(api, msg) : '') || actions.groupLinkOf(msg)
       if (!link) return false
       try {
         const r = await actions.save(msg, link)

@@ -46,7 +46,7 @@ export default {
   },
   settings: [
     { key: 'auto', label: '收到链接就自动发', type: 'switch', hint: '关着时只有主人明确让她「下载发我」才会做' },
-    { key: 'groupAuto', label: '群聊里 @我 下载链接', type: 'switch', hint: '开着时：群里先有人发了链接，再由同一个人 @她 说「下载 / 发我 / 存一下」，才把媒体发到那个群；只发链接或只 @ 都不动。默认关' },
+    { key: 'groupAuto', label: '群聊里 @我 下载链接', type: 'switch', hint: '开着时：同条带上链接、同人 30 分钟内刚发过链接，或引用带链接的消息，再 @她 说「下载 / 发我 / 存一下」，才把媒体发到那个群；只发链接或只 @ 都不动。默认关' },
     { key: 'groupBlacklist', label: '群聊下载黑名单', type: 'text', hint: '群号或 QQ，空格 / 逗号分隔；命中的群或人不触发。默认全放行，手动往这里加才拦' },
     { key: 'videoMode', label: '视频怎么发', type: 'select', options: [{ value: 'video', label: '视频消息（发不了自动改文件）' }, { value: 'file', label: '当文件发' }] },
     { key: 'bgmMode', label: 'BGM / 原声怎么发', type: 'select', options: [{ value: 'auto', label: '短音发语音条，长音改发文件（推荐）' }, { value: 'voice', label: '优先语音条' }, { value: 'file', label: '一律当音频文件发' }] },

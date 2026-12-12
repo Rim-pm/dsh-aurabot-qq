@@ -59,6 +59,54 @@ export function toNoWatermarkUrl(url) {
   return String(url || '').replace(/\/playwm\b/g, '/play')
 }
 
+/**
+ * 展开抖音播放链接列表：去水印并补全国内/海外备用线路。
+ * 实测代理环境下 `line=0` 易被调度到海外节点并中途卡死，优先补 `line=1` 走国内节点，原链接留作兜底。
+ */
+export function expandDouyinPlayUrls(rawUrls) {
+  const out = []
+  const seen = new Set()
+  const add = (u) => {
+    const s = String(u || '').trim()
+    if (!s || seen.has(s)) return
+    seen.add(s)
+    out.push(s)
+  }
+
+  for (const raw of (Array.isArray(rawUrls) ? rawUrls : [rawUrls])) {
+    const clean = toNoWatermarkUrl(raw).trim()
+    if (!clean) continue
+    let handled = false
+    try {
+      const u = new URL(clean)
+      if (u.hostname.toLowerCase() === 'aweme.snssdk.com' && u.pathname.startsWith('/aweme/v1/play')) {
+        const line = u.searchParams.get('line')
+        if (line === '0') {
+          const alt = new URL(u.href)
+          alt.searchParams.set('line', '1')
+          add(alt.href)
+          add(clean)
+          handled = true
+        } else if (line === '1') {
+          const alt = new URL(u.href)
+          alt.searchParams.set('line', '0')
+          add(clean)
+          add(alt.href)
+          handled = true
+        } else if (line === null) {
+          const alt = new URL(u.href)
+          alt.searchParams.set('line', '1')
+          add(clean)
+          add(alt.href)
+          handled = true
+        }
+      }
+    } catch {}
+    if (!handled) add(clean)
+  }
+  return out
+}
+
 /** 从移动端分享页 HTML 提取 window._ROUTER_DATA（兼容末尾分号）或 RENDER_DATA。 */
 export function extractRouterData(html) {
   const src = String(html || '')
@@ -143,7 +191,7 @@ export function normalizeDouyinItem(item, sourceUrl = '') {
   const cover = String(coverUrls[0] || '')
 
   const rawPlayUrls = item.video?.play_addr?.url_list || item.video?.play_addr_h264?.url_list || []
-  const cleanVideoUrls = [...new Set(rawPlayUrls.map(toNoWatermarkUrl).filter(Boolean))]
+  const cleanVideoUrls = expandDouyinPlayUrls(rawPlayUrls)
   const video = !isAlbum && cleanVideoUrls.length
     ? {
       url: cleanVideoUrls[0],

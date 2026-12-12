@@ -33,6 +33,7 @@ import mod, {
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
   cutText, lookResultBlocks, parseBlacklist, inBlacklist,
 } from './index.mjs'
+import { extractLinkFromOnebotMsg } from './lib/handlers.mjs'
 
 test('pickLink：从分享文案里挑出链接', () => {
   assert.equal(pickLink('2.51 复制打开抖音 https://v.douyin.com/51etr3NbKwA/ bAT:/ 10/09'), 'https://v.douyin.com/51etr3NbKwA/')
@@ -389,6 +390,68 @@ test('群聊下载失败要回一句，不悄悄吞掉', async () => {
   }
 })
 
+test('extractLinkFromOnebotMsg：从文本段、JSON 分享卡片和 raw_message 提取链接', () => {
+  assert.equal(
+    extractLinkFromOnebotMsg({ message: [{ type: 'text', data: { text: '快看 https://v.douyin.com/HjAA9vbAwZM/' } }] }),
+    'https://v.douyin.com/HjAA9vbAwZM/',
+  )
+  assert.equal(
+    extractLinkFromOnebotMsg({
+      data: {
+        message: [{
+          type: 'json',
+          data: {
+            data: JSON.stringify({
+              meta: { detail_1: { desc: '好视频', qqdocurl: 'https:\\/\\/b23.tv\\/AbCd123' } },
+            }).replace(/\\\\/g, '\\'),
+          },
+        }],
+      },
+    }),
+    'https://b23.tv/AbCd123',
+  )
+  assert.equal(
+    extractLinkFromOnebotMsg({ raw_message: '分享 https://www.bilibili.com/video/BV15taP6pES7' }),
+    'https://www.bilibili.com/video/BV15taP6pES7',
+  )
+  assert.equal(extractLinkFromOnebotMsg({ message: [{ type: 'text', data: { text: '纯文字没链接' } }] }), '')
+})
+
+test('群聊：引用带链接的历史/他人消息再 @它说下载，通过 get_msg 取链并发送到群里', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-reply-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({
+      settings: { groupAuto: true },
+      config: { workspaceDir: dir },
+      getMsg: async ({ message_id }) => (String(message_id) === '7788'
+        ? { message: [{ type: 'text', data: { text: '看看这个 https://v.douyin.com/abc/' } }] }
+        : { message: [] }),
+    })
+    assert.equal(await box.onMessage(groupMsg({ userId: '6', text: '下载这个', mentioned: true, replyId: '7788' })), true)
+    assert.ok(f.calls.includes('parse_url'))
+    assert.equal(box.onebot[0].action, 'get_msg')
+    assert.equal(box.onebot[1].action, 'send_group_msg')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('群聊：引用无链接消息或 get_msg 失败时不接管', async () => {
+  const boxEmpty = fakeApi({
+    settings: { groupAuto: true },
+    getMsg: { message: [{ type: 'text', data: { text: '这句话里没有链接' } }] },
+  })
+  assert.equal(await boxEmpty.onMessage(groupMsg({ text: '下载', mentioned: true, replyId: '101' })), false)
+
+  const boxErr = fakeApi({
+    settings: { groupAuto: true },
+    getMsg: async () => { throw new Error('msg expired') },
+  })
+  assert.equal(await boxErr.onMessage(groupMsg({ text: '下载', mentioned: true, replyId: '102' })), false)
+})
+
 test('群聊开关不影响私聊：groupAuto 开着、auto 关着，主人私聊发链接仍不接管', async () => {
   const box = fakeApi({ settings: { groupAuto: true, auto: false } })
   assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), false)
@@ -740,7 +803,7 @@ test('auto 开着：明说「再发一遍」就去重让路', async () => {
 
 // ---------- 挂载与设置 ----------
 
-function fakeApi({ settings = {}, sent = [], files = [], voices = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
+function fakeApi({ settings = {}, sent = [], files = [], voices = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')), getMsg = null } = {}) {
   const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, voices, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [] }
   box.api = {
     id: mod.id,
@@ -770,7 +833,15 @@ function fakeApi({ settings = {}, sent = [], files = [], voices = [], config = {
       return imageLib || { imageToolBlock: async () => null }
     },
     core: {
-      onebot: { call: async (action, params) => { box.onebot.push({ action, params }); return {} } },
+      onebot: {
+        call: async (action, params) => {
+          box.onebot.push({ action, params })
+          if (action === 'get_msg' && getMsg) {
+            return typeof getMsg === 'function' ? await getMsg(params) : getMsg
+          }
+          return {}
+        },
+      },
       hub: { canSeeImages: async () => visual },
       http: { body: async (req) => req?.body || {} },
     },

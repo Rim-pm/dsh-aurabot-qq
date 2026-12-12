@@ -6,7 +6,7 @@ import {
   pickLink, platformOf, isShortLink, expandShortUrl, classifyLink, parseBlacklist, inBlacklist,
 } from '../lib/links.mjs'
 import {
-  toNoWatermarkUrl, extractRouterData, normalizeDouyinItem, parseDouyin, fetchDouyinComments, resetTtwidCache,
+  toNoWatermarkUrl, expandDouyinPlayUrls, extractRouterData, normalizeDouyinItem, parseDouyin, fetchDouyinComments, resetTtwidCache,
 } from '../lib/providers/douyin.mjs'
 import {
   parseBiliCookie, wbiSign, pickBiliStream, createBiliProvider,
@@ -399,4 +399,35 @@ test('resolver：短链跳转重试 + Hybrid 路由 + 直播/主页评论提示'
   const noComments = await resolver.comments({ platform: 'douyin', kind: 'live' })
   assert.equal(noComments.ok, false)
   assert.match(noComments.message, /直播间/)
+})
+
+test('douyin：expandDouyinPlayUrls 为 line=0 优先补 line=1，无 line 参数保留原序补备选并去重', () => {
+  assert.deepEqual(
+    expandDouyinPlayUrls([
+      'https://aweme.snssdk.com/aweme/v1/playwm/?video_id=v1&ratio=720p&line=0',
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=v1&ratio=720p&line=0',
+    ]),
+    [
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=v1&ratio=720p&line=1',
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=v1&ratio=720p&line=0',
+    ],
+  )
+  assert.deepEqual(
+    expandDouyinPlayUrls(['https://aweme.snssdk.com/aweme/v1/play/?video_id=v2&ratio=720p&line=1']),
+    [
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=v2&ratio=720p&line=1',
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=v2&ratio=720p&line=0',
+    ],
+  )
+  assert.deepEqual(
+    expandDouyinPlayUrls(['https://aweme.snssdk.com/aweme/v1/playwm/?video_id=abc']),
+    [
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=abc',
+      'https://aweme.snssdk.com/aweme/v1/play/?video_id=abc&line=1',
+    ],
+  )
+  assert.deepEqual(
+    expandDouyinPlayUrls(['https://cdn.example/video.mp4?line=0']),
+    ['https://cdn.example/video.mp4?line=0'],
+  )
 })

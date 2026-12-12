@@ -30,6 +30,8 @@ export const HARD_MAX_IMAGES = 9
 /** BGM 转语音条上限：超过 3 分钟或 10 MB 退回音频文件发送。 */
 export const BGM_VOICE_MAX_MS = 180_000
 export const BGM_VOICE_MAX_BYTES = 10 * 1024 * 1024
+/** 连续这么久没收到新字节就判成节点卡死，尽快切备选线路或放弃。 */
+export const STALL_TIMEOUT_MS = 15_000
 
 /**
  * 多路径探测 ffmpeg：
@@ -162,21 +164,80 @@ export function formatComments(payload, { max = 10, title = '' } = {}) {
   return `${head}（${items.length} 条）：\n${lines.join('\n')}`
 }
 
-/** 带体积保护与备选链接的媒体下载。 */
-export async function grab(url, { referer = REFERER.douyin, cookie = '', timeoutMs = 60000, maxBytes = 0, fetchImpl = fetch } = {}) {
+/** 带体积保护、空闲断流超时与备选链接的媒体下载。 */
+export async function grab(url, { referer = REFERER.douyin, cookie = '', timeoutMs = 60000, stallTimeoutMs = STALL_TIMEOUT_MS, maxBytes = 0, fetchImpl = fetch } = {}) {
   const headers = { 'user-agent': UA, referer }
   if (String(cookie || '').trim()) headers.cookie = String(cookie).trim()
-  const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
-  if (!res.ok) throw new Error(`下载媒体失败：HTTP ${res.status}`)
-  const cl = Number(res.headers.get('content-length') || 0)
-  if (maxBytes > 0 && cl > maxBytes) {
-    throw new Error(`媒体太大（${(cl / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+  const ctrl = new AbortController()
+  let abortReason = ''
+  let totalTimer = null
+  let stallTimer = null
+  let abortReject = null
+  const abortPromise = new Promise((_resolve, reject) => { abortReject = reject })
+  const triggerAbort = (reason) => {
+    if (!abortReason) abortReason = reason
+    ctrl.abort()
+    abortReject?.(new Error(reason === 'stall' ? '下载中途卡住（长时间无数据）' : '下载超时'))
   }
-  const buf = Buffer.from(await res.arrayBuffer())
-  if (maxBytes > 0 && buf.length > maxBytes) {
-    throw new Error(`媒体太大（${(buf.length / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+  const resetStall = () => {
+    clearTimeout(stallTimer)
+    const wait = Math.min(Number(stallTimeoutMs) || STALL_TIMEOUT_MS, Number(timeoutMs) || 60000)
+    if (wait > 0) {
+      stallTimer = setTimeout(() => triggerAbort('stall'), wait)
+    }
   }
-  return { buf, type: String(res.headers.get('content-type') || '') }
+  if (Number(timeoutMs) > 0) {
+    totalTimer = setTimeout(() => triggerAbort('total'), Number(timeoutMs))
+  }
+  resetStall()
+
+  let reader = null
+  try {
+    const res = await Promise.race([fetchImpl(url, { headers, signal: ctrl.signal }), abortPromise])
+    if (!res.ok) throw new Error(`下载媒体失败：HTTP ${res.status}`)
+    const cl = Number(res.headers.get('content-length') || 0)
+    if (maxBytes > 0 && cl > maxBytes) {
+      res.body?.cancel?.().catch(() => {})
+      throw new Error(`媒体太大（${(cl / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+    }
+    let buf
+    if (res.body && typeof res.body.getReader === 'function') {
+      reader = res.body.getReader()
+      const chunks = []
+      let total = 0
+      while (true) {
+        resetStall()
+        const { done, value } = await Promise.race([reader.read(), abortPromise])
+        if (done) break
+        const chunk = Buffer.from(value)
+        total += chunk.length
+        if (maxBytes > 0 && total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new Error(`媒体太大（${(total / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+        }
+        chunks.push(chunk)
+      }
+      buf = Buffer.concat(chunks, total)
+    } else {
+      resetStall()
+      buf = Buffer.from(await Promise.race([res.arrayBuffer(), abortPromise]))
+      if (maxBytes > 0 && buf.length > maxBytes) {
+        throw new Error(`媒体太大（${(buf.length / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+      }
+    }
+    return { buf, type: String(res.headers.get('content-type') || '') }
+  } catch (error) {
+    if (abortReason === 'stall') throw new Error('下载中途卡住（长时间无数据）')
+    if (abortReason === 'total') throw new Error('下载超时')
+    throw error
+  } finally {
+    clearTimeout(totalTimer)
+    clearTimeout(stallTimer)
+    if (reader) {
+      if (abortReason) { try { await reader.cancel().catch(() => {}) } catch {} }
+      try { reader.releaseLock?.() } catch {}
+    }
+  }
 }
 
 async function grabAny(urls, opts) {

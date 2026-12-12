@@ -9,7 +9,7 @@ Aurabot 扩展模块：纯 Node.js ESM 实现，**零外部容器、零 Python/D
 
 | 平台 | 支持形态 | 说明 |
 |---|---|---|
-| 抖音 | `v.douyin.com/…` 短链、`douyin.com/video/…`、`douyin.com/note/…`、`douyin.com/slides/…`、`iesdouyin.com/share/…`、`?modal_id=…` | 自动展开短链并去水印；图集单次最多发 9 张，webp 自动转 jpg |
+| 抖音 | `v.douyin.com/…` 短链、`douyin.com/video/…`、`douyin.com/note/…`、`douyin.com/slides/…`、`iesdouyin.com/share/…`、`?modal_id=…` | 自动展开短链并去水印，播放直链自动补 `line=1` 国内备选线路；媒体下载带 15 秒空闲断流超时自动切线；图集单次最多发 9 张，webp 自动转 jpg |
 | 抖音直播 / 主页 | `live.douyin.com/…`、`webcast/reflow/…`、`douyin.com/user/…` | 返回直播间状态 / 主页简介卡片，不再笼统报错 |
 | B 站 | `b23.tv/…`、`bili2233.cn/…` 短链、`bilibili.com/video/BV…`、`/video/av…`、`m.bilibili.com/…`、`?p=N` | 精准识别分 P；按 `maxMB` 自适应选流（优先免合并直链，DASH 走 `ffmpeg` 合并） |
 | B 站直播 / UP 主 | `live.bilibili.com/…`、`space.bilibili.com/…` | 返回开播状态、人气与 UP 主粉丝/作品简介 |
@@ -38,7 +38,7 @@ Aurabot 扩展模块：纯 Node.js ESM 实现，**零外部容器、零 Python/D
 ### 3. 自动触发与群聊规则
 
 - **私聊自动转存**（设置 `auto`，默认关）：主人私聊发链接即自动转存；若句子包含「转写 / 评论 / BGM / 原声」自动让路给模型；同一链接 2 分钟内不重复发（说「再发一遍」放行）。
-- **群聊 `@` 下载**（设置 `groupAuto`，默认关）：群友先发链接，**同一人**随后 `@` 机器人说「下载 / 发我 / 存一下」才发往该群；支持 `groupBlacklist`（群号或 QQ）。
+- **群聊 `@` 下载**（设置 `groupAuto`，默认关）：支持三种触发方式——同条直接带链接并 `@` 说「下载 / 发我 / 存一下」、先发链接同人 30 分钟内再 `@` 说下载、或引用带链接的历史/他人消息再 `@` 说下载；支持 `groupBlacklist`（群号或 QQ）。
 
 ### 4. Web 面板
 

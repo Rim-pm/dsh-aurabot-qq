@@ -63,13 +63,89 @@ test('detectFfmpeg：按设置项 > 宿主 > PATH > 常见路径探测，默认 
 // ---------- media.mjs：grab / 图集 9 张截断 / DASH 合并 ----------
 
 test('grab：超过 maxBytes 提前按 content-length 拦截', async () => {
-  await assert.rejects(
+    await assert.rejects(
     () => grab('https://cdn.example/big.mp4', {
       maxBytes: 1024,
       fetchImpl: async () => new Response('x', { status: 200, headers: { 'content-length': '2048000' } }),
     }),
     /媒体太大/,
   )
+})
+
+test('grab：流式读取中途断流卡死时按 stallTimeoutMs 快速中止', async () => {
+  let streamCtrl
+  const stalledStream = new ReadableStream({
+    start(controller) {
+      streamCtrl = controller
+      controller.enqueue(new Uint8Array([1, 2, 3, 4]))
+    },
+  })
+  await assert.rejects(
+    () => grab('https://cdn.example/stall.mp4', {
+      timeoutMs: 5000,
+      stallTimeoutMs: 40,
+      fetchImpl: async (_url, init) => {
+        init.signal.addEventListener('abort', () => {
+          try { streamCtrl?.error(new DOMException('Aborted', 'AbortError')) } catch {}
+        })
+        return new Response(stalledStream, { status: 200 })
+      },
+    }),
+    /下载中途卡住/,
+  )
+})
+
+test('grab：无 content-length 时流式累加超过 maxBytes 提前拦截', async () => {
+  const bigStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(600))
+      controller.enqueue(new Uint8Array(600))
+      controller.close()
+    },
+  })
+  await assert.rejects(
+    () => grab('https://cdn.example/chunked.mp4', {
+      maxBytes: 1024,
+      fetchImpl: async () => new Response(bigStream, { status: 200 }),
+    }),
+    /媒体太大/,
+  )
+})
+
+test('deliver：首条视频线路超时或失败时自动切换备选线路并发送成功', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-p2-fallback-'))
+  const box = makeMockApi({ dataRoot: dir })
+  const tried = []
+  try {
+    const r = await deliver(
+      box.api,
+      { chatId: 'private:1', kind: 'private', userId: '1' },
+      {
+        platform: 'douyin',
+        kind: 'video',
+        title: '双线容灾测试',
+        media: {
+          video: {
+            url: 'https://cdn.example/bad.mp4',
+            urls: ['https://cdn.example/bad.mp4', 'https://cdn.example/good.mp4'],
+          },
+        },
+      },
+      { videoMode: 'video', maxMB: 200 },
+      {
+        fetchImpl: async (url) => {
+          tried.push(String(url))
+          if (String(url).includes('bad.mp4')) throw new Error('下载中途卡住（长时间无数据）')
+          return new Response(Buffer.from([0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
+        },
+      },
+    )
+    assert.equal(r.ok, true)
+    assert.deepEqual(tried, ['https://cdn.example/bad.mp4', 'https://cdn.example/good.mp4'])
+    assert.equal(box.onebot.length, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('deliver：图集超过 9 张时严守上限 <= 9 张', async () => {
