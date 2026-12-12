@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-bili-gzr",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "彻底解耦的 B 站观察者扩展：只看只记，支持推荐流/搜索、字幕/弹幕/热评/抽帧理解、档位判定、日报与月归档、UP 主动态订阅与 AI 过滤；账号仅保留点赞与收藏两种私有写入。",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test index.test.mjs test/*.test.mjs",
+    "install:module": "node scripts/install.mjs"
+  }
+}
