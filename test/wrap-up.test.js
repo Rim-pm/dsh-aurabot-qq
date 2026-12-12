@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseWrapUp, stripWrapMarkers, createWrapUpState, looksLikeQuestion, looksLikeHelpRequest } from '../src/chat/wrap-up.js'
+import { parseWrapUp, stripWrapMarkers, createWrapUpState, createWrapUpController, looksLikeQuestion, looksLikeHelpRequest } from '../src/chat/wrap-up.js'
 import { normalize } from '../src/core/config.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -637,4 +637,56 @@ test('提示词：开着时教她用标记，关掉就不教', async () => {
   const off = rulesText('private', normalize({ wrapUp: { enabled: false } }))
   assert.doesNotMatch(off, /<wait>/)
   assert.doesNotMatch(off, /<close>/)
+})
+
+test('控制器：createWrapUpController 支持 parse/apply/noteArrival/proactiveMuted/takeNotes/clearChat/dispose 与重启恢复', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aurabot-wrapctrl-'))
+  const store = new Map()
+  let now = 10_000
+  const makeCtrl = (cfgOverride = {}) => createWrapUpController({
+    getConfig: () => ({ wrapUp: { enabled: true, recap: true, questionGuard: true, proactiveMute: true, waitSec: 30, maxWaitSec: 600, closeSec: 3600, replyDelaySec: 2, ...cfgOverride } }),
+    dataDir: (name) => join(dir, name),
+    readJson: (file, fallback) => (store.has(file) ? JSON.parse(store.get(file)) : fallback),
+    writeJson: (file, data) => { store.set(file, JSON.stringify(data)) },
+    chatLogDays: () => ['2026-12-12'],
+    chatLogOf: () => [{ chatId: 'private:1', who: 'owner', text: '明天早起' }],
+    log: { info() {}, warn() {}, debug() {} },
+    now: () => now,
+  })
+  try {
+    const a = makeCtrl()
+    a.load()
+    assert.equal(a.replyDelayMs(), 2000)
+
+    const wClose = a.parse('晚安<close>\n下次：明天问早起没')
+    a.apply('private:1', wClose, wClose.text, { own: true, lastUserText: '【私聊】小明(1)：晚安啦' })
+    assert.equal(a.stateOf('private:1').closed, true)
+    assert.equal(a.proactiveMuted('private:1'), true)
+
+    // 模拟重启恢复：dispose 先落盘再清内存，新控制器 load 后收尾状态与摘要仍在
+    a.dispose()
+    assert.equal(a.stateOf('private:1').closed, false)
+
+    now = 15_000
+    const b = makeCtrl()
+    b.load()
+    assert.equal(b.stateOf('private:1').closed, true)
+    assert.equal(b.noteArrival({ kind: 'private', chatId: 'private:1' }, '早呀'), false)
+    assert.match(b.takeNotes('private:1'), /明天问早起没/)
+    assert.equal(b.proactiveMuted('private:1'), false)
+
+    // 等待窗口到期与 clearChat / dispose 防重入
+    const wWait = b.parse('等一下<wait:1>')
+    b.apply('private:2', wWait, wWait.text, { own: true, lastUserText: '【私聊】小明(2)：我拿个快递' })
+    assert.equal(b.stateOf('private:2').waiting, true)
+    assert.equal(b.noteArrival({ kind: 'private', chatId: 'private:2' }, '拿回来了'), true)
+    assert.match(b.takeNotes('private:2'), /对方接着说/)
+
+    b.apply('private:3', wWait, wWait.text, { own: true, lastUserText: '【私聊】小明(3)：等我' })
+    b.clearChat('private:3', { persist: true })
+    assert.equal(b.stateOf('private:3').waiting, false)
+    b.dispose()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

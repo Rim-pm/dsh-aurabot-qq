@@ -498,3 +498,251 @@ export function createWrapUpState({ now = () => Date.now(), noteTtlMs = DEFAULT_
     },
   }
 }
+
+/**
+ * hub 侧收尾 / 等待控制器：把定时器、落盘、摘要、问题/求助保护和到达提醒从 hub.js 抽离。
+ * 依赖全部通过参数注入，方便单测直接验证生命周期与状态转移。
+ */
+export function createWrapUpController({
+  getConfig,
+  dataDir,
+  readJson,
+  writeJson,
+  chatLogDays,
+  chatLogOf,
+  log,
+  now = () => Date.now(),
+  noteTtlMs = DEFAULT_NOTE_TTL_MS,
+} = {}) {
+  const wrapUp = createWrapUpState({ now, noteTtlMs })
+  const wrapTimers = new Map() // chatId → 等待窗口的定时器
+  const wrapFile = () => dataDir('wrap-up.json')
+  let disposed = false
+
+  /** 收尾 / 等待的设置（归一化过的配置；这里再兜一层，面板/测试传进来的半截配置也能用）。 */
+  function wrapCfg() {
+    const w = getConfig?.()?.wrapUp || {}
+    const num = (v, d, lo, hi) => {
+      const n = Number(v)
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d
+    }
+    return {
+      enabled: w.enabled !== false,
+      recap: w.recap !== false,
+      questionGuard: w.questionGuard !== false,
+      proactiveMute: w.proactiveMute !== false,
+      waitSec: num(w.waitSec, 300, 1, 600),
+      maxWaitSec: num(w.maxWaitSec, 1800, 1, 3600),
+      closeSec: num(w.closeSec, 43200, 0, 86400),
+      replyDelaySec: num(w.replyDelaySec, 1, 0, 60),
+    }
+  }
+
+  /** 状态变了就落盘：文件很小，写一次比丢状态划算。 */
+  function persist() {
+    try { writeJson(wrapFile(), wrapUp.snapshot()) } catch (error) { log?.warn?.('收尾 / 等待状态存不下来：', error.message) }
+  }
+
+  function clearTimer(chatId) {
+    const timer = wrapTimers.get(chatId)
+    if (timer) clearTimeout(timer)
+    wrapTimers.delete(chatId)
+  }
+
+  /** 记一句「下一轮要告诉她」的话（兜底摘要 / 等待被接上 / 收尾后 resume）。 */
+  function pushNote(chatId, text) {
+    if (!wrapUp.pushNote(chatId, text)) return
+    persist()
+  }
+
+  function takeNotes(chatId) {
+    const list = wrapUp.takeNotes(chatId)
+    if (list.length) persist()
+    return list.join('\n')
+  }
+
+  /** 收尾时留一份「这段最后聊了什么」的摘要：最近几句的原话摘录，不额外调模型。 */
+  function wrapSummaryFor(chatId, closingText = '') {
+    const rows = []
+    for (const day of (chatLogDays?.() || []).slice(-2)) {
+      for (const r of (chatLogOf?.(day) || [])) {
+        if (!r || r.chatId !== chatId || r.who === '系统' || r.forgottenAt || !String(r.text || '').trim()) continue
+        rows.push(r)
+      }
+    }
+    const lines = rows.slice(-7).map((r) => `${r.who === 'bot' ? '你' : '对方'}：${String(r.text).replace(/\s+/g, ' ').trim().slice(0, 60)}`)
+    const tail = String(closingText || '').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (tail) lines.push(`你：${tail}`)
+    return lines.join('\n')
+  }
+
+  /** 等待窗口到点：对方一直没说话，留一句兜底摘要给她（不主动往 QQ 发消息）。 */
+  function onWaitOver(chatId, plannedMs) {
+    wrapTimers.delete(chatId)
+    if (disposed) return
+    const hit = wrapUp.expire(chatId)
+    if (!hit) return // 对方中途开口，等待已经被消费掉了
+    const planned = hit.plannedMs || plannedMs
+    const mins = Math.round(planned / 60_000)
+    const how = mins >= 1 ? `${mins} 分钟` : `${Math.round(planned / 1000)} 秒`
+    log?.info?.(`${chatId}：等了 ${how}，对方没接着说`)
+    if (!wrapCfg().enabled || !wrapCfg().recap) { persist(); return }
+    pushNote(chatId, hit.reason === 'question'
+      ? `【你刚才问了一句，等了 ${how}，对方没回】`
+      : `【你刚才说了先等一会儿（${how}），这段时间对方没有再说话】`)
+  }
+
+  /** 她写了 <wait>：这段先别散，对方一开口就接着聊。返回真正等多久（0 = 取消）。 */
+  function armWait(chatId, ms, reason = 'wait') {
+    const cfg = wrapCfg()
+    const plan = Math.max(0, Math.min(cfg.maxWaitSec * 1000, ms == null ? cfg.waitSec * 1000 : Number(ms) || 0))
+    clearTimer(chatId)
+    if (!plan) {
+      wrapUp.markWait(chatId, 0)
+      persist()
+      return 0
+    }
+    wrapUp.markWait(chatId, plan, { reason })
+    persist()
+    const timer = setTimeout(() => onWaitOver(chatId, plan), plan)
+    timer.unref?.()
+    wrapTimers.set(chatId, timer)
+    log?.debug?.(`${chatId}：先等 ${Math.round(plan / 1000)} 秒，看对方还说不说`)
+    return plan
+  }
+
+  /** 她写了 <close>：这段收尾了。收尾前的摘要 / 下次怎么接一起存着，对方回来时 resume。 */
+  function armClose(chatId, text = '', wrap = null) {
+    const cfg = wrapCfg()
+    clearTimer(chatId)
+    // 她自己写的「摘要：/下次：」优先；没写就退回最近几句聊天流水 + 一句通用接法
+    const summary = String(wrap?.summary || '').trim() || wrapSummaryFor(chatId, text)
+    const resume = String(wrap?.resume || '').trim() || DEFAULT_CLOSE_RESUME
+    wrapUp.markClose(chatId, cfg.closeSec * 1000, { summary, resume })
+    persist()
+    log?.info?.(`${chatId}：这段她收尾了${summary ? '，留了摘要' : ''}`)
+  }
+
+  /** 对方最后一句是什么（去掉「【私聊】某某(QQ)：」「【群聊 群名】」这种来源前缀）。 */
+  function lastUserSaid(text) {
+    return String(text || '')
+      .replace(/^\s*【(?:私聊|群聊)[^】]*】(?:[^：:\n]*[：:])?\s*/, '')
+      .trim()
+  }
+
+  /** 把这一轮的标记落到会话状态上。群聊暂不接（MVP），标记照样从要发的话里摘掉。 */
+  function apply(chatId, wrap, text = '', { own = false, lastUserText = '' } = {}) {
+    if (!wrap || !wrapCfg().enabled) return
+    if (!String(chatId).startsWith('private:')) return
+    // 系统提醒 / 主动消息 / 模块代发：标记已经剥掉了，但会话状态不能动（不然一条系统消息就把这段收了尾）
+    if (own !== true) return
+    // 主动回合（userText 是「【系统提醒…】」）也一样：她自己主动发的话不改收尾 / 等待状态
+    if (/^\s*【系统提醒/.test(String(lastUserText || ''))) {
+      log?.debug?.(`${chatId}：系统提醒触发的回合，不改收尾状态`)
+      return
+    }
+    if (wrap.close) {
+      const said = lastUserSaid(lastUserText)
+      // 对方在问问题 / 求她帮忙：先接住他的事，别收尾（否则他等你动手，你却说晚安）
+      if (wrapCfg().questionGuard && (looksLikeQuestion(said) || looksLikeHelpRequest(said))) {
+        log?.debug?.(`${chatId}：对方在问问题 / 求她帮忙，这次不收尾`)
+        return
+      }
+      if (wrapCfg().questionGuard && looksLikeQuestion(text)) {
+        log?.info?.(`${chatId}：收尾那句是问句，改成等一会儿`)
+        return armWait(chatId, wrapCfg().waitSec * 1000, 'question')
+      }
+      return armClose(chatId, text, wrap)
+    }
+    if (wrap.waitMs != null) armWait(chatId, wrap.waitMs)
+  }
+
+  /** 对方开口了：这一段是不是她刚才说「等一等 / 收尾了」的那一段。 */
+  function noteArrival(chat, said = '') {
+    if (chat.kind !== 'private' || !wrapCfg().enabled) return false
+    let fast = false
+    const waited = wrapUp.takeWait(chat.chatId)
+    if (waited) {
+      clearTimer(chat.chatId)
+      fast = true
+      if (waited.reason === 'question') {
+        pushNote(chat.chatId, '【你刚才问了他一句；他回你了，接着聊就行】')
+      } else {
+        const mins = Math.round(waited.waitedMs / 60_000)
+        pushNote(chat.chatId, mins >= 1
+          ? `【你刚才说了先等一会儿；过了 ${mins} 分钟对方才接着说】`
+          : '【你刚才说了先等一会儿；对方接着说】')
+      }
+    }
+    const closed = wrapUp.takeClose(chat.chatId)
+    if (closed) {
+      const asked = looksLikeQuestion(said) || looksLikeHelpRequest(said)
+      const parts = [asked
+        ? '【这段你之前收过尾，对方又来了，在问你。正常回答就好，不用复述这段。】'
+        : '【这段你之前收过尾，对方又来了。想接就自然接上，不想接就只回 [沉默]。】']
+      if (closed.summary) parts.push(`【上次收尾前你们最后聊的是：\n${closed.summary}\n（接着聊就行，不用解释为什么又说话了）】`)
+      if (closed.resume) parts.push(`【下次可以这样接：${closed.resume}】`)
+      pushNote(chat.chatId, parts.join('\n'))
+    }
+    return fast
+  }
+
+  /** 收尾后的主动静音：主动搭话 / 目的引擎不来找这个人（对方一开口就解除）。 */
+  function proactiveMuted(chatId) {
+    const cfg = wrapCfg()
+    if (!cfg.enabled || !cfg.proactiveMute) return false
+    return wrapUp.peek(chatId).closed
+  }
+
+  /** 启动时把上次的状态读回来：等满的补一句兜底摘要，还在等的重新挂定时器。 */
+  function load() {
+    try {
+      const r = wrapUp.restore(readJson(wrapFile(), null))
+      if (r.expiredWaits.length && wrapCfg().recap) {
+        for (const w of r.expiredWaits) {
+          const mins = Math.round(w.plannedMs / 60_000)
+          const how = mins >= 1 ? `${mins} 分钟` : `${Math.round(w.plannedMs / 1000)} 秒`
+          wrapUp.pushNote(w.chatId, w.reason === 'question'
+            ? `【你刚才问了一句，等了 ${how}，对方没回】`
+            : `【你刚才说了先等一会儿（${how}），这段时间对方没有再说话】`)
+        }
+      }
+      for (const w of wrapUp.liveWaits()) {
+        const timer = setTimeout(() => onWaitOver(w.chatId, w.plannedMs), Math.max(0, w.waitLeftMs))
+        timer.unref?.()
+        wrapTimers.set(w.chatId, timer)
+      }
+      if (r.loaded) log?.info?.(`收尾 / 等待：恢复了 ${r.loaded} 个聊天的状态${r.expiredWaits.length ? `（${r.expiredWaits.length} 个等满的补了摘要）` : ''}`)
+      persist()
+    } catch (error) {
+      log?.warn?.('收尾 / 等待状态读不出来，从空的开始：', error.message)
+    }
+  }
+
+  return {
+    load,
+    parse: (text) => {
+      const cfg = wrapCfg()
+      return parseWrapUp(text, { waitSec: cfg.waitSec, maxWaitSec: cfg.maxWaitSec })
+    },
+    apply,
+    noteArrival,
+    replyDelayMs: () => wrapCfg().replyDelaySec * 1000,
+    proactiveMuted,
+    takeNotes,
+    stateOf: (chatId) => wrapUp.peek(chatId),
+    clearChat(chatId, { persist: shouldPersist = false } = {}) {
+      clearTimer(chatId)
+      wrapUp.clear(chatId)
+      if (shouldPersist) persist()
+    },
+    persist,
+    dispose() {
+      disposed = true
+      for (const timer of wrapTimers.values()) clearTimeout(timer)
+      wrapTimers.clear()
+      persist() // 先落盘再清内存：重启后等待 / 收尾 / 摘要还能接上
+      wrapUp.clearAll()
+    },
+  }
+}
