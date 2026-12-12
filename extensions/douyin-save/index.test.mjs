@@ -7,9 +7,9 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { defineTool } from '../../src/tools/tools.js'
 import mod, {
-  pickLink, platformOf, apiKeyOf, parseMcpResponse, mcpCall, settleTask,
+  pickLink, platformOf,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
-  serviceBase, serviceUp, cutText, lookResultBlocks, parseBlacklist, inBlacklist,
+  cutText, lookResultBlocks, parseBlacklist, inBlacklist,
 } from './index.mjs'
 
 test('pickLink：从分享文案里挑出链接', () => {
@@ -44,126 +44,6 @@ test('platformOf：按链接认平台（下载时决定 Referer）', () => {
 test('pickLink：去掉链接末尾的标点', () => {
   assert.equal(pickLink('看这个 https://v.douyin.com/abc/。'), 'https://v.douyin.com/abc/')
   assert.equal(pickLink('看这个 https://b23.tv/abc），'), 'https://b23.tv/abc')
-})
-
-test('parseMcpResponse：SSE 和裸 JSON 都认', () => {
-  assert.deepEqual(parseMcpResponse('event: message\ndata: {"jsonrpc":"2.0","result":{"ok":1}}'), { jsonrpc: '2.0', result: { ok: 1 } })
-  assert.deepEqual(parseMcpResponse('{"jsonrpc":"2.0","result":{"ok":2}}'), { jsonrpc: '2.0', result: { ok: 2 } })
-})
-
-test('apiKeyOf：设置里填的直接用', () => {
-  assert.equal(apiKeyOf({ apiKey: 'dtk_abc' }), 'dtk_abc')
-})
-
-test('apiKeyOf：从账号文件里读', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'douyin-save-'))
-  try {
-    const file = join(dir, 'console-account.txt')
-    writeFileSync(file, 'url: http://127.0.0.1:8000\napi-key (X-API-Key 头用): dtk_from_file\n')
-    assert.equal(apiKeyOf({ accountFile: file }), 'dtk_from_file')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('mcpCall：解析 SSE 结果', async () => {
-  const original = globalThis.fetch
-  globalThis.fetch = async () => new Response('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\\"data\\":{\\"kind\\":\\"video\\"}}"}]}}\n', { status: 200 })
-  try {
-    const r = await mcpCall({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'dtk_x' }, 'parse_url', { url: 'x' })
-    assert.equal(r.data.kind, 'video')
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('mcpCall：工具报错要抛出来', async () => {
-  const original = globalThis.fetch
-  globalThis.fetch = async () => new Response('event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"The short link could not be followed"}]}}', { status: 200 })
-  try {
-    await assert.rejects(() => mcpCall({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'dtk_x' }, 'parse_url', { url: 'x' }), /short link/)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('mcpCall：服务连不上时给一句能看懂的话', async () => {
-  const original = globalThis.fetch
-  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
-  try {
-    await assert.rejects(() => mcpCall({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'dtk_x' }, 'parse_url', { url: 'x' }), /dtk start/)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-// ---------- 转写 / 评论：服务端排队（pending）要接着等，不能让她重喊一遍 ----------
-
-/** 假的 MCP：按顺序吐准备好的几个 result.content[0].text。 */
-function fakeMcp(replies) {
-  const original = globalThis.fetch
-  const calls = []
-  globalThis.fetch = async (url, init) => {
-    const body = JSON.parse(init.body)
-    calls.push(body.params.name)
-    const text = replies[Math.min(calls.length - 1, replies.length - 1)]
-    return new Response('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text }] } }) + '\n', { status: 200 })
-  }
-  return { calls, restore: () => { globalThis.fetch = original } }
-}
-
-test('settleTask：pending 就调 get_task_result 接着等，转写 id 不丢', async () => {
-  const f = fakeMcp([
-    JSON.stringify({ status: 'pending', task_id: 't1', transcription_id: 'tr1', message: 'still running' }),
-    JSON.stringify({ status: 'ok', task_id: 't1', transcription_id: 'tr1', data: { state: 'done', text: '大家好，今天讲三件事。' } }),
-  ])
-  try {
-    const out = await settleTask({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
-      { status: 'pending', task_id: 't1', transcription_id: 'tr1' }, { sleep: async () => {} })
-    assert.deepEqual(f.calls, ['get_task_result', 'get_task_result'], '第一次还在跑，接着等到出结果')
-    assert.equal(out.status, 'ok')
-    assert.equal(out.transcription_id, 'tr1')
-    assert.equal(transcriptText(out), '大家好，今天讲三件事。')
-  } finally {
-    f.restore()
-  }
-})
-
-test('settleTask：下载 pending 时 download_id 要留住（收结果那步服务端不一定再给）', async () => {
-  const f = fakeMcp([
-    JSON.stringify({ status: 'ok', task_id: 't2', data: { state: 'done', download_id: 'd9' } }),
-  ])
-  try {
-    const out = await settleTask({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
-      { status: 'pending', task_id: 't2', download_id: 'd9' }, { sleep: async () => {} })
-    assert.equal(out.download_id, 'd9')
-    assert.equal(out.data.download_id, 'd9')
-  } finally {
-    f.restore()
-  }
-})
-
-test('settleTask：等不到就原样还回去（上层好说「还在跑」）', async () => {
-  const f = fakeMcp([JSON.stringify({ status: 'pending', task_id: 't3' })])
-  try {
-    const out = await settleTask({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
-      { status: 'pending', task_id: 't3' }, { tries: 2, sleep: async () => {} })
-    assert.equal(out.status, 'pending')
-    assert.equal(f.calls.length, 2)
-  } finally {
-    f.restore()
-  }
-})
-
-test('settleTask：不是 pending 的直接返回，不白等', async () => {
-  const f = fakeMcp([JSON.stringify({ status: 'ok' })])
-  try {
-    const out = await settleTask({ mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, { status: 'ok', data: { text: 'x' } }, { sleep: async () => {} })
-    assert.equal(out.data.text, 'x')
-    assert.deepEqual(f.calls, [])
-  } finally {
-    f.restore()
-  }
 })
 
 // ---------- 文字稿怎么发 ----------
@@ -263,12 +143,12 @@ test('auto 开着：转存失败要告诉主人，不能悄悄吞掉', async () 
   const original = globalThis.fetch
   globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
   try {
-    const box = fakeApi({ settings: { auto: true, autoStart: false, mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi({ settings: { auto: true } })
     const handled = await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' })
     assert.equal(handled, true)
     assert.equal(box.sent.length, 1)
     assert.match(box.sent[0], /没转成/)
-    assert.match(box.sent[0], /没在运行/)
+    assert.match(box.sent[0], /短链展开失败/)
   } finally {
     globalThis.fetch = original
   }
@@ -279,32 +159,51 @@ test('「收到链接就自动发」关着时一律不接管', async () => {
   assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), false)
 })
 
-/** 假的一整套：/readyz 就绪、parse_url 给一条作品、媒体随便几个字节。 */
+/** 假的一整套：模拟短链跳转、抖音分享页 _ROUTER_DATA、评论接口与媒体下载。 */
 function fakeService({ title = '测试视频', kind = 'video', images = 0, transcript = '大家好，今天讲三件事。', comments = [], imageBytes = null } = {}) {
   const original = globalThis.fetch
   const calls = []
-  const media = kind === 'image_album'
-    ? { images: Array.from({ length: images }, (_, i) => ({ urls: [`http://127.0.0.1:1/image-${i + 1}.jpg`] })) }
-    : { video: { urls: ['http://127.0.0.1:1/media.mp4'] } }
-  globalThis.fetch = async (url, init) => {
+  const item = kind === 'image_album'
+    ? {
+      aweme_id: '1',
+      aweme_type: 68,
+      desc: title,
+      images: Array.from({ length: images }, (_, i) => ({ url_list: [`http://127.0.0.1:1/image-${i + 1}.jpg`] })),
+    }
+    : {
+      aweme_id: '1',
+      aweme_type: 0,
+      desc: title,
+      video: { duration: 125000, play_addr: { url_list: ['http://127.0.0.1:1/media.mp4'] } },
+    }
+  const html = `<html><script>window._ROUTER_DATA=${JSON.stringify({ loaderData: { 'video_(id)/page': { videoInfoRes: { item_list: [item] } } } })}</script></html>`
+  globalThis.fetch = async (url) => {
     const u = String(url)
-    if (u.endsWith('/readyz')) return new Response('{"status":"ok"}', { status: 200 })
-    if (u.includes('/mcp')) {
-      const body = JSON.parse(init.body)
-      const name = body.params.name
-      calls.push(name)
-      let payload = { status: 'ok' }
-      if (name === 'parse_url') payload = { status: 'ok', data: { kind, platform: 'douyin', content_id: '1', title, duration_ms: 125000, media } }
-      else if (name === 'download_media') payload = { status: 'ok', download_id: 'd1' }
-      else if (name === 'transcribe_video') payload = { status: 'ok', data: { state: 'done', text: transcript } }
-      else if (name === 'list_comments') payload = { status: 'ok', data: { items: comments } }
-      return new Response('event: message\ndata: ' + JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }] } }) + '\n', { status: 200 })
+    if (u.startsWith('https://v.douyin.com/')) {
+      calls.push('short')
+      return new Response('', { status: 302, headers: { location: `https://www.iesdouyin.com/share/${kind === 'image_album' ? 'note' : 'video'}/1/` } })
+    }
+    if (u.includes('iesdouyin.com/share/')) {
+      calls.push('parse_url')
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+    }
+    if (u.includes('/aweme/v1/web/comment/list/')) {
+      calls.push('list_comments')
+      return new Response(JSON.stringify({
+        status_code: 0,
+        comments: comments.map((c) => ({
+          text: c.text,
+          digg_count: c.digg_count || 0,
+          reply_comment_total: c.reply_count || 0,
+          user: { nickname: c.author?.nickname || '匿名' },
+        })),
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     const image = /\.(jpg|jpeg|png|webp)(\?|$)/i.test(u)
     const body = image && imageBytes ? imageBytes : new Uint8Array([1, 2, 3])
     return new Response(body, { status: 200, headers: { 'content-type': image ? 'image/jpeg' : 'video/mp4' } })
   }
-  return { calls, restore: () => { globalThis.fetch = original } }
+  return { calls, transcript, restore: () => { globalThis.fetch = original } }
 }
 
 test('auto 开着：链接 +「你看看这个」先转存，再把话交给她（上下文带这条）', async () => {
@@ -506,7 +405,7 @@ test('cutText：不超长原样返回；超长断在句子处并报还剩多少�
 test('douyin_transcript quiet：不发聊天，文字稿进返回值', async () => {
   const f = fakeService({ transcript: '第一句。第二句。' })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi({ transcript: f.transcript })
     const tool = box.factory({ chat: ownerChat, level: 'full' })[1]
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', quiet: true }, {})
     assert.equal(r.ok, true)
@@ -521,7 +420,7 @@ test('douyin_transcript quiet：不发聊天，文字稿进返回值', async () 
 test('douyin_transcript 默认（quiet 没给）还是发聊天', async () => {
   const f = fakeService({ transcript: '第一句。' })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi({ transcript: f.transcript })
     const tool = box.factory({ chat: ownerChat, level: 'full' })[1]
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
@@ -534,7 +433,7 @@ test('douyin_transcript 默认（quiet 没给）还是发聊天', async () => {
 test('douyin_comments quiet：评论进返回值，不刷进聊天', async () => {
   const f = fakeService({ comments: [{ text: '好家伙', author: { nickname: '甲' }, digg_count: 3 }] })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi()
     const tool = box.factory({ chat: ownerChat, level: 'full' })[2]
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', quiet: true }, {})
     assert.equal(r.ok, true)
@@ -548,7 +447,7 @@ test('douyin_comments quiet：评论进返回值，不刷进聊天', async () =>
 test('douyin_look 视频：一次给标题、时长、文字稿、热评，且不发聊天', async () => {
   const f = fakeService({ transcript: '讲了三件事。', comments: [{ text: '说到心坎里了', author: { nickname: '乙' }, digg_count: 8 }] })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi({ transcript: f.transcript })
     const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/', comments: 5 }, {})
     assert.equal(r.ok, true)
@@ -566,7 +465,7 @@ test('douyin_look 视频：一次给标题、时长、文字稿、热评，且�
 test('douyin_look 视频：comments 默认 0 就不去读评论', async () => {
   const f = fakeService({ transcript: '只有口播。' })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' } })
+    const box = fakeApi({ transcript: f.transcript })
     const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
@@ -580,7 +479,6 @@ test('douyin_look 图集：能看图时返回 image 块，不调转写', async (
   const f = fakeService({ kind: 'image_album', images: 5 })
   try {
     const box = fakeApi({
-      settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' },
       visual: true,
       imageLib: { imageToolBlock: async (_dsh, buf) => ({ type: 'image', attachment: 'a-' + buf.length, mediaType: 'image/jpeg' }) },
     })
@@ -588,7 +486,7 @@ test('douyin_look 图集：能看图时返回 image 块，不调转写', async (
     const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.equal(r.images.length, 3, '最多给三张，别把上下文塞满')
-    assert.ok(!f.calls.includes('transcribe_video'), '图集没声音，不该去转写')
+    assert.equal(box.vuCalls.length, 0, '图集没声音，不该去转写')
     const blocks = tool.output.render({}, r)
     assert.equal(blocks.filter((b) => b.type === 'image').length, 3)
     assert.match(blocks[0].text, /图集共 5 张/)
@@ -701,15 +599,15 @@ test('douyin_look 没给参数时按设置里的默认值走：读评论、限�
 test('douyin_look：设置里关了读稿，默认就不转写；显式 transcript:true 还是读', async () => {
   const f = fakeService({ transcript: '不该出现。' })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k', lookTranscript: false } })
+    const box = fakeApi({ settings: { lookTranscript: false }, transcript: f.transcript })
     const tool = box.factory({ chat: ownerChat, level: 'full' })[3]
     const off = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.doesNotMatch(off.message, /不该出现/)
-    assert.ok(!f.calls.includes('transcribe_video'))
+    assert.equal(box.vuCalls.length, 0)
 
     const on = await tool.execute({ url: 'https://v.douyin.com/abc/', transcript: true }, {})
     assert.match(on.message, /不该出现/)
-    assert.ok(f.calls.includes('transcribe_video'))
+    assert.equal(box.vuCalls.length, 1)
   } finally {
     f.restore()
   }
@@ -718,14 +616,14 @@ test('douyin_look：设置里关了读稿，默认就不转写；显式 transcri
 test('quietRead 开着：douyin_transcript 默认不发聊天，显式 quiet:false 才发', async () => {
   const f = fakeService({ transcript: '安静地读完。' })
   try {
-    const quietBox = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k', quietRead: true }, config: { workspaceDir: tmpdir() } })
+    const quietBox = fakeApi({ settings: { quietRead: true }, config: { workspaceDir: tmpdir() }, transcript: f.transcript })
     const quietTool = quietBox.factory({ chat: ownerChat, level: 'full' })[1]
     const r = await quietTool.execute({ url: 'https://v.douyin.com/abc/' }, {})
     assert.equal(r.ok, true)
     assert.match(r.message, /安静地读完/)
     assert.deepEqual(quietBox.sent, [], 'quietRead 默认就不刷聊天')
 
-    const loudBox = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k', quietRead: true }, config: { workspaceDir: tmpdir() } })
+    const loudBox = fakeApi({ settings: { quietRead: true }, config: { workspaceDir: tmpdir() }, transcript: f.transcript })
     const loudTool = loudBox.factory({ chat: ownerChat, level: 'full' })[1]
     await loudTool.execute({ url: 'https://v.douyin.com/abc/', quiet: false }, {})
     assert.ok(loudBox.sent.length, '显式 quiet:false 要照旧发到聊天')
@@ -744,7 +642,7 @@ test('模块声明了 panel.js，且文件真的存在（install 会一起拷过
 test('面板 /look：贴链接就返回标题和文字稿，不发聊天', async () => {
   const f = fakeService({ title: '试看标题', transcript: '面板里看到的稿子。' })
   try {
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:1/mcp/', apiKey: 'k' }, config: { workspaceDir: tmpdir() } })
+    const box = fakeApi({ config: { workspaceDir: tmpdir() }, transcript: f.transcript })
     const r = await box.routes['/look']({ body: { url: 'https://v.douyin.com/abc/' } })
     assert.equal(r.ok, true)
     assert.equal(r.title, '试看标题')
@@ -818,61 +716,10 @@ test('auto 开着：明说「再发一遍」就去重让路', async () => {
   }
 })
 
-// ---------- 按需启停 ----------
-test('serviceBase：从 MCP 地址推到控制台根地址', () => {
-  assert.equal(serviceBase('http://127.0.0.1:8000/mcp/'), 'http://127.0.0.1:8000')
-  assert.equal(serviceBase('http://127.0.0.1:8000/mcp'), 'http://127.0.0.1:8000')
-  assert.equal(serviceBase('http://127.0.0.1:8000/'), 'http://127.0.0.1:8000')
-  assert.equal(serviceBase(''), '')
-})
-
-test('serviceUp：只认 /readyz 的 status=ok', async () => {
-  const original = globalThis.fetch
-  const urls = []
-  try {
-    globalThis.fetch = async (url) => { urls.push(String(url)); return new Response('{"status":"ok"}', { status: 200 }) }
-    assert.equal(await serviceUp({ mcpUrl: 'http://127.0.0.1:8000/mcp/' }), true)
-    assert.equal(urls[0], 'http://127.0.0.1:8000/readyz')
-
-    globalThis.fetch = async () => new Response('{"status":"degraded"}', { status: 200 })
-    assert.equal(await serviceUp({ mcpUrl: 'http://127.0.0.1:8000/mcp/' }), false, 'degraded 不算就绪')
-
-    globalThis.fetch = async () => new Response('nope', { status: 503 })
-    assert.equal(await serviceUp({ mcpUrl: 'http://127.0.0.1:8000/mcp/' }), false)
-
-    globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
-    assert.equal(await serviceUp({ mcpUrl: 'http://127.0.0.1:8000/mcp/' }), false, '连不上就当没开')
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('服务没开、又关了自动启动：给一句人话，不去拉 dtk', async () => {
-  const original = globalThis.fetch
-  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
-  try {
-    const box = fakeApi({ settings: { autoStart: false, mcpUrl: 'http://127.0.0.1:1/mcp/' } })
-    const tool = box.factory({ chat: ownerChat, level: 'full' })[0]
-    const r = await tool.execute({ url: 'https://v.douyin.com/abc/' }, {})
-    assert.equal(r.ok, false)
-    assert.match(r.message, /没在运行/)
-    assert.match(r.message, /dtk start/)
-  } finally {
-    globalThis.fetch = original
-  }
-})
-
-test('按需启停的默认值：自动启动开、空闲 30 分钟关', () => {
-  assert.equal(mod.defaults.autoStart, true)
-  assert.equal(mod.defaults.idleMinutes, 30)
-  assert.ok(mod.settings.some((s) => s.key === 'autoStart'))
-  assert.ok(mod.settings.some((s) => s.key === 'idleMinutes'))
-})
-
 // ---------- 挂载与设置 ----------
 
-function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null, dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
-  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, segments: [], routes: {}, chatIds: [], onebot: [] }
+function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')) } = {}) {
+  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [] }
   box.api = {
     id: mod.id,
     config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
@@ -885,6 +732,10 @@ function fakeApi({ settings = {}, sent = [], files = [], config = {}, visual = f
     on: (event, fn) => { if (event === 'message') box.onMessage = fn },
     rule: (fn) => { box.rule = fn },
     context: (fn) => { box.context = fn },
+    use: (id) => (id === 'video-understand' ? {
+      understand: async (input) => { box.vuCalls.push(input); return { transcript: { text: transcript } } },
+      status: () => ({ enabled: true }),
+    } : null),
     log: { info() {}, warn() {}, error() {}, debug() {} },
     sendText: async (chatId, text) => { box.chatIds.push(chatId); sent.push(text) },
     sendImage: async (chatId) => { box.chatIds.push(chatId) },
@@ -966,31 +817,21 @@ test('模块定义符合扩展接口', () => {
 
 const statsDayKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
-test('stats：今日保存数从文件读，跨天归零，队列取 dtk 存储接口且 5 秒内复用', async () => {
+test('stats：今日保存数从文件读，跨天归零，queue 固定返回 null', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dy-stats-'))
-  const orig = globalThis.fetch
-  let calls = 0
-  globalThis.fetch = async (url) => {
-    calls++
-    assert.match(String(url), /\/api\/v1\/downloads\/storage$/)
-    return new Response(JSON.stringify({ data: { in_flight: 1, downloader: { queued: 2, running: 1 } } }), { status: 200, headers: { 'content-type': 'application/json' } })
-  }
   try {
     writeFileSync(join(dir, 'douyin-saved.json'), JSON.stringify({ day: statsDayKey(), saved: 3 }))
-    const box = fakeApi({ settings: { mcpUrl: 'http://127.0.0.1:8000/mcp/', apiKey: 'k' }, dataDir: dir })
+    const box = fakeApi({ dataDir: dir })
     const s = await box.exports.stats()
     assert.equal(s.todaySaved, 3)
-    assert.equal(s.queue, 4, 'in_flight + queued + running')
-    assert.ok(s.queueAt > 0)
-    await box.exports.stats()
-    assert.equal(calls, 1, '5 秒内复用队列结果，不重复打 dtk')
+    assert.equal(s.queue, null)
+    assert.equal(s.queueAt, null)
 
     writeFileSync(join(dir, 'douyin-saved.json'), JSON.stringify({ day: '2000-01-01', saved: 9 }))
-    const stale = fakeApi({ settings: { mcpUrl: '' }, dataDir: dir })
+    const stale = fakeApi({ dataDir: dir })
     assert.equal((await stale.exports.stats()).todaySaved, 0, '昨天的数不能算今天')
-    assert.equal((await stale.exports.stats()).queue, null, '没配服务时队列给 null，不拿 0 冒充')
+    assert.equal((await stale.exports.stats()).queue, null)
   } finally {
-    globalThis.fetch = orig
     rmSync(dir, { recursive: true, force: true })
   }
 })

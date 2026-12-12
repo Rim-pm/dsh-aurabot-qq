@@ -1,7 +1,7 @@
 // 抖音转存业务动作：今日计数、最近链接去重、转存/转写/评论/试看主流程。
 
 import { writeFileSync, readFileSync } from 'node:fs'
-import { pickLink } from './dtk-client.mjs'
+import { pickLink } from './links.mjs'
 import {
   QUIET_CHARS, LOOK_CHARS, LOOK_IMAGES,
   oneLine, mmss, cutText, transcriptText, formatComments,
@@ -16,7 +16,7 @@ export const DEDUPE_MS = 2 * 60 * 1000
 export const RESEND_RE = /再发|重发|重新发|再来一遍|再发一次|再发一遍/
 
 /** 创建抖音转存业务动作集。 */
-export function createDouyinActions({ api, settings, dtk }) {
+export function createDouyinActions({ api, settings, resolver }) {
   // 给手机 App 的只读计数（/open/app/platforms 聚合，不新增路由）
   const statsFile = () => api.dataDir('douyin-saved.json')
   const todayKey = () => {
@@ -69,11 +69,9 @@ export function createDouyinActions({ api, settings, dtk }) {
   }
 
   const saveNow = async (chat, text) => {
-    const link = pickLink(text)
-    const post = await dtk.parseUrl(link)
-    const data = post.data || post
-    if (!data || !data.kind) {
-      return { ok: false, message: data?.sec_uid ? '这是作者主页，不是单个作品' : '没解析出这个作品（可能是主页、直播或合集）' }
+    const { post: data, link } = await resolver.resolve(text)
+    if (!data || data.kind === 'live' || data.kind === 'profile') {
+      return { ok: false, message: data?.kind === 'profile' ? '这是作者主页，不是单个作品' : '这是直播间，暂不支持直接转存为视频' }
     }
     const out = await deliver(api, chat, data, settings())
     if (out.ok) { remember(chat.chatId, data, link); bumpSaved() }
@@ -91,38 +89,33 @@ export function createDouyinActions({ api, settings, dtk }) {
     return { ok: true, message: `刚才已经发过《${prev.title || '这条'}》了，没重复发`, link: prev.link, title: prev.title, platform: prev.platform, kind: prev.kind }
   }
 
-  /** 转存：先确认链接存在，再确保服务在跑（没开就自动起）。 */
+  /** 转存：先确认链接存在，再走纯 JS 解析。 */
   const save = async (chat, text) => {
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
-    return dtk.withService(() => saveNow(chat, text))
+    try {
+      return await saveNow(chat, text)
+    } catch (error) {
+      return { ok: false, message: error.message }
+    }
   }
 
-  /** 视频 → 文字稿正文（不发聊天）。失败时给一句能看懂的 message。 */
+  /** 视频 → 文字稿正文（不发聊天）。Phase 1 过渡：B 站优先字幕，其余走 video-understand（Phase 2 细化）。 */
   const transcriptOf = async (data) => {
     if (String(data.kind) === 'image_album') return { ok: false, message: '这是图集，没有声音可以转' }
-    const hasVideo = Boolean((data.media?.video?.urls || []).length || data.media?.video?.url)
-    if (!hasVideo) return { ok: false, message: '没取到播放地址（可能要登录才能看，或者这条已经失效）' }
-
-    const dl = await dtk.call('download_media', { platform: data.platform, content_id: data.content_id, skip_existing: true }, 120000)
-    const downloadId = String(dl.download_id || dl.data?.download_id || '')
-    if (!downloadId) return { ok: false, message: '服务端没存下这个视频：' + (dl.message || '没给 download_id') }
-    if (dl.status === 'error') return { ok: false, message: '视频没存到服务端：' + (dl.message || '未知原因') }
-    // 还在存就别往下走：转写要读那个文件，现在读只会报「没存过」
-    if (dl.status === 'pending') return { ok: false, message: '视频还在往服务端存（有点大），过一会儿再让我看看' }
-
-    const tr = await dtk.call('transcribe_video', { download_id: downloadId }, 180000)
-    if (tr.status === 'pending') return { ok: false, message: '转写还在跑（视频有点长），过一会儿再让我看看' }
-    if (tr.status === 'error') return { ok: false, message: '转写没成：' + (tr.message || '未知原因') }
-    if (tr.data?.state === 'failed') return { ok: false, message: '转写没成：' + oneLine(tr.data.error, 120) }
-
-    const body = transcriptText(tr)
-    if (!body) return { ok: false, message: '这个视频里没识别出人声（可能只有 BGM）' }
-
-    return {
-      ok: true,
-      body,
-      dur: mmss(Number(data.duration_ms) || Number(tr.data?.duration_ms) || 0),
+    if (data.platform === 'bilibili') {
+      const sub = await resolver.subtitle(data)
+      if (sub) return { ok: true, body: sub, dur: mmss(Number(data.durationMs) || 0) }
     }
+    const vu = api.use?.('video-understand')
+    if (!vu || typeof vu.understand !== 'function') {
+      return { ok: false, message: '未启用视频理解模块（video-understand），暂无法转写语音' }
+    }
+    const target = data.platform === 'bilibili' ? data.url : (data.media?.video?.url || data.url)
+    if (!target) return { ok: false, message: '没取到播放地址（可能要登录才能看，或者这条已经失效）' }
+    const r = await vu.understand(target, { preferSubtitle: true, preferAsr: true })
+    const body = String(r?.transcript?.text || r?.visual?.description || '').trim()
+    if (!body) return { ok: false, message: '这个视频里没识别出人声（可能只有 BGM）' }
+    return { ok: true, body, dur: mmss(Number(data.durationMs) || (Number(r?.meta?.durationSec) || 0) * 1000) }
   }
 
   /**
@@ -132,7 +125,7 @@ export function createDouyinActions({ api, settings, dtk }) {
    */
   const transcriptNow = async (chat, text, { quiet = false } = {}) => {
     const s = settings()
-    const { data } = await dtk.resolve(text)
+    const { post: data } = await resolver.resolve(text)
     const r = await transcriptOf(data)
     if (!r.ok) return r
     const meta = { title: data.title, dur: r.dur }
@@ -150,27 +143,29 @@ export function createDouyinActions({ api, settings, dtk }) {
     return { ok: true, message: `文字稿发过去了${title}（${r.body.length} 字${meta.dur ? '，' + meta.dur : ''}${sent.via === 'file' ? '，全文在 txt 里' : ''}）` }
   }
 
-  /** 转写：同样先确认链接，再确保服务在跑。 */
   const transcript = async (chat, text, opts = {}) => {
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
-    return dtk.withService(() => transcriptNow(chat, text, opts))
+    try {
+      return await transcriptNow(chat, text, opts)
+    } catch (error) {
+      return { ok: false, message: error.message }
+    }
   }
 
   /** 读评论（不发聊天），返回整理好的那段话。 */
   const commentsOf = async (data, count) => {
     const n = Math.max(1, Math.min(30, Number(count) || 10))
-    const out = await dtk.call('list_comments', { platform: data.platform, content_id: data.content_id, count: n }, 90000)
-    if (out.status === 'pending') return { ok: false, message: '评论还在取，过一会儿再让我看看' }
-    if (out.status === 'error') return { ok: false, message: '评论没取到：' + (out.message || '未知原因') }
-    const body = formatComments(out, { max: n, title: String(data.title || '') })
+    const out = await resolver.comments(data, { count: n })
+    if (!out.ok) return { ok: false, message: out.message || '评论没取到' }
+    const body = formatComments({ data: { items: out.items } }, { max: n, title: String(data.title || '') })
     if (!body) return { ok: false, message: '这条还没人评论' }
-    return { ok: true, body, count: (out.data?.items || []).length }
+    return { ok: true, body, count: (out.items || []).length }
   }
 
   /** 读评论：默认热度最高的那几条，带点赞数。quiet 时不发聊天，正文交给模型。 */
   const commentsNow = async (chat, text, { quiet = false } = {}) => {
     const s = settings()
-    const { data } = await dtk.resolve(text)
+    const { post: data } = await resolver.resolve(text)
     const r = await commentsOf(data, s.commentCount)
     if (!r.ok) return r
     if (quiet) {
@@ -183,7 +178,11 @@ export function createDouyinActions({ api, settings, dtk }) {
 
   const comments = async (chat, text, opts = {}) => {
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
-    return dtk.withService(() => commentsNow(chat, text, opts))
+    try {
+      return await commentsNow(chat, text, opts)
+    } catch (error) {
+      return { ok: false, message: error.message }
+    }
   }
 
   /**
@@ -192,17 +191,17 @@ export function createDouyinActions({ api, settings, dtk }) {
    */
   const lookNow = async (chat, text, { comments: wantComments = 0, transcript: wantTranscript = true, images: wantImages = LOOK_IMAGES } = {}) => {
     const s = settings()
-    const { data } = await dtk.resolve(text)
+    const { post: data, link } = await resolver.resolve(text)
     const kind = String(data.kind || '')
     const media = data.media || {}
     const album = kind === 'image_album' || (Array.isArray(media.images) && media.images.length)
-    const dur = mmss(Number(data.duration_ms) || 0)
+    const dur = mmss(Number(data.durationMs) || 0)
     const head = [
       data.title ? `《${oneLine(data.title, 60)}》` : '（没有标题）',
       `${data.platform === 'bilibili' ? 'B站' : '抖音'}${album ? '图集' : '视频'}${dur ? '，' + dur : ''}`,
     ].join('\n')
     const parts = [head]
-    const out = { ok: true, title: oneLine(data.title, 60), platform: String(data.platform || ''), kind, link: pickLink(text) }
+    const out = { ok: true, title: oneLine(data.title, 60), platform: String(data.platform || ''), kind, link }
     if (album) out.images = []
     let trouble = ''
 
@@ -248,7 +247,11 @@ export function createDouyinActions({ api, settings, dtk }) {
 
   const look = async (chat, text, opts) => {
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
-    return dtk.withService(() => lookNow(chat, text, opts))
+    try {
+      return await lookNow(chat, text, opts)
+    } catch (error) {
+      return { ok: false, message: error.message }
+    }
   }
 
   /**
@@ -257,7 +260,7 @@ export function createDouyinActions({ api, settings, dtk }) {
    */
   const previewNow = async (text, { comments: wantComments = 0, transcript: wantTranscript = true, images: wantImages = LOOK_IMAGES } = {}) => {
     const s = settings()
-    const { data, link } = await dtk.resolve(text)
+    const { post: data, link } = await resolver.resolve(text)
     const kind = String(data.kind || '')
     const media = data.media || {}
     const album = kind === 'image_album' || (Array.isArray(media.images) && media.images.length)
@@ -267,7 +270,7 @@ export function createDouyinActions({ api, settings, dtk }) {
       title: oneLine(data.title, 120),
       platform: String(data.platform || ''),
       kind,
-      dur: mmss(Number(data.duration_ms) || 0),
+      dur: mmss(Number(data.durationMs) || 0),
       notes: [],
     }
     if (album) {
@@ -302,10 +305,11 @@ export function createDouyinActions({ api, settings, dtk }) {
     return out
   }
 
-  const stats = async () => {
-    const q = await dtk.queueSnapshot()
-    return { todaySaved: savedToday(), queue: q ? q.queue : null, queueAt: q ? q.queueAt : null }
-  }
+  const stats = async () => ({
+    todaySaved: savedToday(),
+    queue: null,
+    queueAt: null,
+  })
 
   return {
     recentOf,

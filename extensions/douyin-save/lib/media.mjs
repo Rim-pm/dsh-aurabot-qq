@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { UA, REFERER } from './dtk-client.mjs'
+import { UA, REFERER } from './links.mjs'
 
 const run = promisify(execFile)
 const WORKSPACE = join(homedir(), 'Aurabot', 'qq-chats')

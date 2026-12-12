@@ -9,11 +9,8 @@
 // 默认只发媒体；读稿 / 读评论要主人明说，或者敲 /dy 转写、/dy 评论。
 // 支持抖音（含 v.douyin.com 短链）和 B站（含 b23.tv 短链）；TikTok 还没接。
 
-import {
-  pickLink, platformOf, parseBlacklist, inBlacklist,
-  serviceBase, serviceUp, apiKeyOf, parseMcpResponse, mcpCall, settleTask,
-  createDtkService,
-} from './lib/dtk-client.mjs'
+import { pickLink, platformOf, parseBlacklist, inBlacklist } from './lib/links.mjs'
+import { createMediaResolver } from './lib/providers/index.mjs'
 import {
   splitText, cutText, transcriptText, formatComments, lookResultBlocks,
 } from './lib/media.mjs'
@@ -21,9 +18,9 @@ import { createDouyinActions } from './lib/actions.mjs'
 import { wantsRead, chatIntent, parseCommand, registerDouyinHandlers } from './lib/handlers.mjs'
 
 export {
-  pickLink, platformOf, apiKeyOf, parseMcpResponse, mcpCall, settleTask,
+  pickLink, platformOf,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
-  serviceBase, serviceUp, cutText, lookResultBlocks, parseBlacklist, inBlacklist,
+  cutText, lookResultBlocks, parseBlacklist, inBlacklist,
 }
 
 export default {
@@ -78,8 +75,8 @@ export default {
 
   setup(api) {
     const settings = () => api.settings()
-    const dtk = createDtkService({ settings, log: api.log })
-    const actions = createDouyinActions({ api, settings, dtk })
-    return registerDouyinHandlers({ api, settings, dtk, actions })
+    const resolver = createMediaResolver({ settings, log: api.log })
+    const actions = createDouyinActions({ api, settings, resolver })
+    return registerDouyinHandlers({ api, settings, actions })
   },
 }

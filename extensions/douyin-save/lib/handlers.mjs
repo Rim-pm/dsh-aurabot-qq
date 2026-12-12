@@ -1,6 +1,6 @@
 // 抖音转存扩展的路由、工具、命令、消息监听与上下文/规则装配。
 
-import { pickLink, parseBlacklist, inBlacklist } from './dtk-client.mjs'
+import { pickLink, parseBlacklist, inBlacklist } from './links.mjs'
 import { LOOK_IMAGES, lookResultBlocks } from './media.mjs'
 import { DEDUPE_MS, RESEND_RE } from './actions.mjs'
 
@@ -42,17 +42,21 @@ export function parseCommand(arg) {
 }
 
 /** 挂载面板接口、工具、命令、消息与上下文钩子。 */
-export function registerDouyinHandlers({ api, settings, dtk, actions }) {
+export function registerDouyinHandlers({ api, settings, actions }) {
   /** 面板「试看」：只读，不发 QQ、不改配置。 */
   api.route('/look', async (req) => {
     const body = await api.core.http.body(req)
     const text = String(body.url || body.text || '')
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
-    return dtk.withService(() => actions.previewNow(text, {
-      comments: body.comments === undefined ? 0 : body.comments,
-      transcript: body.transcript === undefined ? true : body.transcript === true,
-      images: body.images === undefined ? settings().lookImages : body.images,
-    }))
+    try {
+      return await actions.previewNow(text, {
+        comments: body.comments === undefined ? 0 : body.comments,
+        transcript: body.transcript === undefined ? true : body.transcript === true,
+        images: body.images === undefined ? settings().lookImages : body.images,
+      })
+    } catch (error) {
+      return { ok: false, message: error.message }
+    }
   })
 
   api.tool(({ chat, level }) => {
