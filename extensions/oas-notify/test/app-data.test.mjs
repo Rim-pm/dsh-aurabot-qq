@@ -1,4 +1,4 @@
-// OAS App 宿主适配数据层的纯函数测试（src/features/oas-app.js）。
+// OAS App 宿主适配数据层的纯函数测试（extensions/oas-notify/lib/app-data.mjs）。
 // 锁死：设置默认值/哈希、目标脱敏、alerts 正序/倒序/gap/静音过滤、
 // actions 游标、统计口径（runs.csv 优先，缺省不拿 0 冒充）。
 
@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import {
   appSettingsOf, applyBlacklist, computeStats, countsOf, dayOf, listActions, listAlerts,
   modeOf, normalizeAction, parseRunsCsv, readRuns, revOf, seqOfAlerts, settingsOf, targetView,
-} from '../extensions/oas-notify/lib/app-data.mjs'
+} from '../lib/app-data.mjs'
 
 const NOW = new Date(2026, 11, 6, 12, 0, 0).getTime()
 const at = (hour, min = 0) => new Date(2026, 11, 6, hour, min, 0).getTime()
