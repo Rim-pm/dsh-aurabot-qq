@@ -70,8 +70,8 @@ const MEMSEARCH_LINE = /^\[memsearch\]\s*Recall available\b/i
 
 const isInjectionLine = (line) => TIME_CONTEXT_LINE.test(line) || MEMSEARCH_LINE.test(line)
 
-// 模型抄上下文时会把前缀的 user 一起抄进来，这里连它一起吃掉；
-// 但后面还得剩一个中文字符才动手，lookbehind 也防止误伤 superuser 这类单词。
+// 模型抄这块时有时会连前面的引导词一起抄（「user【系统提醒…】」），前缀一起吃掉，
+// 否则剥完还剩一个孤零零的 user。用 lookbehind 防止误伤 superuser 这类单词。
 const OUTBOUND_SCAFFOLD_HEAD = /(?:(?<![A-Za-z0-9_])user[ \t]*)?(?<!^)(?<!\n)【系统提醒[^】\n]*】/g
 const OUTBOUND_ROOM_HEAD = /【你在自己家里[^】\n]*】/g
 

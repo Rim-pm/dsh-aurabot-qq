@@ -39,12 +39,12 @@ npm run start     # 正常启动 dsh web；--host 取 .local/rimbot.json（gitig
 ## 分支与合并
 
 - `origin` = 自己的 fork（`Rim-pm/dsh-aurabot-qq`），`upstream` = 原作者仓（`aureth-labs/dsh-aurabot-qq`）。
-- 同步上游走 release/beta 线：`git fetch upstream` 后 `git merge upstream/release/1.3.x`（或 `upstream/beta`）。
+- 同步上游走单一主线：`git fetch upstream` 后 `git merge upstream/main`（固定追踪 `upstream/main`，避免跨 `release/*` / `beta` / `main` 混合并引入重复冲突）。
 - **一个 PR 只做一件事**（单一逻辑主题），避免积累多件事混杂的「杂烩 PR」；合入 `main` 一律用 **merge commit，不要 squash**，否则丢上游提交归属与分步记录；PR 正文写清「哪些差异是有意的」，尤其是与上游相反的设计（见下）。
 
 ### 必须走分支 + PR + CI（`.github/workflows/pr-check.yml`）
 
-- 改动 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 或公共契约/架构文档（如 `docs/fork/OPEN-APP-ARCHITECTURE.md`）。
+- 改动 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 或公共契约/架构文档（如 `docs/fork/MOBILE-CONSOLE-ARCHITECTURE.md`）。
 - 跨多个模块或扩展的联动改造，或包含多个逻辑主题的变更。
 
 ### 允许直推 `main` 的豁免条件
@@ -61,7 +61,7 @@ npm run start     # 正常启动 dsh web；--host 取 .local/rimbot.json（gitig
 
 ```powershell
 git fetch upstream
-git merge upstream/release/1.3.x   # 换成当前 release 分支，或 upstream/beta
+git merge upstream/main            # 固定追踪 upstream/main
 npm run check                      # 冲突解决后必跑（lint + sync-ext:check + test）
 git push origin main
 gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
@@ -78,6 +78,7 @@ gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 - `src/core/config.js` 的 `bili` 配置段与上游保持一致，`profilePerms` 移除 B 站写权限项；`bili-gzr` 独立使用自己的 `api.settings()`，不耦合内核 `cfg.bili`。
 - `src/core/net.js` 的 SSRF 判定额外放行 mihomo 的 IPv6 fake-ip 默认段 `fdfe:dcba:9876::/64`（网关 `::0/126` 除外）：FlClash 等开 IPv6 fake-ip 后域名会多解析出一条 ULA 占位地址，上游只白名单了 v4 的 `198.18.0.0/15`。自定义 `fake-ip-range6` 不覆盖，需在面板切「宽松」或同步改这里。
 - 抖音 / 小黑盒保留各自的独立页签。
+- `src/modules/group-admin/index.js` 已删除（群管由社区库提供，测试走 `test/helpers/group-admin.mjs`）；完整核内 5 组补丁台账见 `docs/fork/FORK-DESIGN.md` §六。
 
 ## 别做的事
 

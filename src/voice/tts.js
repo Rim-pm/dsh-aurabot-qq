@@ -585,8 +585,8 @@ export async function textToSpeech(text, opt = {}, log) {
     file = saveAudio(await runCloud('fish-free', opt.fishApiKey, opt.keyPools?.['fish-free'], key => fishSpeech(clean, key, undefined, opt.fishReferenceId)))
     engine = 'fish-free'
   } else if (local) {
-    const c = opt[opt.engine] || {}
     try {
+      const c = opt[opt.engine] || {}
       if (opt.engine === 'http' && Object.values(parseHeaderText(c.headers)).some(v => v.includes('{apiKey}'))) {
         const origin = new URL(c.urlTemplate).origin
         const pool = opt.keyPools?.http
@@ -595,7 +595,7 @@ export async function textToSpeech(text, opt = {}, log) {
       } else if (['breeze', 'volcano', 'minimax'].includes(opt.engine) && !(opt.engine === 'breeze' && c.mode === 'local')) {
         const field = opt.engine === 'breeze' ? 'key' : 'apiKey'
         file = await runCloud(opt.engine, c[field], opt.keyPools?.[opt.engine], key => local(clean, { ...c, [field]: key }))
-      } else file = await local(clean, c, log)
+      } else file = await local(clean, c)
       engine = opt.engine
     } catch (error) {
       // 云端音色的调用方可显式选择 Edge 或文字回退，不能再悄悄降成系统机械声。
