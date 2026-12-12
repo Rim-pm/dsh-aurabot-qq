@@ -1,0 +1,54 @@
+# Fork 设计与使用说明（相对上游的定制差异）
+
+> 说明：上游根目录的 `README.md`、`README_EN.md`、`docs/DESIGN.md`、`docs/USER-MANUAL.md`、`docs/BILI-DANMAKU.md`、`docs/AUTOTELIC-TAKEOVER.md` 保持与上游同步；本文件集中沉淀本 fork 独有或与上游不同的设计与运维口径。
+
+---
+
+## 一、四个独立社区化扩展（`extensions/*`）
+
+| 扩展 | 定位 | 独立运行目录 | 备注 |
+|---|---|---|---|
+| `extensions/bili-gzr` | B 站观察者（v2.0.0） | `modules/bili-gzr` | 只看只记，无内置 `src/bili/` 与 `src/modules/bili/`；仅保留点赞与收藏私有写入 |
+| `extensions/douyin-save` | 抖音 / B 站链接转存（v1.0.0） | `modules/douyin-save` | 纯 JS 解析 + 无水印转存 + BGM 提取，软依赖 `video-understand` |
+| `extensions/weather` | 天气 · 早安（v1.1.0） | `modules/weather` | Open-Meteo + wttr.in 双源容错，早安问候与突变天气提醒 |
+| `extensions/oas-notify` | OAS 联动（v0.2.0） | `modules/oas-notify` | 接收 OAS 通知、黑名单降噪、主动观察与受控执行；支持原版降级与可选 App 接口 |
+
+- 仓库内 `extensions/<id>/` 是源码，运行副本在 `~/.dsh/plugins-data/aurabot/modules/<id>/`，改后需执行 `npm run sync-ext -- <id>`。
+- 本 fork 的 B 站写权限（`biliSign` / `biliAvatar` / `biliComment`）及弹幕发送（`src/bili/danmaku.js`、`src/modules/bili/danmaku.js`）均已彻底裁剪；`src/modules/video-understand/bili.js` 保留纯只读 B 站辅助。
+
+---
+
+## 二、私聊收尾 / 等待机制（`wrapUp`）
+
+- 实现在 `src/chat/wrap-up.js` 与 `src/chat/hub.js`，状态持久化于 `~/.dsh/plugins-data/aurabot/wrap-up.json`。
+- **标记 + 定时器 + 会话状态**：不依赖外部工具或未读池，仅在私聊生效（默认开）：
+  - `<wait>` / `<wait:30>`：等待对方接着说（默认 `waitSec=300`，上限 `maxWaitSec=1800`）。窗口内来消息跳过长合并延迟（`replyDelaySec=1`），超时未回复则记录兜底摘要到下一轮（不主动发 QQ）。
+  - `<close>`：结束当前段落并清理等待，状态保留 12 小时（`closeSec=43200`）。期间对方再来时带上「摘要：…」「下次：…」或最近原话作为 resume 提示。
+- **保护门控**：
+  - `questionGuard`：她自己收尾那句是问句，或对方最后一句在提问/求助时，`<close>` 不触发收尾。
+  - `proactiveMute`：收尾后到对方下次开口前，主动搭话、目的引擎与扩展主动推送在 `pushToSession` 入口统一拦截。
+  - `own` 门控与出站清洗：只有她自己这一轮的回复才改写 `wrapUp` 状态；正文/语音/工具出站都会剥除标记，避免协议标记漏发到 QQ。
+
+---
+
+## 三、信息投放群（`feed`，只发不聊）
+
+- 配置位于 `config.feed = { enabled, groupId }`，与聊天白名单 `allow.groups` 解耦。
+- 宿主通过 `hub.feedChatId()` 统一解析投放目标：开启且填了有效群号就发到投放群，否则回退主人私聊。
+- 投放群可配合面板「设为仅模块群」实现只收内容推送（如 `bili-gzr` 日报/分享/订阅动态）、不参与 AI 群聊。
+
+---
+
+## 四、管理面安全加固与本机网卡判定
+
+- **本机网卡识别**：`requestIsLocal` / Host 白名单 / Origin 同源额外识别本机各网卡 IP（10 秒缓存）。使用 `dsh web --host <本机IP>` 从本机访问面板时不再误判为远端 403，无需为此放开 `panelRemoteAccess`。
+- **模块接口默认仅限本机**：模块注册的根路径路由未显式声明 `{ access: 'open' }` 时一律按管理面路由处理（本机闸 + Host 闸 + CSRF 闸）；声明 `open` 时必须由模块自行鉴权。
+- **反代配置约束**：反代部署必须在面板「安全防护」页配置 `security.trustedProxy` 与 `security.publicHostname`，且只放行精确面板路径。
+
+---
+
+## 五、测试前一次性快照与本地运维
+
+- 日常启动 `npm run start` 读取 `.local/rimbot.json` 或 `RIMBOT_HOST`。
+- 外部接口测试前使用 `npm run test:start`（或 `npm run snapshot:start`）：先将数据目录完整备份至 `~/.dsh/aurabot-snapshots/`（可用 `AURABOT_SNAPSHOT_DIR` 覆盖），失败则拒绝启动；测试后可用 `npm run snapshot:diff` / `snapshot:list` / `snapshot:prune` 排查。
+- 完整备份/归档/快照体系对照见 [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md)。

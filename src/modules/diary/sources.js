@@ -96,17 +96,15 @@ function sourceLink(platform, item) {
   return ''
 }
 
-// B 站抽帧图库已经跟着扩展走，优先调用扩展导出的 diaryShots()，再回退旧的 dataDir('bili-shots')。
+// B 站抽帧图库已经跟着 bili-gzr 扩展走，优先调用扩展导出的 diaryShots()，再回退旧的 dataDir('bili-shots')。
 const shotFileOk = (file) => typeof file === 'string' && /^[a-f0-9]{12}\.jpg$/.test(file)
 function loadShotItems(api) {
-  for (const id of ['bili-gzr', 'bili-observer']) {
-    try {
-      const res = api?.use?.(id)?.diaryShots?.()
-      if (res && Array.isArray(res.items) && res.root) {
-        return { root: res.root, items: res.items.filter((i) => i && shotFileOk(i.file)) }
-      }
-    } catch {}
-  }
+  try {
+    const res = api?.use?.('bili-gzr')?.diaryShots?.()
+    if (res && Array.isArray(res.items) && res.root) {
+      return { root: res.root, items: res.items.filter((i) => i && shotFileOk(i.file)) }
+    }
+  } catch {}
   const root = dataDir('bili-shots')
   const s = readJson(join(root, 'index.json'), () => ({ items: [] }))
   return { root, items: s && Array.isArray(s.items) ? s.items.filter((i) => i && shotFileOk(i.file)) : [] }
@@ -123,9 +121,9 @@ export function collectSources(api, settings, history = [], now = Date.now()) {
     pictures.push({ ...picture, recent: used.has(picture.id) })
   }
   if (settings.browsing) {
-    // B 站扩展依次兼容 bili-gzr（新）与 bili-observer（旧）。
+    // B 站已拆为独立扩展 bili-gzr（仅保留内置 bili 作为纯兼容性名称占位）。
     const platforms = [
-      ['bili', 'B站', ['watch', 'share'], ['bili-gzr', 'bili-observer']],
+      ['bili', 'B站', ['watch', 'share'], ['bili-gzr']],
       ['xhs', '小红书', ['read', 'share']],
       ['douyin', '抖音', ['read', 'share']],
       ['taobao', '淘宝', ['select', 'share']],

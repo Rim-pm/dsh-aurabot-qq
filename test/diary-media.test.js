@@ -147,30 +147,24 @@ test('公开浏览只读取成功的公开作品，不取私信、搜索结果�
   assert.doesNotMatch(JSON.stringify(pool), /主人的秘密|私信中/)
 })
 
-test('B 站拆成扩展后，日记照样能读到 bili-gzr 与旧 bili-observer 的浏览记录与 diaryShots', () => {
+test('B 站拆成扩展后，日记照样能读到 bili-gzr 的浏览记录与 diaryShots', () => {
   const now = Date.now()
-  const history = [{ kind: 'watch', at: now, ok: true, title: '一个视频', bvid: 'BV1aaaaaaaaa', cover: 'https://example.com/cover.png' }]
-  const api = { use: (id) => id === 'bili-observer' ? { state: () => ({ history }) } : undefined }
-  const pool = collectSources(api, { browsing: true }, [], now)
-  assert.equal(pool.events.length, 1)
-  assert.equal(pool.pictures.length, 1)
-  assert.equal(pool.pictures[0].url, 'https://www.bilibili.com/video/BV1aaaaaaaaa')
-
   const shotRoot = mkdtempSync(join(tmpdir(), 'aurabot-diary-gzr-shots-'))
   const gzrApi = {
     use: (id) => id === 'bili-gzr'
       ? {
-        state: () => ({ history: [{ kind: 'watch', at: now, ok: true, title: '新视频', bvid: 'BV1bbbbbbbbb' }] }),
+        state: () => ({ history: [{ kind: 'watch', at: now, ok: true, title: '新视频', bvid: 'BV1bbbbbbbbb', cover: 'https://example.com/cover.png' }] }),
         diaryShots: () => ({ root: shotRoot, items: [{ md5: '0123456789ab', file: '0123456789ab.jpg', title: '新视频截图', bvid: 'BV1bbbbbbbbb', at: now }] }),
       }
       : undefined,
   }
-  const pool2 = collectSources(gzrApi, { browsing: true }, [], now)
-  assert.equal(pool2.events.length, 1)
-  assert.equal(pool2.events[0].text, '浏览了B站的公开作品《新视频》')
-  assert.equal(pool2.pictures.length, 1)
-  assert.equal(pool2.pictures[0].root, shotRoot)
-  assert.equal(pool2.pictures[0].src, join(shotRoot, '0123456789ab.jpg'))
+  const pool = collectSources(gzrApi, { browsing: true }, [], now)
+  assert.equal(pool.events.length, 1)
+  assert.equal(pool.events[0].text, '浏览了B站的公开作品《新视频》')
+  assert.equal(pool.pictures.length, 2)
+  assert.equal(pool.pictures[0].url, 'https://www.bilibili.com/video/BV1bbbbbbbbb')
+  assert.equal(pool.pictures[1].root, shotRoot)
+  assert.equal(pool.pictures[1].src, join(shotRoot, '0123456789ab.jpg'))
   rmSync(shotRoot, { recursive: true, force: true })
 })
 

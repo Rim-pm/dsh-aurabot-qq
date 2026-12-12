@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createFakeDsh } from './helpers/fake-dsh.js'
-import { addNote, dayOf, dueStateOf, match, settingsOf, trim } from '../src/features/little-notes-open.js'
+import { addNote, dayOf, dueStateOf, match, settingsOf, trim } from '../src/open-app/adapters/little-notes-open.js'
 
 const OWNER = '10000001'
 const BOT = '20000002'
