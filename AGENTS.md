@@ -87,7 +87,7 @@ gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 
 ## fork 与上游的有意差异（改到这些地方先看这里）
 
-- **B 站只观察不写**：B 站在本 fork 是 `extensions/bili-observer` 扩展，内核没有 `src/bili/`、`src/modules/bili/`；不采用上游「内容平台」页签（`CONTENT_PLATFORMS` / `ContentTab` / `Bili` / `BiliDanmaku` / `ShotCell`），`/bili/*` 根路由不存在。
+- **B 站只观察不写**：B 站在本 fork 是 `extensions/bili-gzr` 扩展（独立 `api.settings()` 与 `api.dataDir()`），内核没有 `src/bili/`、`src/modules/bili/`；不采用上游「内容平台」页签（`CONTENT_PLATFORMS` / `ContentTab` / `Bili` / `BiliDanmaku` / `ShotCell`），`/bili/*` 根路由不存在。
 - `src/modules/index.js` 的 `BUILTINS` 不含 `speakup`、`bili`；`src/features/companion.js` 与 `src/modules/speakup` 已随上游退场删除，能力在 `purpose`。
 - `src/core/config.js` 保留 posture/observer 强制关、配额、`dailyDigestHour` 归一化。
 - `src/core/net.js` 的 SSRF 判定额外放行 mihomo 的 IPv6 fake-ip 默认段 `fdfe:dcba:9876::/64`（网关 `::0/126` 除外）：FlClash 等开 IPv6 fake-ip 后域名会多解析出一条 ULA 占位地址，上游只白名单了 v4 的 `198.18.0.0/15`。自定义 `fake-ip-range6` 不覆盖，需在面板切「宽松」或同步改这里。

@@ -1,5 +1,4 @@
 // 用真实 ffmpeg + 本机 HTTP 视频夹具验证抽帧；不连接 B 站或模型。
-import './helpers/bili-lib.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
@@ -8,7 +7,8 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
-import { findFfmpeg, grabFrame } from '../extensions/bili-observer/bili/vision.js'
+process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-media-'))
+import { findFfmpeg, grabFrame } from '../extensions/bili-gzr/lib/vision.mjs'
 
 const ffmpeg = findFfmpeg()
 

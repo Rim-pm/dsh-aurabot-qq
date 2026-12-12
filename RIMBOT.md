@@ -112,7 +112,7 @@ git fetch upstream
 git merge upstream/release/1.3.0     # 换成当时最新的 release/1.3.x
 # 冲突重点：package.json、src/core/config.js、client/client.js、
 #          src/chat/hub.js、src/persona/personas.js、
-#          extensions/bili-observer/bili/api.js
+#          extensions/bili-gzr/lib/bili-api.mjs
 # 本地要保住：抖音/B站链接转存扩展、琳的人格卡（personas/）、
 #            B 站「只观察不写」的闸门（见下）
 npm test                              # 2521 条；e2e / hub-lifecycle 个别用例并发下会抖，单跑能过
@@ -130,11 +130,11 @@ npm test                              # 2521 条；e2e / hub-lifecycle 个别用
 本机方向相反：B 站只观察不写。所以这一版把 B 站**彻底扩展化**：
 
 - 内核不再有 `src/bili/`、`src/modules/bili/`；`cleanExamples` 迁到 `src/core/examples.js`。
-- B 站全部逻辑在 `extensions/bili-observer/bili/*`（vendored，靠 `globalThis.aurabot.lib`
+- B 站全部逻辑在 `extensions/bili-gzr/lib/*`（完全独立纯 ESM，零内部库引用
   取内核源码）；测试改指扩展，桩在 `test/helpers/bili-lib.js`。
 - 上游的 `group-share.js` / `qr-login.js` / `danmaku.js`（写）**没有合入**；
   弹幕**读取**（`danmakuText` / `pickDanmaku` + `docs/BILI-DANMAKU.md`）保留。
-- `extensions/bili-observer/bili/api.js` 的 `createBiliApi({ getCookie, log, fetchImpl, allowWrite })`
+- `extensions/bili-gzr/lib/bili-api.mjs` 的 `createBiliApi({ getCookie, log, fetchImpl })`
   是唯一出口：写操作先过 `allowWrite(kind)`，被挡时返回 `{ ok: false, blocked: 'observer', kind }`，
   只有 `like` / `fav` 放行；`setFace` / `setSign` 的实现留着但被 `deny('profile')` 挡在最前。
 - 配置里 `bili.groupShare.*` 的死键已删；`buvid3` / `buvid4` / `dedeUserId` 因上游

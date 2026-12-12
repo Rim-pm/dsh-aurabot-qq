@@ -1,6 +1,6 @@
 # `bili-gzr` v2.0 彻底解耦与社区规范重构方案
 
-> 状态：方案定稿，待在分支 `feat/bili-gzr-v2` 实施
+> 状态：已完成并归档（分支 `feat/bili-gzr-v2` 实施完毕）
 > 目标：将原 `extensions/bili-observer` 更名为 `extensions/bili-gzr`，重构为**零 `__lib`、零 fork 私有依赖、独立配置与独立数据目录、可在原版 Aurabot 1.3.0+ 直接安装运行并独立离线测试**的规范模块（`version: "2.0.0"`）。
 
 ---

@@ -1,5 +1,5 @@
 // Aurabot 扩展：B 站观察者（bili-gzr v2.0.0）。
-// 彻底解耦：零 globalThis.aurabot.lib、零 fork 私有依赖、独立 api.settings() 与 api.dataDir()（带首次启动只读无损迁移）。
+// 彻底解耦：零宿主内部库引用、零 fork 私有依赖、独立 api.settings() 与 api.dataDir()（带首次启动只读无损迁移）。
 // 只看只记：支持推荐流/搜索、字幕/弹幕/热评/抽帧理解、档位判定、日报与月归档、UP 主动态订阅与 AI 过滤；
 // 账号对外仅保留点赞（worth）与收藏（worth→夹A / ok→夹B）两种私有写入。
 

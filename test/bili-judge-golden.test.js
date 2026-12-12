@@ -3,29 +3,24 @@
 //
 // 样本说明见 test/fixtures/bili-judge/README.md：raw 是当次模型输出逐字记录，
 // 空字符串代表那一次被 max-tokens 截断。
-import '../helpers/bili-lib.js'
 import { test, before } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const fixture = JSON.parse(readFileSync(new URL('../fixtures/bili-judge/replay.json', import.meta.url), 'utf8'))
+const fixture = JSON.parse(readFileSync(new URL('./fixtures/bili-judge/replay.json', import.meta.url), 'utf8'))
 
 let judge
-let normalize
 
 before(async () => {
   process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-bili-golden-'))
-  judge = await import('../../extensions/bili-observer/bili/judge.js')
-  ;({ normalize } = await import('../../src/core/config.js'))
+  judge = await import('../extensions/bili-gzr/lib/judge.mjs')
 })
 
 const silent = { info() {}, warn() {}, debug() {} }
 const SUB = { mid: '3537117026191454', name: '嘟嘟脸恶作剧' }
 
-/** 把 fixture 里的 items 还原成 dynamicFeed 的输出形状。 */
 const toItem = (raw) => ({
   id: raw.id,
   kind: raw.kind,
@@ -67,8 +62,7 @@ test('golden：截断样本（一个字都没写）→ 整条 fail-open，不是
   const b = batch('10:08 维护开始')
   const cut = b.runs.find((r) => r.status === 'incomplete')
   assert.ok(cut, '样本里应该有那次截断')
-  const cfg = normalize({ bili: { enabled: true, aiFilter: true } })
-  const j = judge.createJudge({ getConfig: () => cfg, log: silent, ask: async () => cut.raw })
+  const j = judge.createJudge({ getSettings: () => ({ enabled: true, aiFilter: true }), log: silent, ask: async () => cut.raw })
   const v = await j.judge(SUB, b.items.map(toItem))
   assert.equal(v.length, 1)
   assert.equal(v[0].by, 'fail', '截断要照转，不能当成「不重要」吞掉')
@@ -78,8 +72,7 @@ test('golden：截断样本（一个字都没写）→ 整条 fail-open，不是
 test('golden：正常判出的批次按模型输出走，摘要用的是模型给的标题不是原文', async () => {
   const b = batch('10:08 维护开始')
   const ok = b.runs.find((r) => r.status === 'completed')
-  const cfg = normalize({ bili: { enabled: true, aiFilter: true } })
-  const j = judge.createJudge({ getConfig: () => cfg, log: silent, ask: async () => ok.raw })
+  const j = judge.createJudge({ getSettings: () => ({ enabled: true, aiFilter: true }), log: silent, ask: async () => ok.raw })
   const items = b.items.map(toItem)
   const v = await j.judge(SUB, items)
   assert.equal(v[0].by, 'ai')
@@ -118,8 +111,7 @@ test('golden：模型换一种写法（同批第二次）解析照样稳，标�
 test('golden：视频投稿（只有标题没有正文）也判得出来', async () => {
   const b = batch('11:11 视频投稿')
   const run = b.runs[0]
-  const cfg = normalize({ bili: { enabled: true, aiFilter: true } })
-  const j = judge.createJudge({ getConfig: () => cfg, log: silent, ask: async () => run.raw })
+  const j = judge.createJudge({ getSettings: () => ({ enabled: true, aiFilter: true }), log: silent, ask: async () => run.raw })
   const items = b.items.map(toItem)
   const v = await j.judge(SUB, items)
   assert.equal(v[0].by, 'ai', '只有标题的动态不能当「没东西可判」跳过')
