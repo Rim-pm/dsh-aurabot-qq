@@ -18,12 +18,7 @@
     "check": "npm run lint && npm run sync-ext:check && npm test",
     "sync-ext": "node scripts/sync-ext.mjs",
     "sync-ext:check": "node scripts/sync-ext.mjs --check",
-    "start": "node scripts/dev-start.js",
-    "test:start": "node scripts/snapshot-start.js",
-    "snapshot:start": "node scripts/snapshot-start.js",
-    "snapshot:diff": "node scripts/snapshot-diff.js",
-    "snapshot:list": "node scripts/snapshot-diff.js --list",
-    "snapshot:prune": "node scripts/snapshot-prune.js"
+    "start": "node scripts/dev-start.js"
   },
   "dsh": {
     "bundle": {

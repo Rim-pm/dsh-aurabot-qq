@@ -49,8 +49,21 @@
 
 ---
 
-## 五、测试前一次性快照与本地运维
+## 五、本地运维与备份入口
 
 - 日常启动 `npm run start` 读取 `.local/rimbot.json` 或 `RIMBOT_HOST`。
-- 外部接口测试前使用 `npm run test:start`（或 `npm run snapshot:start`）：先将数据目录完整备份至 `~/.dsh/aurabot-snapshots/`（可用 `AURABOT_SNAPSHOT_DIR` 覆盖），失败则拒绝启动；测试后可用 `npm run snapshot:diff` / `snapshot:list` / `snapshot:prune` 排查。
-- 完整备份/归档/快照体系对照见 [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md)。
+- 完整备份/归档体系（云备份、长期归档 `extensions/archive`、本机定时全量备份 `scripts/backup-local.js`）对照见 [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md)。
+
+---
+
+## 六、核内补丁台账（5 组常驻差量）
+
+当前 6 大业务/工具能力已全部外移至 `extensions/*`；留存在 `src/` 与 `client/` 内的定制改动收拢为以下 5 组清晰主题。日常同步上游直接通过 `git merge` 做三方合并；未来若上游发生大版本重构，可按本台账逐组审计、重放或裁剪：
+
+| 补丁组 | 涉及文件 | 作用与保留原因 |
+|---|---|---|
+| **1. 安全与网络加固** | `src/host.js`、`src/core/modules.js`、`src/core/net.js` | 本机网卡自动识别、模块路由默认仅限本机 + `access: 'open'` 放行口径、IPv4-mapped IPv6 归一化、mihomo IPv6 fake-ip（`fdfe:dcba:9876::/64`）SSRF 放行 |
+| **2. 模块机制与命令增强** | `src/core/modules.js`、`src/chat/hub.js`、`src/chat/commands.js` | `claim()` 返回 `{ handled: true, noMemory: true }` 跳过聊天流水防火墙、停用模块重新启用加载判定修复、async `context` 钩子防护、中文命令前缀按最长匹配 |
+| **3. 聊天体验定制（`wrapUp` & `feed`）** | `src/chat/wrap-up.js`、`src/chat/hub.js`、`src/chat/guard.js`、`src/chat/reply.js`、`src/persona/personas.js`、`src/purpose/module.js`、`src/core/config.js`、`client/client.js` | 私聊 `<wait>` / `<close>` 收尾与主动静音门控（`wrapUp`），以及与聊天白名单解耦的信息投放群（`feed` / `hub.feedChatId()` / `FeedTarget`） |
+| **4. 稳定性与测试防护** | `src/features/qzone.js`、`src/core/llm.js`、`src/core/store.js`、`src/chat/hub.js`、`src/core/reply-status.js`、`src/snowluma/manager.js`、`src/core/community.js`、`src/core/backup.js` | 空间日记故障跨天 `backlog` 补写、`AbortSignal`/deadline 透传、`NODE_TEST_CONTEXT` 写真实数据目录拦截、`reply-status` 同步写盘防竞态、SnowLuma 主动停止区分、静默安装日志去重、`SKIP` 排除 `'archive'` 防递归 |
+| **5. B 站只读裁剪与前端差异** | `src/modules/index.js`、`src/modules/video-understand/*`、`src/modules/diary/sources.js`、`src/modules/autotelic/index.js`、`src/modules/profile/index.js`、`src/chat/access.js`、`src/core/config.js`、`src/core/usage.js`、`client/client.js` | 移除内置 `bili` 与 B 站写权限、保留 `video-understand/bili.js` 纯只读实现、最小桥接 `bili-gzr`（`diaryShots` / `history` / 工具归类）、移除 `CONTENT_PLATFORMS` 并保留抖音与小黑盒独立页签 |

@@ -52,7 +52,6 @@ web profile 的 `cordis.patch.yml` 需要模型配置（`llm-pi-ai` 的 magpie p
 
 ```powershell
 npm run start    # 读 .local/rimbot.json 的地址后启动 dsh web
-npm run test:start  # 先做一次性快照，再启动
 dsh web          # 等价于 dsh --profile web，默认 127.0.0.1:3080
 ```
 

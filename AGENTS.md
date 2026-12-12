@@ -22,26 +22,12 @@ npm run sync-ext  # 把仓库扩展同步到用户模块副本（改过 extensio
 npm run sync-ext:check  # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
 npm run check     # lint + sync-ext:check + test
 npm run start     # 正常启动 dsh web；--host 取 .local/rimbot.json（gitignore）或 RIMBOT_HOST
-npm run test:start  # 一次性快照 + 启动 dsh web（旧名 snapshot:start 仍可用）
-npm run snapshot:start -- --host <ip>  # 同 test:start，显式指定监听地址
-npm run snapshot:diff  # 测试后与最新快照比对；--extract <dir> 解出变化文件
-npm run snapshot:list / snapshot:prune  # 查看 / 手动清理快照
 ```
 
 提交前至少跑 `npm run lint`；改到逻辑就跑对应测试文件，收尾跑全量。
 改过 `extensions/*` 还要跑 `npm run sync-ext -- <id>`（或全量 `npm run sync-ext`），
 否则 `npm run check` 里的 `sync-ext:check` 会拦下「仓库改了、运行副本没改」的漂移。
 `test/e2e.test.js` 在本机并发跑全量时偶发 flaky，单独跑全绿即可。
-
-## 一次性快照（外部接口测试兜底）
-
-给别的程序调接口、可能改坏真实数据时，用 `npm run test:start`（或 `snapshot:start`）先备份再启动：
-
-- 快照写到数据目录之外（默认 `~/.dsh/aurabot-snapshots/`，可用 `AURABOT_SNAPSHOT_DIR` 改），测试删掉整个 `plugins-data/aurabot` 也不会丢。
-- 备份失败不会启动 DSH；`latest.json` 指向最近一次，`snapshot:diff` 默认用它。
-- 比对前先停 DSH，记忆库才不会被占用；目前只做整包恢复（面板「系统 → 备份 → 从路径恢复」），不是按文件选择性恢复。
-- 快照里有账号凭证，别提交、别外发；它和数据同盘，坏盘仍靠云备份。
-- 更安全的隔离仍是让测试实例用 `AURABOT_DATA_DIR` 指向副本；快照只是兜底。代码改动用 git，不在快照范围。
 
 ## 代码风格
 
