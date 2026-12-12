@@ -25,7 +25,7 @@
 
 ### 5. `extensions/mobile-console`（已完成 v1.0.0 彻底解耦）
 
-- **现状**：已将全部 41 条手机控制台开放接口从 `src/open-app/` 及内置模块（`stickers` / `imagegen` / `memory` / `qzone-social` / `bridge.js` / `img.js`）完整剥离至独立扩展 `extensions/mobile-console`，支持双模式 Bearer 鉴权、`trustedProxy` 反代限流、双宿主兼容与 `registerNamespace` 反向挂载；上述 7 个内核文件已还原至与上游一致。详情见 [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)。
+- **现状**：已将全部 41 条手机控制台开放接口从 `src/open-app/` 及内置模块（`stickers` / `imagegen` / `memory` / `qzone-social` / `bridge.js` / `img.js`）完整剥离至独立扩展 `extensions/mobile-console`，支持双模式 Bearer 鉴权、`trustedProxy` 反代限流、双宿主兼容与 `registerNamespace` 反向挂载；上述内核开放路由文件已还原至与上游一致（`src/features/memory.js` 仅保留 2 行 `region: regionOf(m)` 复用星图分区规则）。详情见 [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)。
 
 ### 6. `extensions/archive`（已完成 v1.0.0 彻底解耦）
 
