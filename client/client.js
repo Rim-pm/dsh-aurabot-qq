@@ -9890,7 +9890,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
             localStorage.setItem('aurabot.navlast', JSON.stringify(last))
             localStorage.setItem('aurabot.memory-tab-v1', '1')
           }
-          // B站已拆成 bili-observer 扩展（挂在 /ext/bili-observer）；抖音 / 小黑盒仍是独立页签，
+          // B站已拆成 bili-gzr 扩展（挂在 /ext/bili-gzr）；抖音 / 小黑盒仍是独立页签，
           // 旧版本迁到 content 的记录还原回各自的页签。
           if (!localStorage.getItem('aurabot.content-tab-v2')) {
             let last = {}

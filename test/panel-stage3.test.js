@@ -140,7 +140,7 @@ test('TABS：有 memory=记忆；无 persona/bili 独立页签；douyin/heybox �
   const ids = panelTest.TABS.map((t) => t.id)
   assert.ok(ids.includes('memory'), 'TABS 要有 memory')
   assert.equal(panelTest.TABS.find((t) => t.id === 'memory').label, '记忆')
-  // B站已拆成 bili-observer 扩展（有 panel.js），不再有内置页签；抖音/小黑盒仍是独立页签。
+  // B站已拆成 bili-gzr 扩展（有 panel.js），不再有内置页签；抖音/小黑盒仍是独立页签。
   for (const gone of ['persona', 'bili', 'content']) {
     assert.ok(!ids.includes(gone), `TABS 不能再有独立页签 ${gone}`)
   }
@@ -182,7 +182,7 @@ test('NAV_ALIAS：persona 别名键删除；人物关键词并入 memory；douyi
 test('body 映射：memory:MemoryTab；无 persona:Persona(PersonaMemory)/bili: Bili 直挂；douyin/heybox 各自直挂', () => {
   const src = CLIENT()
   assert.match(src, /memory: MemoryTab/, 'memory 页要映射到 MemoryTab 双视图外壳')
-  // B站已拆成 bili-observer 扩展（自带 panel.js），client 里不再有内置 Bili 页
+  // B站已拆成 bili-gzr 扩展（自带 panel.js），client 里不再有内置 Bili 页
   assert.ok(!/\bbili: Bili\b/.test(src), '不能再直挂 bili: Bili（B 站是扩展）')
   assert.match(src, /\bdouyin: Douyin\b/, 'douyin 仍是内置页')
   assert.match(src, /\bheybox: Heybox\b/, 'heybox 仍是内置页')
@@ -277,7 +277,7 @@ test('旧 persona 页签迁移：tab→memory + memory-view=person；navlast 修
 
 test('平台页签：douyin/heybox 各自独立挂载；client 里没有内置 Bili 页（B 站走扩展面板）', () => {
   const src = CLIENT()
-  assert.ok(!/function Bili\b/.test(src), 'client 里不该再有内置 Bili 页（已迁到 bili-observer 扩展的 panel.js）')
+  assert.ok(!/function Bili\b/.test(src), 'client 里不该再有内置 Bili 页（已迁到 bili-gzr 扩展的 panel.js）')
   assert.match(src, /\bdouyin: Douyin\b/, 'douyin 直挂 Douyin')
   assert.match(src, /\bheybox: Heybox\b/, 'heybox 直挂 Heybox')
   const { panelTest } = loadPanel()

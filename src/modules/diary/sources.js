@@ -96,11 +96,20 @@ function sourceLink(platform, item) {
   return ''
 }
 
-// B 站抽帧图库已经跟着扩展走，这里只读它的索引，不引用扩展源码（扩展可能没装）。
+// B 站抽帧图库已经跟着扩展走，优先调用扩展导出的 diaryShots()，再回退旧的 dataDir('bili-shots')。
 const shotFileOk = (file) => typeof file === 'string' && /^[a-f0-9]{12}\.jpg$/.test(file)
-function loadShotItems() {
-  const s = readJson(join(dataDir('bili-shots'), 'index.json'), () => ({ items: [] }))
-  return s && Array.isArray(s.items) ? s.items.filter((i) => i && shotFileOk(i.file)) : []
+function loadShotItems(api) {
+  for (const id of ['bili-gzr', 'bili-observer']) {
+    try {
+      const res = api?.use?.(id)?.diaryShots?.()
+      if (res && Array.isArray(res.items) && res.root) {
+        return { root: res.root, items: res.items.filter((i) => i && shotFileOk(i.file)) }
+      }
+    } catch {}
+  }
+  const root = dataDir('bili-shots')
+  const s = readJson(join(root, 'index.json'), () => ({ items: [] }))
+  return { root, items: s && Array.isArray(s.items) ? s.items.filter((i) => i && shotFileOk(i.file)) : [] }
 }
 
 export function collectSources(api, settings, history = [], now = Date.now()) {
@@ -114,9 +123,9 @@ export function collectSources(api, settings, history = [], now = Date.now()) {
     pictures.push({ ...picture, recent: used.has(picture.id) })
   }
   if (settings.browsing) {
-    // B 站已经从内置模块拆成扩展 bili-observer，两个 id 都试一下。
+    // B 站扩展依次兼容 bili-gzr（新）与 bili-observer（旧）。
     const platforms = [
-      ['bili', 'B站', ['watch', 'share'], 'bili-observer'],
+      ['bili', 'B站', ['watch', 'share'], ['bili-gzr', 'bili-observer']],
       ['xhs', '小红书', ['read', 'share']],
       ['douyin', '抖音', ['read', 'share']],
       ['taobao', '淘宝', ['select', 'share']],
@@ -124,7 +133,13 @@ export function collectSources(api, settings, history = [], now = Date.now()) {
     ]
     for (const [id, platform, kinds, fallback] of platforms) {
       let rows = []
-      try { rows = api.use(id)?.state?.()?.history || (fallback ? api.use(fallback)?.state?.()?.history : []) || [] } catch (error) { continue }
+      try {
+        const candidates = [id, ...(Array.isArray(fallback) ? fallback : fallback ? [fallback] : [])]
+        for (const cid of candidates) {
+          const hist = api.use(cid)?.state?.()?.history
+          if (Array.isArray(hist)) { rows = hist; break }
+        }
+      } catch (error) { continue }
       if (!Array.isArray(rows)) continue
       for (const row of rows.slice(0, 80)) {
         if (!row || typeof row !== 'object') continue
@@ -145,11 +160,12 @@ export function collectSources(api, settings, history = [], now = Date.now()) {
       }
     }
     // 只读已有 B 站视频抽帧，不调用会裁剪图库的 panel()，也不抓取桌面。
-    for (const item of loadShotItems().slice(0, 40)) {
+    const shotData = loadShotItems(api)
+    for (const item of shotData.items.slice(0, 40)) {
       const title = clip(item.title, 70)
       const url = sourceLink('B站', item)
       if (!url || !title || !publicText(title) || !(item.at >= now - 48 * 3600_000 && item.at <= now)) continue
-      add({ id: 'bili-shot:' + item.md5, kind: 'browsing', localShot: true, src: join(dataDir('bili-shots'), item.file), root: dataDir('bili-shots'), caption: 'B站视频抽帧《' + title + '》', title, platform: 'B站', url, at: item.at })
+      add({ id: 'bili-shot:' + item.md5, kind: 'browsing', localShot: true, src: join(shotData.root, item.file), root: shotData.root, caption: 'B站视频抽帧《' + title + '》', title, platform: 'B站', url, at: item.at })
     }
   }
   if (settings.stickers) {

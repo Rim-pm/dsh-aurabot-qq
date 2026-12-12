@@ -25,7 +25,10 @@ export const EXCEPTIONS = Object.freeze([
   { id: 'tophub', scope: 'ext', keys: [{ key: 'shareLimit', to: 0 }] },
 ])
 
-/** 模块 id 和配置键不一致的别名（B 站拆成扩展后模块 id 是 bili-observer，配置仍在顶层 bili）。 */
+/**
+ * 模块 id 和配置键不一致的别名（旧扩展 bili-observer 配置仍在顶层 bili；
+ * 新扩展 bili-gzr 配置已在标准 ext['bili-gzr']，configOf 原生支持，无需加入此映射）。
+ */
 const CONFIG_KEY = Object.freeze({ 'bili-observer': 'bili' })
 
 /** 模块 id → 配置键（默认同名）。 */
