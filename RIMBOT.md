@@ -9,7 +9,9 @@
 | `origin` | https://github.com/Rim-pm/dsh-aurabot-qq | 自己的 fork，日常提交推这里 |
 | `upstream` | https://github.com/aureth-labs/dsh-aurabot-qq | 原作者仓库，只用来拉更新 |
 
-## 本机环境（2026-11-03）
+## 历史迁移前本机环境（2026-11-03）
+
+> 注：下表为迁移至 Linux 服务器前的本机运行快照；当前本机已升级至 DSH `0.2.2-rc.5` 并卸载本地 SnowLuma。
 
 | 项 | 值 |
 |---|---|

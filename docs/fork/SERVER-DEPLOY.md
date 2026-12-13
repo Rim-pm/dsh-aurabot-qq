@@ -178,6 +178,7 @@
    Wants=magpie.service
 
    [Service]
+   UMask=0077
    Type=simple
    WorkingDirectory=/opt/rimbot/app
    Environment=PATH=/usr/local/bin:/home/<user>/.local/bin:/usr/bin:/bin
@@ -190,9 +191,15 @@
    [Install]
    WantedBy=default.target
    ```
+   > 建议显式配置 `UMask=0077`，防止 Aurabot 运行期重写 `config.json` 时权限回退为 `664`。
 
 4. **本地向量运行时备注**：
-   `package.json` 中的 `onnxruntime-node` 为 `optionalDependencies`；在 npm 11 下若未自动落盘，Aurabot 会自动回退为关键词检索（不影响启动与聊天）。如需恢复本地语义检索与联想，可改用独立方式安装 `onnxruntime-node` 或在面板切换在线 Embedding。
+   `package.json` 中的 `onnxruntime-node` 为 `optionalDependencies`；在 npm 11 下若未自动落盘，Aurabot 会自动回退为关键词检索（不影响启动与聊天）。如需恢复离线语义检索，推荐将 CPU 版 `onnxruntime-node` 装在父目录 `/opt/rimbot/node_modules`（利用 Node 向上逐级解析规则，既不污染 `/opt/rimbot/app` 的 git 工作区，也能跨 `npm run deploy` 保留），或在面板切换在线 Embedding：
+   ```bash
+   printf '{"name":"rimbot-runtime","private":true,"allowScripts":{"onnxruntime-node":true}}\n' > /opt/rimbot/package.json
+   ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm --prefix /opt/rimbot install --registry=https://registry.npmmirror.com onnxruntime-node@1.20.1
+   ```
+   > 设 `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` 可跳过几百 MB 的 CUDA GPU 二进制下载，仅保留 Linux CPU 运行时。
 
 ---
 
@@ -283,3 +290,15 @@ ssh -N -L 23080:127.0.0.1:3080 -L 23430:127.0.0.1:3430 -L 25099:127.0.0.1:5099 -
   1. 远端只绑 `127.0.0.1:<remotePort>`，禁止开启 `GatewayPorts` 暴露给公网。
   2. 只对当前命令或当前临时 shell 会话设置 `HTTP_PROXY`/`HTTPS_PROXY`，严禁写入服务器全局 `/etc/environment`、`.bashrc` 或 `systemd` 服务环境。
   3. 常驻业务与常规代码发布不得依赖本机代理。
+
+### 4. 异地长期归档（`extensions/archive` `both` 模式 + 按需 SSH 隧道拉取）
+
+推荐在服务器开启 `ext.archive.mode = "both"`、`autoRun = true`（如每日 `03:45` 自动在服务器本地保留 GFS 快照），并配置随机 `syncToken`。家用电脑端按需通过临时 `ssh -L` 隧道运行 `extensions/archive/scripts/pull.mjs` 增量拉取异地副本：
+
+```powershell
+# 1. 开启临时本地转发（建议换用高位端口），2. 增量拉取到本地归档目录，拉完关闭隧道
+ssh -N -L 127.0.0.1:<localPort>:127.0.0.1:3080 <server>
+node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort> --token <syncToken> --dir <archiveDir>
+```
+
+> 服务端 `/ext/archive/sync/object` 限流每分钟 **600 次**；首次冷拉若服务器有效文件数超过 600 触发 `HTTP 429` 跳过部分文件，等待 1 分钟后再跑一次即可自动复用已落盘对象并补齐完整快照。
