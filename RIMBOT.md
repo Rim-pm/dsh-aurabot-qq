@@ -1,6 +1,8 @@
-# RimBot · 本机跑通记录
+# RimBot · 本机工作站与历史跑通记录
 
-这份文件是本仓库在本机的落地笔记（不是上游内容）。
+> **角色说明**：生产环境已迁至无头 Linux 服务器（见 [`docs/fork/SERVER-DEPLOY.md`](docs/fork/SERVER-DEPLOY.md)）。本机 Windows 现仅作为**开发、测试与单向发版工作站**，不再常驻运行生产 QQ、SnowLuma 或 Magpie（切勿在本机上线同号或操作已迁移的共享模型登录态）。
+
+这份文件是本仓库在本机迁移前后的落地笔记（不是上游内容）。
 
 | remote | 地址 | 用途 |
 |---|---|---|
@@ -68,8 +70,7 @@ dsh web          # 等价于 dsh --profile web，默认 127.0.0.1:3080
 [core] 接入机器人号： 机器人号（pid 64708）已接入
 ```
 
-**SnowLuma 是宿主的子进程**，宿主一停它就跟着退（端口 5099/3000/3001 一起没）。
-所以 `dsh web` 要常驻，别随手关。
+> **历史本机运行说明**：迁移前在本机运行数据时，**SnowLuma 是宿主的子进程**，宿主一停它就跟着退（端口 5099/3000/3001 一起没），所以当时需要保持本机 `dsh web` 常驻。迁移后常驻运行已交由 Linux 服务器的 Docker SnowLuma 与 `rimbot-dsh.service` 承担，本机日常只做离线开发、测试与 `npm run deploy` 发布。
 
 ## 已端到端验证
 
@@ -104,11 +105,11 @@ Invoke-RestMethod "$base/aurabot/api/test-send" -Method Post -ContentType applic
 上游 **1.2.0 起把桌宠 / 抖音 / 小黑盒 / 群管搬出了内核**，改由社区模块库
 （[`aureth-labs/dsh-aurabot-qq-mods`](https://github.com/aureth-labs/dsh-aurabot-qq-mods)）分发：
 插件启动时 `community.migrate()` 会把「原来在用」的自动装回来（配置和登录状态不变），
-其余在面板「模块市场」里按需装。所以同步上游要合 **release 分支**，不是 main：
+其余在面板「模块市场」里按需装。同步上游按 `AGENTS.md` 约定固定追踪单一主线 **`upstream/main`**（不跨 `release/*` / `beta` 混合并）：
 
 ```powershell
 git fetch upstream
-git merge upstream/release/1.3.0     # 换成当时最新的 release/1.3.x
+git merge upstream/main              # 固定追踪 upstream/main
 # 冲突重点：package.json、src/core/config.js、client/client.js、
 #          src/chat/hub.js、src/persona/personas.js、
 #          extensions/bili-gzr/lib/bili-api.mjs
@@ -149,6 +150,10 @@ npm test                              # 2521 条；e2e / hub-lifecycle 个别用
 - 自动逛：`tick` 每分钟看一次，遵守总开关 / 试运行 / 醒着时段 / 谷时 / 每日轮数 / 间隔；
   先拉信息流，再把帖子列表交给**无工具**的后台会话判断「记什么、分享哪条」，结果不发 QQ。
 - 老内置版（1.1.24）的坑（`hasLogin` 未定义、后台会话没工具、不判醒着时段）在这个版本已修。
+
+## Linux 服务器无头部署
+
+生产环境若迁移到无桌面的 Linux 服务器，推荐采用「**Docker SnowLuma（无头 Linux QQNT）+ Magpie（`systemd --user`）+ DSH `web` profile & Aurabot（`systemd --user`）**」分层方案，全部服务端口只绑 `127.0.0.1`、通过聚合 SSH 隧道访问面板。完整架构、systemd 模板、跨平台备份恢复与切号注意事项见 [`docs/fork/SERVER-DEPLOY.md`](docs/fork/SERVER-DEPLOY.md)。
 
 ## 注意
 

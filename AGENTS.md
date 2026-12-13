@@ -1,7 +1,17 @@
 # AGENTS.md
 
 给在本仓库里干活的 agent / 协作者看的约定。更偏「怎么跑、怎么合、别踩什么坑」；
-产品说明见 `README.md`，本机部署笔记见 `RIMBOT.md`。
+产品说明见 `README.md`，生产部署见 `docs/fork/SERVER-DEPLOY.md`，本机工作站与历史跑通记录见 `RIMBOT.md`。
+
+## 环境分工与运行边界（必读）
+
+- **本机（Windows）= 开发 / 测试 / 发版工作站（非运行宿主）**：负责改代码、跑测试、合上游、开 PR、发版部署；禁止在本机拉起生产 QQ / SnowLuma、禁止在未确认离线态下启 `dsh web`（防止与线上抢号或污染会话）、禁止在本机重新登录或吊销已迁去服务器的共享模型 provider（如 `trae-cn`，会顶掉远端 `refresh` 令牌）。
+- **生产服务器（Linux）= 只读代码部署宿主**：Docker SnowLuma + Magpie + DSH `web` profile & Aurabot（架构与运维见 `docs/fork/SERVER-DEPLOY.md`）；禁止直接 SSH 上服务器手工修改 `/opt/rimbot/app` 代码；目标主机、路径与代理端口只写在本机 `.local/rimbot.json`（已 gitignore），严禁写进仓库。
+- **单向发布流**：本机改代码 → `npm run check` → 推 GitHub `origin` → `npm run deploy`（前置检查 → SSH 增量推送 → 远端记录 `refs/deploy/prev` 并切换提交 → `npm run sync-ext` + `sync-ext:check` → 重启 `rimbot-dsh.service` → 健康自检）。该流程不动 Docker SnowLuma 与 Magpie，**QQ 全程不断线**；回滚用 `npm run deploy -- --rollback`。
+- **按需 SSH 反向代理规范**：国内服务器访问受限站点时，可用 `npm run server:proxy`（`ssh -R`）临时借道本机代理，但必须遵守三条红线：
+  1. 远端只绑 `127.0.0.1`，严禁开 `GatewayPorts` 暴露给公网；
+  2. 仅对单条命令临时注入 `HTTP_PROXY`/`HTTPS_PROXY`，严禁写入服务器全局 `/etc/environment`、`.bashrc` 或 `systemd` 服务环境；
+  3. 常驻业务与常规代码发布不得依赖本机代理（发版已走本地 SSH `git push`）。
 
 ## 项目形状
 
@@ -11,17 +21,19 @@
 - 扩展在 `extensions/*`（自带 `panel.js`，路由挂 `/ext/<name>/*`）。
 - 文档分层：`docs/` 根目录保持上游文档；本 fork 现行设计/契约放 `docs/fork/`，已完成的历史施工方案与 followup 归档在 `docs/fork/archive/`，索引见 `docs/fork/README.md`。
 - 测试在 `test/*.test.js` 与 `extensions/**/*.test.mjs`，用 Node 内置 `node --test`。
-- **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，机器人实际加载的是 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。改完仓库扩展必须跑 `npm run sync-ext -- <id>`，否则运行中的还是旧副本（重启也一样）。
+- **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，实际加载的是各自宿主机 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。本机改完扩展跑 `npm run sync-ext -- <id>` 供本地校验；推向生产时 `npm run deploy` 会在服务器上自动执行 `npm run sync-ext` 与 `sync-ext:check`。
 
 ## 命令
 
 ```powershell
-npm test          # 全量测试（约 3~4 分钟）
-npm run lint      # 行尾 / 缩进 / 语法检查（秒级）
-npm run sync-ext  # 把仓库扩展同步到用户模块副本（改过 extensions/* 后必跑）
-npm run sync-ext:check  # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
-npm run check     # lint + sync-ext:check + test
-npm run start     # 正常启动 dsh web；--host 取 .local/rimbot.json（gitignore）或 RIMBOT_HOST
+npm test                  # 全量测试（约 3~4 分钟）
+npm run lint              # 行尾 / 缩进 / 语法检查（秒级）
+npm run sync-ext          # 把仓库扩展同步到本机校验副本（改过 extensions/* 后必跑）
+npm run sync-ext:check    # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
+npm run check             # lint + sync-ext:check + test
+npm run start             # 仅限本机离线预览 UI/接口（确认 enabled: false 且 snowluma.autoStart: false）
+npm run deploy            # 单向发版到生产服务器（支持 --status / --dry-run / --rollback）
+npm run server:proxy      # 按需建立 SSH 反向代理让服务器临时访问受限站点（支持 --dry-run / 单条命令）
 ```
 
 提交前至少跑 `npm run lint`；改到逻辑就跑对应测试文件，收尾跑全量。
@@ -82,7 +94,10 @@ gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 
 ## 别做的事
 
-- 不要把本机数据写进仓库：QQ 号、token、`~/.dsh/plugins-data/` 的内容、`TESTLOG.md` 都只在本地。
+- 不要把本机或服务器私密信息写进仓库：QQ 号、token、服务器 IP / SSH 主机别名、代理端口、`.local/rimbot.json`、`~/.dsh/plugins-data/` 的内容、`TESTLOG.md` 都只在本地。
+- 不要在本机启动生产 QQ / SnowLuma，也不要在未确认离线态下启动 `dsh web` 或操作已迁往服务器的共享模型 provider（如 `trae-cn`）。
+- 不要直接 SSH 上服务器手工修改 `/opt/rimbot/app` 代码（应急查看只读状态用 `npm run deploy -- --status`）。
+- 不要把 `npm run server:proxy` 的临时代理端口写入服务器全局环境、shell 启动脚本或 `systemd` 服务配置。
 - 不要为了让测试变绿而放宽断言或跳过用例；flake 就单独跑一遍确认。
 - 不要顺手 `git push --force` 到 `main`，也不要在没要求时改版本号。
-- **测试别污染真实聊天流水**：在真实运行的实例上发测试消息（命令、调试文本、面板手动触发 `/diary/run`），会落进当天 `chatlog/YYYY-MM-DD.jsonl`，被空间日记 `todayExcerpt`（`src/features/qzone.js`）取用写进动态。治理层已自动兜底——`node --test` 下未把 `AURABOT_DATA_DIR` 重定向到临时目录时，`hub.logChat`（`src/chat/hub.js`）拒绝写流水，`todayExcerpt` 也拒绝读真实流水。**写新测试务必先 `process.env.AURABOT_DATA_DIR = mkdtempSync(...)`**；手动在面板/QQ 上测日记，用 `/diary/preview` 而非 `/diary/run`。
+- **测试别污染真实聊天流水**：无论本机或线上实例，发测试消息（命令、调试文本、面板手动触发 `/diary/run`）都会落进当天 `chatlog/YYYY-MM-DD.jsonl`，被空间日记 `todayExcerpt`（`src/features/qzone.js`）取用写进动态。治理层已自动兜底——`node --test` 下未把 `AURABOT_DATA_DIR` 重定向到临时目录时，`hub.logChat`（`src/chat/hub.js`）拒绝写流水，`todayExcerpt` 也拒绝读真实流水。**写新测试务必先 `process.env.AURABOT_DATA_DIR = mkdtempSync(...)`**；在运行中实例上测回复或日记，优先开 `dryRun` 并用 `/diary/preview` 而非 `/diary/run`。
