@@ -6,6 +6,11 @@ import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { createUpdateApplier, downloadV2, installV2, reloadAuraBot, linkInstallOf, selectedMirrors, updatePlan, updateReporter } from '../src/core/update.js'
 
+// 安装前会检查 V2 数据目录，这里指向一个空的临时目录，不读开发机上的真实数据。
+const dataRoot = mkdtempSync(join(tmpdir(), 'aurabot-update-data-'))
+process.env.AURABOT_DATA_DIR = dataRoot
+process.on('exit', () => rmSync(dataRoot, { recursive: true, force: true }))
+
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2' }
 const plan = { ok: true, newer: true, ...updatePlan({ latest: '2.0.0-beta.30', mirror: selectedMirrors({ mirror: 'ghfast' })[0] }) }
 const body = { confirm: true, heldMs: 5000, version: plan.latest, mirror: plan.mirror }
