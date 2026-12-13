@@ -31,3 +31,24 @@
 - **原因**：`api.context` 契约是同步的（`hub.js` 和 `modules.js` 的 `contextFor` 都直接 `fn(args)` 不 await；DSH `PromptContext.text` 也是同步）。love-mode 写成 `api.context(async ...)`，整个函数返回 Promise，`String(Promise)` 变成 `[object Promise]`；连同步能拼的 base 也一起丢了。
 - **解决**：宿主 `contextFor` 检测 Promise 返回值，跳过并 warn 一次（按模块 id 去重），`API.md`/`aurabot.d.ts` 写明必须同步。回归用例 `test/module-lifecycle.test.js`。
 - **涉及文件/命令**：`src/core/modules.js`、`src/modules/API.md`、`src/modules/aurabot.d.ts`、`test/module-lifecycle.test.js`；`node --test test/module-lifecycle.test.js`。
+
+## 2026-12-13 Windows 备份恢复到 Linux 时 `applyPendingRestore` 报 `EACCES`
+
+- **现象**：把 Windows 导出的全量备份在 Linux 服务器执行 `stageRestore()` + `applyPendingRestore()` 时，`applyPendingRestore()` 抛出 `Error: EACCES: permission denied, mkdir '/home/<user>\Aurabot\qq-chats'`。
+- **原因**：`src/core/backup.js` 的 `planSessionRestore()` 在映射跨机工作区路径时，把 `info.home`（如 `C:\Users\<user>`）替换成当前系统的 `homedir()`（`/home/<user>`），但没有把剩余子路径中的 Windows 反斜杠 `\` 转为 POSIX 斜杠 `/`，拼出了 `/home/<user>\Aurabot\qq-chats`，被 `mkdirSync` 当成在根目录 `/` 下新建目录而拒绝。
+- **解决**：运维侧在运行 `applyPendingRestore()` 前先把暂存清单 `.restore-pending.json` 里的 `workspaceDir` 改为 POSIX 路径（如 `/home/<user>/Aurabot/qq-chats`）即可完成全部数据与会话恢复；源码层后续可单开 PR 统一做分隔符归一化。
+- **涉及文件/命令**：`src/core/backup.js`（`planSessionRestore`）、数据目录 `.restore-pending.json`。
+
+## 2026-12-13 Node 24 + npm 11 安装 DSH 跳过原生脚本且 `onnxruntime-node` 未落盘
+
+- **现象**：① 在 Ubuntu 上先装 Node 22 后全局装 `@deepseek-ai/dsh@0.2.2-rc.5` 报 `EBADENGINE`（要求 `node >= 24.9.0`），且全局二进制不在 `/usr/local/bin`；② 升到 Node 24（自带 npm 11）后默认拦截 `install` / `postinstall` 脚本，导致 `node-pty` / `koffi` / `@deepseek-ai/dsh-subprocess-local` 的原生辅助程序未执行；③ 在仓库根目录跑 `npm install` 时 `optionalDependencies` 里的 `onnxruntime-node` 直接报 `up to date` 未写入 `node_modules`，Aurabot 启动退回关键词检索。
+- **原因**：npm 11 收紧了生命周期脚本与项目内 `--allow-scripts` 限制（命令行传 `--allow-scripts` 在项目级安装会报 `EALLOWSCRIPTS`，须写入 `~/.npmrc`），且 Node 24 下全局包目录位于 `/usr/local/lib/nodejs/current/bin/`。
+- **解决**：装 Node ≥ `24.9.0` 并把 `dsh` / `pnpm` / `pnpx` 软链到 `/usr/local/bin/`；全局安装 `@deepseek-ai/dsh` 时显式携带 `--allow-scripts=pnpm,@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs`。向量检索若需要本地推理，可在确认依赖版本兼容后单独安装 `onnxruntime-node` 或切换在线 Embedding。
+- **涉及文件/命令**：`package.json`、`~/.npmrc`、`src/features/vector-embed.js`。
+
+## 2026-12-13 本机已有 SnowLuma 占用 `5099` 时，SSH 转发误连本机旧版报密码错误
+
+- **现象**：通过 `ssh -N -L 5099:127.0.0.1:5099 <server>` 转发服务器 SnowLuma WebUI 后，浏览器打开 `http://127.0.0.1:5099` 依然弹出本地旧版界面并提示访问令牌/密码错误。
+- **原因**：本机 Windows 若已运行原生 SnowLuma，`127.0.0.1:5099`（IPv4）已被本地 `node.exe` 占用；`ssh -L` 只抢到了 IPv6 `[::1]:5099`，浏览器优先连 IPv4 仍命中本地进程。
+- **解决**：SSH 隧道统一使用避开本机常用端口的高位本地端口（如 `23080`→`3080`、`23430`→`3430`、`25099`→`5099`、`26081`→`6081`），彻底隔离本机与服务器界面。
+- **涉及文件/命令**：`ssh -N -L 23080:127.0.0.1:3080 -L 23430:127.0.0.1:3430 -L 25099:127.0.0.1:5099 -L 26081:127.0.0.1:6081 <server>`。

@@ -18,7 +18,9 @@
     "check": "npm run lint && npm run sync-ext:check && npm test",
     "sync-ext": "node scripts/sync-ext.mjs",
     "sync-ext:check": "node scripts/sync-ext.mjs --check",
-    "start": "node scripts/dev-start.js"
+    "start": "node scripts/dev-start.js",
+    "deploy": "node scripts/deploy.mjs",
+    "server:proxy": "node scripts/server-proxy.mjs"
   },
   "dsh": {
     "bundle": {

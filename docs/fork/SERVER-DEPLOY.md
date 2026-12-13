@@ -1,0 +1,285 @@
+# Linux 服务器无头部署手册（Docker SnowLuma + Magpie + DSH & Aurabot）
+
+> 本文档沉淀在无图形界面的 Ubuntu Linux 服务器上部署 **Docker QQ 网关（无头 Linux QQNT）+ Magpie + DSH (`web` profile) & Aurabot** 的脱敏标准流程，以及从本机 Windows 迁移数据与登录态时的关键注意点。
+
+---
+
+## 一、分层架构与端口收敛
+
+```text
+[腾讯 QQ 服务器]
+       ↕
+[Docker 容器：Linux QQNT + Xvfb + noVNC + SnowLuma]
+   ├── 127.0.0.1:6081  noVNC 网页远程桌面（仅扫码登录时通过 SSH 隧道打开）
+   ├── 127.0.0.1:5099  SnowLuma WebUI（协议确认 + OneBot 端口/令牌管理）
+   └── 127.0.0.1:3000 / 3001  OneBot v11 HTTP / 正向 WebSocket
+       ↕
+[宿主机 systemd --user：rimbot-dsh.service]
+   └── 127.0.0.1:3080  DSH web + Aurabot（gateway = "onebot"）
+       ↕
+[宿主机 systemd --user：magpie.service]
+   ├── 127.0.0.1:3425  Magpie 模型网关
+   └── 127.0.0.1:3430  Magpie Web 管理页
+```
+
+### 端口与暴露边界
+
+| 端口 | 组件 | 绑定地址 | 说明 |
+|---|---|---|---|
+| `22/tcp` | `sshd` | `0.0.0.0` / `[::]` | 唯一公网入口（纯公钥认证、`PermitRootLogin no`、`ufw LIMIT`） |
+| `3000` / `3001` | SnowLuma OneBot | `127.0.0.1` | 宿主机本机服务直连，不对外暴露 |
+| `5099` / `6081` | SnowLuma WebUI / noVNC | `127.0.0.1` | 运维时通过 `ssh -L` 隧道访问 |
+| `3425` / `3430` | Magpie 网关 / Web UI | `127.0.0.1` | 网关供 DSH 本机直连，Web UI 走隧道访问 |
+| `3080` | DSH Web + Aurabot | `127.0.0.1` | 面板走隧道或严格配置反代 + 鉴权后访问 |
+
+> **安全红线**：Docker 默认直接操作 `iptables` 绕过 `ufw`，因此 `docker-compose.yml` 中的端口映射**必须显式写成 `"127.0.0.1:<port>:<port>"`**，严禁写成 `"3000:3000"`。
+
+---
+
+## 二、服务器基线与常驻前提
+
+1. **系统安全更新**（Ubuntu 24.04 LTS 示例，无交互且保留 SSH/UFW 既有配置）：
+   ```bash
+   sudo apt-get update && \
+   sudo DEBIAN_FRONTEND=noninteractive apt-get -y \
+     -o Dpkg::Options::="--force-confdef" \
+     -o Dpkg::Options::="--force-confold" \
+     dist-upgrade
+   sudo DEBIAN_FRONTEND=noninteractive apt-get -y autoremove --purge
+   sudo sshd -t && sudo ufw status
+   ```
+   若存在 `/var/run/reboot-required`，确认 `sshd -t` 与公钥配置无误后重启。
+
+2. **开启用户级常驻（`linger`）**：
+   ```bash
+   sudo loginctl enable-linger <user>
+   loginctl show-user <user> -p Linger   # 必须为 Linger=yes
+   ```
+   在非交互 SSH 会话中操作 `systemctl --user` 时，需先导出总线环境变量：
+   ```bash
+   export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+   export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+   ```
+
+3. **Node.js ≥ `24.9.0` 与 `pnpm`**：
+   `@deepseek-ai/dsh@0.2.2-rc.5` 要求 `node >= 24.9.0`。安装 Node.js 24 LTS（校验官方 `SHASUMS256.txt`）后，将 `node`、`npm`、`npx`、`corepack`、`pnpm`、`pnpx`、`dsh` 统一软链到 `/usr/local/bin/`。
+   > **npm 11 注意**：全局安装 `@deepseek-ai/dsh` 时 npm 11 默认跳过原生安装脚本，需显式放行：
+   > `sudo env "PATH=/usr/local/bin:$PATH" npm install -g --allow-scripts=pnpm,@deepseek-ai/dsh-subprocess-local,koffi,node-pty,protobufjs pnpm @deepseek-ai/dsh@0.2.2-rc.5`
+
+---
+
+## 三、Docker + SnowLuma（无头 QQNT）
+
+1. **网关选型**：
+   - **SnowLuma Docker**（如 `roozen/snowluma:v2.4.3`）：内置 Linux QQNT + Xvfb + noVNC + SnowLuma，原生支持 Aurabot 全套动作（包含 QQ 空间日记/互动与改资料扩展动作）。
+   - **NapCat Docker**（`mlikiowa/napcat-docker`）：基础收发消息、图片、语音、表情包开箱即用，但不原生提供 SnowLuma 的 QQ 空间扩展动作。
+
+2. **部署目录（`/opt/rimbot/qq-gateway/`）**：
+   - `.env`（`chmod 600`，存 8 位随机字母数字 `VNC_PASSWD=<8位密码>`，避免 x11vnc 8 字符截断）。
+   - `docker-compose.yml`（所有端口锁在 `127.0.0.1`，不映射 `5900`）：
+     ```yaml
+     services:
+       snowluma:
+         image: ${SNOWLUMA_IMAGE:-roozen/snowluma:v2.4.3}
+         container_name: snowluma
+         restart: unless-stopped
+         shm_size: 512m
+         ulimits:
+           nofile:
+             soft: 65536
+             hard: 1048576
+         cap_add:
+           - SYS_PTRACE
+         security_opt:
+           - seccomp=unconfined
+         environment:
+           TZ: Asia/Shanghai
+           VNC_PASSWD: ${VNC_PASSWD}
+           SNOWLUMA_UID: "1000"
+           SNOWLUMA_GID: "1000"
+           SNOWLUMA_WEBUI_HOST: "0.0.0.0"
+           SNOWLUMA_WEBUI_PORT: "5099"
+           SNOWLUMA_LOG_LEVEL: info
+           SNOWLUMA_SCREEN: "1280x800x24"
+           SNOWLUMA_HOOK_AUTOLOAD: "1"
+           SNOWLUMA_QQ_FLAGS: "--disable-gpu --disable-software-rasterizer --disable-gpu-compositing"
+         ports:
+           - "127.0.0.1:6081:6081"
+           - "127.0.0.1:5099:5099"
+           - "127.0.0.1:3000:3000"
+           - "127.0.0.1:3001:3001"
+         volumes:
+           - /opt/rimbot/qq-gateway/data/snowluma:/app/snowluma-data
+           - /opt/rimbot/qq-gateway/data/qq-config:/app/.config
+           - /opt/rimbot/qq-gateway/data/qq-local:/app/.local/share
+     ```
+
+3. **登录与协议要点**：
+   - **必须由本人**打开 WebUI（`5099`）查看一次初始随机密码、立即改密并阅读勾选 SnowLuma EULA/隐私协议。
+   - 在 WebUI 为该机器人 QQ 号启用 **HTTP Server（`3000`）** 与 **正向 WebSocket Server（`3001`）**，容器内监听地址填 **`0.0.0.0`**（否则容器外的宿主机 Aurabot 连不进去；宿主机层已由 Docker 锁在 `127.0.0.1`）。
+   - 打开 noVNC（`6081`）扫码登录机器人小号后，即可关闭 noVNC 页面与 SSH 隧道；QQ 与 SnowLuma 会在后台持续挂机。扫码前记得先退出原机器上的同号 QQ，防止互踢。
+
+---
+
+## 四、Magpie 无头部署与单 Provider 迁移
+
+1. **安装与注册用户级服务**：
+   ```bash
+   curl -fsSL https://usemagpie.ai/install.sh | sh -s -- --tui
+   magpie daemon install --web   # 注意不要加 --lan；装完 Node.js 后重跑一次以刷新服务 PATH
+   ```
+   - 国内安装插件时可将插件源设为镜像：`magpie plugin registry https://registry.npmmirror.com`。
+   - 若首次装插件拉取 Bun 运行时因直连 GitHub 超时，可从国内镜像下载对应版本的 `bun-linux-x64.zip` 并用官方 `SHASUMS256.txt` 校验 SHA-256 后解压为 `~/.config/magpie/runtimes/bun/<version>/magpie-bun`。
+
+2. **精准迁移单个订阅登录态（以 `trae-cn` 为例）**：
+   - 社区认证插件（如 `@magpie-community/opencode-trae-auth`）的登录态按 provider 键独立保存在 `~/.config/magpie/plugin-auth.json`（及对应的盐文件如 `trae-session-salt`）。
+   - 可先暂停服务器 `magpie daemon stop`，仅抽取源机 `plugin-auth.json` 中所需键及盐文件（按原始字节传输，防止 PowerShell 管道追加 `\r\n`），以 `600` 权限合并写入服务器后再 `magpie daemon start`。
+   - **防止双端互踢**：正式切换后，**本机只备份并从本地 `plugin-auth.json` 移除该键**（或关闭 provider），不要执行会向远端发送吊销请求的 `logout`，避免把服务器刚迁过去的同一份 `refresh` 令牌作废。
+
+3. **对接 DSH**：
+   ```bash
+   magpie provider models <provider> +<model>      # 如按需暴露特定模型
+   magpie gateway-key add dsh                     # 生成密钥写入 ~/.dsh/.env (MAGPIE_GATEWAY_KEY=..., 0600)
+   magpie agent config dsh --gateway http://127.0.0.1:3425 --key-env MAGPIE_GATEWAY_KEY --model <provider>/<model> --json
+   ```
+   将生成的 `cordis.patch.yml` 与 `settings.yaml` 写入 `~/.dsh/profiles/web/` 与 `~/.dsh/`。
+
+---
+
+## 五、DSH (`web` profile) + Aurabot 恢复与上线
+
+1. **部署仓库与扩展**：
+   - 将仓库同步到 `/opt/rimbot/app`（直连 GitHub 不稳时可用 `git bundle` 经 SSH 传过去再设 `origin`/`upstream`）。
+   - 初始化 `web` profile、链接插件并同步扩展：
+     ```bash
+     dsh --profile web --dump-config >/dev/null
+     dsh plugin --profile web add /opt/rimbot/app
+     cd /opt/rimbot/app
+     for f in extensions/*/scripts/install.mjs; do node "$f"; done
+     npm run sync-ext:check
+     ```
+
+2. **从 Windows 备份安全恢复**：
+   - 先停掉服务器 DSH 服务，调用 `src/core/backup.js` 的 `stageRestore` 与 `applyPendingRestore` 完成恢复。
+   - **跨平台路径绕过**：若备份来自 Windows 且带 `dsh-sessions`，恢复前需把暂存清单 `.restore-pending.json` 里的 `workspaceDir` 改为 POSIX 路径（如 `/home/<user>/Aurabot/qq-chats`），详见 [PITFALLS.md](PITFALLS.md)。
+   - **启动前改写 `config.json` 为安全预备态**（`chmod 600`）：
+     - `enabled: false`、`dryRun: true`
+     - `gateway: "onebot"`、`workspaceDir: ""`
+     - `snowluma.autoStart: false`、`autoAttach: false`、`dir: ""`、`webuiPassword: ""`
+     - `snowluma.httpUrl: "http://127.0.0.1:3000"`、`wsUrl: "ws://127.0.0.1:3001"` 及对应的 `httpToken` / `wsToken`
+     - `ext.market.registryUrl: "https://raw.giteeusercontent.com/aureth-labs/dsh-aurabot-qq-mods/raw/registry/index.json"`（国内环境建议切至内置 Gitee 官方镜像）
+   - 若备份里有社区市场模块且服务器直连 GitHub 超时，可从原机 `~/.dsh/plugins-data/aurabot/modules/` 同步纯 JS 模块目录过去（排除 `.aurabot-cache`）并清理 `.restore-modules.json`。
+
+3. **注册用户级守护服务（`~/.config/systemd/user/rimbot-dsh.service`）**：
+   ```ini
+   [Unit]
+   Description=RimBot DSH Web Server (Aurabot)
+   After=network-online.target magpie.service
+   Wants=magpie.service
+
+   [Service]
+   Type=simple
+   WorkingDirectory=/opt/rimbot/app
+   Environment=PATH=/usr/local/bin:/home/<user>/.local/bin:/usr/bin:/bin
+   Environment=HOME=/home/<user>
+   EnvironmentFile=-/home/<user>/.dsh/.env
+   ExecStart=/usr/local/bin/dsh --profile web --host 127.0.0.1 --port 3080 --no-open
+   Restart=on-failure
+   RestartSec=5
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+4. **本地向量运行时备注**：
+   `package.json` 中的 `onnxruntime-node` 为 `optionalDependencies`；在 npm 11 下若未自动落盘，Aurabot 会自动回退为关键词检索（不影响启动与聊天）。如需恢复本地语义检索与联想，可改用独立方式安装 `onnxruntime-node` 或在面板切换在线 Embedding。
+
+---
+
+## 六、日常运维与聚合 SSH 隧道
+
+为避免与本机 Windows 上可能正在运行的 `3080` / `3430` / `5099` / `6081` 端口冲突，建议使用高位本地端口建立聚合转发：
+
+```powershell
+ssh -N -L 23080:127.0.0.1:3080 -L 23430:127.0.0.1:3430 -L 25099:127.0.0.1:5099 -L 26081:127.0.0.1:6081 <server>
+```
+
+- **获取当前 DSH Web 登录链接**（每次重启服务会刷新 token，打开时把 `3080` 改为 `23080`）：
+  ```powershell
+  ssh <server> 'journalctl --user -u rimbot-dsh.service -n 10 --no-pager | grep "dsh web:"'
+  ```
+- **获取 Magpie Web 管理链接**（打开时把 `3430` 改为 `23430`）：
+  ```powershell
+  ssh <server> '~/.local/bin/magpie daemon web'
+  ```
+- **上线切换顺序**：先在 `dryRun: true` 下打开总开关，确认日志显示 `QQ 网关：connected` 并用私聊试运行验证一轮模型回复；确认正常后关掉试运行，再停用原机器上的同号 QQ 与共享登录态。
+
+---
+
+## 七、代码持续发布与按需 SSH 反向代理
+
+> 核心分工：**本机 = 唯一开发/测试/发版工作站；服务器 `/opt/rimbot/app` = 只读生产部署目录**。由于服务器直连 GitHub 不稳，持续发布采用「本机推 GitHub `origin` + 本机通过 SSH 增量推到服务器」的单向流水线，重启时只重启宿主机 `rimbot-dsh.service`，不动 Docker SnowLuma 与 Magpie，QQ 全程不断线。
+
+### 1. 本机部署配置（`.local/rimbot.json`，已 gitignore）
+
+在本机工作区 `.local/rimbot.json` 填写目标服务器别名与端口参数（严禁写进已跟踪文件）：
+
+```json
+{
+  "host": "<本机离线预览绑定地址>",
+  "deploy": {
+    "sshHost": "<server>",
+    "appDir": "/opt/rimbot/app",
+    "service": "rimbot-dsh.service",
+    "branch": "main",
+    "remoteRef": "refs/remotes/deploy/main",
+    "tunnelLocalPort": 23080,
+    "remotePort": 3080,
+    "proxy": {
+      "localPort": "<localPort>",
+      "remotePort": "<remotePort>"
+    }
+  }
+}
+```
+
+### 2. 日常单向发版与回滚（`npm run deploy`）
+
+1. **查看远端只读状态**：
+   ```powershell
+   npm run deploy -- --status
+   ```
+   输出远端 `HEAD`、回滚锚点 `refs/deploy/prev`、工作区脏文件数、`npm run sync-ext:check` 结果、`rimbot-dsh.service` 状态及自动改写好的本地隧道面板 URL。
+2. **发前演练（不写盘不重启）**：
+   ```powershell
+   npm run deploy -- --dry-run
+   ```
+3. **正式发布**（先在本地跑过 `npm run check` 并推到 GitHub `origin/main`）：
+   ```powershell
+   npm run deploy
+   ```
+   脚本自动完成：检查本机工作区干净 & 提交已推 `origin/main` & 本地 `lint` → 通过 SSH 增量推送到服务器 `refs/remotes/deploy/main` → 远端校验 `/opt/rimbot/app` 无未提交修改并写入 `refs/deploy/prev` → 切换提交并执行 `npm run sync-ext && npm run sync-ext:check` → 重启 `rimbot-dsh.service` 并轮询日志确认 `active` 与新面板 token 链接。
+4. **一键秒级回滚**：
+   ```powershell
+   npm run deploy -- --rollback
+   ```
+   将远端切回上一次部署前自动记录的 `refs/deploy/prev`（或加 `--ref <sha>` 指定提交），重新同步扩展并重启服务。
+
+### 3. 按需 SSH 反向代理（`npm run server:proxy`）
+
+当服务器需要临时访问受限站点（如手动触发 `npm` / `curl` / `magpie` 插件拉取）时，可用 SSH `-R` 把本机代理端口临时反向映射到服务器 `127.0.0.1`：
+
+- **工作原理**：SSH 守护进程在本机发起连接后，由本机客户端连向本机的 `127.0.0.1:<localPort>`，因此**本机代理软件无需开启 Allow LAN（允许局域网）**。
+- **一次性命令模式**（推荐，命令结束隧道立即销毁）：
+  ```powershell
+  npm run server:proxy -- curl -sSI https://github.com
+  ```
+- **交互式隧道模式**（需要开第二个 SSH 会话手动调试时用，按 `Ctrl+C` 即断开）：
+  ```powershell
+  npm run server:proxy
+  ```
+  等价原生命令：`ssh -o ExitOnForwardFailure=yes -R 127.0.0.1:<remotePort>:127.0.0.1:<localPort> -N <server>`。
+- **三条安全与可用性红线**：
+  1. 远端只绑 `127.0.0.1:<remotePort>`，禁止开启 `GatewayPorts` 暴露给公网。
+  2. 只对当前命令或当前临时 shell 会话设置 `HTTP_PROXY`/`HTTPS_PROXY`，严禁写入服务器全局 `/etc/environment`、`.bashrc` 或 `systemd` 服务环境。
+  3. 常驻业务与常规代码发布不得依赖本机代理。
