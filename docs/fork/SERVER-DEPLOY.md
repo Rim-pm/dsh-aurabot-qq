@@ -26,11 +26,14 @@
 
 | 端口 | 组件 | 绑定地址 | 说明 |
 |---|---|---|---|
-| `22/tcp` | `sshd` | `0.0.0.0` / `[::]` | 唯一公网入口（纯公钥认证、`PermitRootLogin no`、`ufw LIMIT`） |
+| `22/tcp` | `sshd` | `0.0.0.0` / `[::]` | 默认公网管理入口（纯公钥认证、`PermitRootLogin no`、`ufw LIMIT`） |
 | `3000` / `3001` | SnowLuma OneBot | `127.0.0.1` | 宿主机本机服务直连，不对外暴露 |
 | `5099` / `6081` | SnowLuma WebUI / noVNC | `127.0.0.1` | 运维时通过 `ssh -L` 隧道访问 |
 | `3425` / `3430` | Magpie 网关 / Web UI | `127.0.0.1` | 网关供 DSH 本机直连，Web UI 走隧道访问 |
-| `3080` | DSH Web + Aurabot | `127.0.0.1` | 面板走隧道或严格配置反代 + 鉴权后访问 |
+| `3080` | DSH Web + Aurabot | `127.0.0.1` | 面板走隧道或通过 `tailscale serve` 仅限 tailnet 内网 HTTPS 访问 |
+| `41641/udp` | `tailscaled`（可选） | `0.0.0.0` / `[::]` | Tailscale WireGuard P2P 直连打洞端口 |
+| `3478/tcp` + `3478/udp` | `derper`（可选） | `0.0.0.0` / `[::]` | 私有 DERP TLS 中继与 STUN；`-http-port=-1` 禁用 80 |
+| `18445` | `ts-topo`（可选） | `127.0.0.1` | 轻量 Tailscale 拓扑监控大屏，由 `tailscale serve` 经 `tailscale0:8445` 仅限内网 HTTPS 暴露 |
 
 > **安全红线**：Docker 默认直接操作 `iptables` 绕过 `ufw`，因此 `docker-compose.yml` 中的端口映射**必须显式写成 `"127.0.0.1:<port>:<port>"`**，严禁写成 `"3000:3000"`。
 
@@ -302,3 +305,131 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
 ```
 
 > 服务端 `/ext/archive/sync/object` 限流每分钟 **600 次**；首次冷拉若服务器有效文件数超过 600 触发 `HTTP 429` 跳过部分文件，等待 1 分钟后再跑一次即可自动复用已落盘对象并补齐完整快照。
+
+---
+
+## 八、Tailscale 异地组网、私有 DERP 与拓扑监控（可选增强）
+
+> 若希望手机、笔记本、家用台式机与服务器直接内网互通，并用 HTTPS 免隧道打开 RimBot 面板，可在不改动 Docker 端口映射与 `/opt/rimbot/app` 的前提下叠加以下三层增强。
+
+### 1. Tailscale 节点接入与内网 HTTPS 面板（`tailscale serve`）
+
+1. **通过官方 APT 源安装并启停服务**（Ubuntu 24.04 `noble` 示例）：
+   ```bash
+   curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
+   curl -fsSL https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null
+   sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale
+   sudo systemctl enable --now tailscaled
+   ```
+   *(若服务器拉取官方源或访问控制面较慢，可临时借用本机 `npm run server:proxy` 完成装包与首次登录。)*
+
+2. **UFW 与云防火墙最小放行**（不执行 `ufw reload`，不碰 Docker 规则）：
+   ```bash
+   sudo ufw allow in on tailscale0 comment 'Tailscale mesh'
+   sudo ufw allow 41641/udp comment 'Tailscale WireGuard'
+   ```
+   - 在云主机控制台安全组同步放行 **`41641/udp`**，通常即可把海外 DERP 中继（~400ms）压到 P2P 直连（~10–40ms）。
+
+3. **加入 Tailnet 并开启免隧道 HTTPS 面板**：
+   ```bash
+   sudo tailscale up --hostname=<node-name> --accept-routes=false
+   sudo tailscale set --operator=<user>
+   ```
+   - 在 Tailscale 控制台 **DNS** 页面启用 **HTTPS Certificates**，并在 **Machines** 页面对服务器节点开启 **Disable key expiry**（防止 180 天后密钥过期掉线）。
+   - 将本机 `127.0.0.1:3080` 映射为仅限 tailnet 内网的 HTTPS 入口（**严禁开 `tailscale funnel`**）：
+     ```bash
+     tailscale serve --bg http://127.0.0.1:3080
+     tailscale serve status
+     ```
+   - **Windows 代理绕过注意**：若本机浏览器开启了系统代理，需在绕过列表中加入 `*.ts.net`（纯 IP 访问可补 `100.*`），避免访问 `*.ts.net` 被代理软件发往外部节点导致 TLS 握手失败。
+
+### 2. 无域名自建私有 DERP 中继（`derper` + `sha256-raw` 指纹固定）
+
+当手机 4G/5G 或受限公司网络无法打洞时，自建国内 DERP 可避免走海外官方中继；使用自签 IP 证书 + `sha256-raw` 指纹固定**无需域名与备案**，复用 `3478/tcp`（TLS）与 `3478/udp`（STUN），并用 `-http-port=-1` 禁用 80 端口。
+
+1. **临时容器编译官方 `derper` 并清理构建镜像**：
+   ```bash
+   docker run --rm --memory=1g -v /usr/local/bin:/out \
+     -e GOMAXPROCS=2 -e CGO_ENABLED=0 -e GOPROXY=https://goproxy.cn,direct -e GOTOOLCHAIN=auto \
+     golang:alpine sh -c 'GOBIN=/out go install tailscale.com/cmd/derper@latest'
+   sudo chmod 755 /usr/local/bin/derper
+   docker rmi golang:alpine
+   ```
+
+2. **生成 10 年期自签 IP 证书并提取 `sha256-raw` 指纹**：
+   ```bash
+   export SERVER_PUBLIC_IP="<服务器公网IP>"
+   sudo mkdir -p /etc/derper && sudo chmod 700 /etc/derper
+   sudo openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes \
+     -keyout "/etc/derper/${SERVER_PUBLIC_IP}.key" \
+     -out "/etc/derper/${SERVER_PUBLIC_IP}.crt" \
+     -subj "/CN=${SERVER_PUBLIC_IP}" \
+     -addext "subjectAltName=IP:${SERVER_PUBLIC_IP}"
+   sudo chmod 600 "/etc/derper/${SERVER_PUBLIC_IP}.key"
+   sudo openssl x509 -in "/etc/derper/${SERVER_PUBLIC_IP}.crt" -outform der | sha256sum
+   ```
+
+3. **放行端口并注册 `derper.service`（开启 `-verify-clients` 防白嫖）**：
+   ```bash
+   sudo ufw allow 3478/tcp comment 'Tailscale DERP HTTPS'
+   sudo ufw allow 3478/udp comment 'Tailscale DERP STUN'
+   ```
+   *(云主机安全组需同时放行 `3478/tcp` 与 `3478/udp`。)*
+
+   `/etc/systemd/system/derper.service` 核心配置（`MemoryMax=160M`）：
+   ```ini
+   [Unit]
+   Description=Tailscale Private DERP Relay (derper)
+   After=network-online.target tailscaled.service
+   Wants=tailscaled.service
+
+   [Service]
+   Type=simple
+   ExecStart=/usr/local/bin/derper -hostname=<SERVER_PUBLIC_IP> -certmode=manual -certdir=/etc/derper -a=:3478 -http-port=-1 -stun -stun-port=3478 -verify-clients
+   Restart=on-failure
+   RestartSec=5
+   MemoryMax=160M
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+4. **配置 Tailscale ACL `derpMap` 与验证**：
+   在 Tailscale 控制台 **Access Controls** 顶层添加（设 `"OmitDefaultRegions": false` 保留官方节点兜底）：
+   ```json
+   "derpMap": {
+     "OmitDefaultRegions": false,
+     "Regions": {
+       "901": {
+         "RegionID": 901,
+         "RegionCode": "<region-code>",
+         "RegionName": "<Region Name>",
+         "Nodes": [
+           {
+             "Name": "901a",
+             "RegionID": 901,
+             "HostName": "<SERVER_PUBLIC_IP>",
+             "IPv4": "<SERVER_PUBLIC_IP>",
+             "DERPPort": 3478,
+             "STUNPort": 3478,
+             "CertName": "sha256-raw:<64位小写hex指纹>"
+           }
+         ]
+       }
+     }
+   }
+   ```
+   验证：`tailscale debug derp 901`（应同时看到 DERP TLS 建连成功与 IPv4 STUN 返回）及 `tailscale netcheck`。
+
+### 3. 轻量拓扑监控大屏（`/opt/ts-topo` + `ts-topo.service`）
+
+- **部署形态**：独立放在 `/opt/ts-topo`（不进入 `/opt/rimbot/app`，**不参与 `npm run deploy`**），零外部 npm 依赖，纯 Node.js ESM 后端（`/opt/ts-topo/server.mjs`）+ 单文件 HTML/SVG 前端（`/opt/ts-topo/public/index.html`），设备中文别名落盘 `/opt/ts-topo/aliases.json`。
+- **资源边界**：仅监听 `127.0.0.1:18445`，由用户级 `~/.config/systemd/user/ts-topo.service` 托管（`MemoryMax=64M`），仅在页面打开时按需调用 `tailscale status --json` 与 `tailscale ping`，无人打开时不轮询（闲置 CPU 为 0）。
+- **独立内网端口暴露**（与 `443 -> 3080` RimBot 面板共存）：
+  ```bash
+  tailscale serve --bg --https=8445 http://127.0.0.1:18445
+  tailscale serve status
+  ```
+- **日常运维与换机备份**：
+  - 排查命令：`systemctl --user status ts-topo.service`、`sudo systemctl status derper.service`、`tailscale serve status`。
+  - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码与设备别名）。

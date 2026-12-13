@@ -11,7 +11,7 @@
 | [CHANGELOG.md](CHANGELOG.md) | 本 fork 独有演进与修复记录（上游 `CHANGELOG.md` 保持同步） | 现行记录 |
 | [PITFALLS.md](PITFALLS.md) | 本 fork 排坑备忘（上游 `docs/pitfalls.md` 保持同步） | 现行记录 |
 | [BACKUP-SYSTEMS.md](BACKUP-SYSTEMS.md) | 一键/云备份、长期内容寻址归档、本机定时备份三套机制对照 | 现行说明 |
-| [SERVER-DEPLOY.md](SERVER-DEPLOY.md) | Linux 服务器无头部署手册（Docker SnowLuma + Magpie + DSH & Aurabot、端口收敛与迁移） | 现行运维 |
+| [SERVER-DEPLOY.md](SERVER-DEPLOY.md) | Linux 服务器无头部署手册（Docker SnowLuma + Magpie + DSH & Aurabot、Tailscale/私有 DERP 与拓扑监控） | 现行运维 |
 | [MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md) | 手机控制台 App 的开放接口鉴权、接口清单与社区模块适配方案 | 现行规格 |
 | [OAS-INTEGRATION.md](OAS-INTEGRATION.md) | OAS × RimBot 联动方案（`oas-notify`、记忆防火墙、主动观察与控制边界） | 现行方案 |
 | [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/ext/mobile-console/oas/status`） | 方案定稿 |
