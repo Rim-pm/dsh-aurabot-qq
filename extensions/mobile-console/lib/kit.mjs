@@ -33,17 +33,47 @@ export function canonIp(raw) {
   return s
 }
 
-/** 提取客户端 IP：仅在配置开启 security.trustedProxy 时采信 X-Forwarded-For 最左合法 IP。 */
+/** 解析安全配置里的可信反向代理 IP 列表（逗号/分号/空白分隔），跳过非法项。 */
+export function parseTrustedProxies(raw) {
+  if (typeof raw !== 'string') return []
+  return raw
+    .split(/[\s,，;；]+/)
+    .map((item) => canonIp(item))
+    .filter((ip) => ip && net.isIP(ip))
+}
+
+/** 判定反代限流感知是否启用：兼容布尔 true（单测/旧调用）与宿主字符串列表。 */
+export function isTrustedProxyEnabled(raw) {
+  return raw === true || parseTrustedProxies(raw).length > 0
+}
+
+/** 提取客户端 IP：兼容布尔 true 与宿主可信反代 IP 列表（仅当 socket 命中列表时采信 X-Forwarded-For）。 */
 export function clientIp(req, cfg) {
-  if (cfg?.security?.trustedProxy === true) {
+  const raw = req?.socket?.remoteAddress || req?.connection?.remoteAddress || ''
+  const sock = canonIp(raw)
+  const trusted = cfg?.security?.trustedProxy
+  if (trusted === true) {
     const xff = String(req?.headers?.['x-forwarded-for'] || '')
     for (const part of xff.split(',')) {
       const ip = canonIp(part)
       if (ip && net.isIP(ip)) return ip
     }
+    return sock || 'local'
   }
-  const raw = req?.socket?.remoteAddress || req?.connection?.remoteAddress || ''
-  return canonIp(raw) || 'local'
+  const proxies = parseTrustedProxies(trusted)
+  if (proxies.length && sock && proxies.includes(sock)) {
+    const hops = String(req?.headers?.['x-forwarded-for'] || '')
+      .split(',')
+      .map((part) => canonIp(part))
+      .filter((ip) => ip && net.isIP(ip))
+    if (hops.length) {
+      for (let i = hops.length - 1; i >= 0; i--) {
+        if (!proxies.includes(hops[i])) return hops[i]
+      }
+      return hops[0]
+    }
+  }
+  return sock || 'local'
 }
 
 function sha256(text) {

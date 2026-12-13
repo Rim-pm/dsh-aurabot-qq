@@ -12,7 +12,7 @@
 //   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS 休眠兜底
 
 import { dirname } from 'node:path'
-import { createMobileKit } from './lib/kit.mjs'
+import { createMobileKit, isTrustedProxyEnabled } from './lib/kit.mjs'
 import { mountCoreRoutes } from './lib/core-routes.mjs'
 import { mountStickerRoutes } from './lib/stickers.mjs'
 import { mountGalleryRoutes } from './lib/gallery.mjs'
@@ -74,7 +74,7 @@ export default {
         basePath: BASE_PATH,
         authMode: customToken ? 'custom' : 'bridge',
         bridgeHttp: Boolean(cfg.bridge?.http),
-        trustedProxy: cfg.security?.trustedProxy === true,
+        trustedProxy: isTrustedProxyEnabled(cfg.security?.trustedProxy),
         backupJob: coreCtrl.getBackupJob(),
         modules: {
           stickers: Boolean(api.has?.('stickers')),

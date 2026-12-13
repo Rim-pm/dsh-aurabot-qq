@@ -54,7 +54,7 @@ return function MobileConsolePanel({ settings, toast }) {
           h('div', { className: 'meta' }, '限流 IP'),
           h('div', { className: 'body' },
             st.trustedProxy
-              ? '已启用反代模式（采信 X-Forwarded-For 最左 IP）'
+              ? '已启用反代模式（按可信反代 X-Forwarded-For 分桶）'
               : '直连模式（按 socket.remoteAddress 分桶）',
           ),
         ),

@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canonIp, clientIp, createMobileKit } from '../lib/kit.mjs'
+import { canonIp, clientIp, createMobileKit, isTrustedProxyEnabled, parseTrustedProxies } from '../lib/kit.mjs'
 
 function makeReq({ method = 'GET', headers = {}, remoteAddress = '203.0.113.5', url = '/test', body } = {}) {
   return { method, headers, socket: { remoteAddress }, url, body }
@@ -30,6 +30,48 @@ test('canonIp 与 clientIp：IPv4-mapped IPv6 归一及 trustedProxy 控制 X-Fo
   })
   assert.equal(clientIp(req, { security: { trustedProxy: false } }), '127.0.0.1')
   assert.equal(clientIp(req, { security: { trustedProxy: true } }), '198.51.100.9')
+})
+
+test('parseTrustedProxies、isTrustedProxyEnabled 与字符串列表模式下的 clientIp', () => {
+  assert.deepEqual(parseTrustedProxies(''), [])
+  assert.deepEqual(parseTrustedProxies(false), [])
+  assert.deepEqual(parseTrustedProxies(true), [])
+  assert.deepEqual(parseTrustedProxies('127.0.0.1, ::1, invalid'), ['127.0.0.1', '::1'])
+
+  assert.equal(isTrustedProxyEnabled(''), false)
+  assert.equal(isTrustedProxyEnabled(false), false)
+  assert.equal(isTrustedProxyEnabled(true), true)
+  assert.equal(isTrustedProxyEnabled('127.0.0.1, ::1'), true)
+
+  // 单跳反代：::ffff:127.0.0.1 命中 '127.0.0.1'
+  assert.equal(clientIp(makeReq({
+    remoteAddress: '::ffff:127.0.0.1',
+    headers: { 'x-forwarded-for': '198.51.100.9' },
+  }), { security: { trustedProxy: '127.0.0.1' } }), '198.51.100.9')
+
+  // 伪造左侧 XFF：单跳反代取最右非可信跳
+  assert.equal(clientIp(makeReq({
+    remoteAddress: '::ffff:127.0.0.1',
+    headers: { 'x-forwarded-for': '1.2.3.4, 100.64.0.8' },
+  }), { security: { trustedProxy: '127.0.0.1' } }), '100.64.0.8')
+
+  // 多跳反代：跳过尾部已知反代 IP
+  assert.equal(clientIp(makeReq({
+    remoteAddress: '::ffff:127.0.0.1',
+    headers: { 'x-forwarded-for': '198.51.100.9, 10.0.0.1' },
+  }), { security: { trustedProxy: '127.0.0.1, 10.0.0.1' } }), '198.51.100.9')
+
+  // 非可信 socket：忽略 XFF，直接返回 socket IP
+  assert.equal(clientIp(makeReq({
+    remoteAddress: '203.0.113.5',
+    headers: { 'x-forwarded-for': '198.51.100.9' },
+  }), { security: { trustedProxy: '127.0.0.1' } }), '203.0.113.5')
+
+  // 命中可信反代但缺少 XFF：回落 socket IP
+  assert.equal(clientIp(makeReq({
+    remoteAddress: '::ffff:127.0.0.1',
+    headers: {},
+  }), { security: { trustedProxy: '127.0.0.1' } }), '127.0.0.1')
 })
 
 test('鉴权：复用 bridge.authorized 或独立 token，未鉴权 JSON 回 code:401、binary 回 HTTP 401', async () => {
