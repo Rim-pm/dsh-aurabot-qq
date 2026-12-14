@@ -414,7 +414,7 @@ async function delegateToHost(core, id, ask, verdict, svc, log) {
  * scopedHub 上这 6 个函数要过治理（CONTRACT §5）。
  * 其余名字照旧直接转发：hub 的内部入口（stats / sessions / chatOfSession……）与发送无关。
  */
-const GOVERNED_HUB_METHODS = new Set(['sendText', 'sendSegments', 'sendImage', 'sendFile', 'sendVoiceFile', 'deliver'])
+const GOVERNED_HUB_METHODS = new Set(['sendText', 'sendSegments', 'sendImage', 'sendFile', 'sendVoiceFile', 'deliver', 'deliverArtwork'])
 
 /**
  * 允许声明「回合内提示」的模块（宿主侧白名单，模块自己声明不到）。
@@ -440,6 +440,11 @@ function governScopedCall(core, id, name, args, log) {
   const optsOf = (...idxs) => { for (const i of idxs) { const v = args[i]; if (v && typeof v === 'object') return v } return null }
   const turnNotice = (opts) => Boolean(opts && opts.turnNotice === true)
   switch (name) {
+    case 'deliverArtwork': {
+      const opts = b && typeof b === 'object' ? b : {}
+      if (id !== 'purpose' || !opts.enginePolicy || opts.enginePolicyName !== 'purpose') return { ok: false, status: 'blocked', message: '此模块没有目的引擎作品事务权限' }
+      return core.hub.deliverArtwork(chatId, a, { enginePolicy: opts.enginePolicy, enginePolicyName: 'purpose', itemId: opts.itemId, sourceModule: id })
+    }
     case 'sendText':
       // sendText(chatId, text, replyId, missed, userId, opts)
       return governedSend(core, id, { chatId, text: a, turnNotice: turnNotice(optsOf(5)) }, (extra) => {
