@@ -149,7 +149,7 @@ export function mountNetworkRoutes(kit, api, { settings, getConfig, fetchImpl, n
     }
     let payload = { mode }
     if (mode === 'single') {
-      const rawId = body?.targetId
+      const rawId = body?.targetId ?? body?.id
       if (typeof rawId !== 'string' || hasControlChars(rawId)) {
         return { ok: false, code: 400, message: 'single 模式需要合法的 targetId' }
       }

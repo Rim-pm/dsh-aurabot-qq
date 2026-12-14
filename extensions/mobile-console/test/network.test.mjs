@@ -214,11 +214,18 @@ test('POST /network/ping 与 /network/alias 参数校验、透传及失效 topol
   assert.equal(badMode.code, 400)
   const badTarget = await env.call('/network/ping', { method: 'POST', body: { mode: 'single', targetId: '  ' } })
   assert.equal(badTarget.code, 400)
+  const badIdAlias = await env.call('/network/ping', { method: 'POST', body: { mode: 'single', id: '  ' } })
+  assert.equal(badIdAlias.code, 400)
 
   // ping 合法 single 并失效缓存
   const p1 = await env.call('/network/ping', { method: 'POST', body: { targetId: 'n1' } })
   assert.equal(p1.ok, true)
   assert.deepEqual(posts[0], { url: 'http://localhost:18445/api/ping', body: { mode: 'single', targetId: 'n1' } })
+
+  // 兼容 App 端传 id 别名
+  const p1Alias = await env.call('/network/ping', { method: 'POST', body: { mode: 'single', id: 'n2' } })
+  assert.equal(p1Alias.ok, true)
+  assert.deepEqual(posts[1], { url: 'http://localhost:18445/api/ping', body: { mode: 'single', targetId: 'n2' } })
 
   const t2 = await env.call('/network/topology')
   assert.equal(t2.topoCount, 2)
@@ -226,7 +233,7 @@ test('POST /network/ping 与 /network/alias 参数校验、透传及失效 topol
   // ping all
   const p2 = await env.call('/network/ping', { method: 'POST', body: { mode: 'all' } })
   assert.equal(p2.ok, true)
-  assert.deepEqual(posts[1], { url: 'http://localhost:18445/api/ping', body: { mode: 'all' } })
+  assert.deepEqual(posts[2], { url: 'http://localhost:18445/api/ping', body: { mode: 'all' } })
 
   // alias 校验失败
   const badId = await env.call('/network/alias', { method: 'POST', body: { id: '', alias: '新名' } })
@@ -238,7 +245,7 @@ test('POST /network/ping 与 /network/alias 参数校验、透传及失效 topol
   const a1 = await env.call('/network/alias', { method: 'POST', body: { id: 'n1', alias: ' 主力手机 ' } })
   assert.equal(a1.ok, true)
   assert.equal(a1.prevAlias, '旧名')
-  assert.deepEqual(posts[2], { url: 'http://localhost:18445/api/alias', body: { id: 'n1', alias: '主力手机' } })
+  assert.deepEqual(posts[3], { url: 'http://localhost:18445/api/alias', body: { id: 'n1', alias: '主力手机' } })
 
   const t3 = await env.call('/network/topology')
   assert.equal(t3.topoCount, 3)
