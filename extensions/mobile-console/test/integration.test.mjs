@@ -3,6 +3,7 @@
 
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -106,6 +107,78 @@ test('远端 + Bearer 访问 /ext/mobile-console/* 全通，无 Bearer 返回 co
   assert.equal(sendRes.status, 'dryrun')
 })
 
+test('组网透明代理端到端：未配置回 moduleOff，配置真实回环 HTTP 服务后全通', async (t) => {
+  const noAuth = await fake.call(BASE + '/network/topology', null, {}, '203.0.113.7')
+  assert.equal(noAuth.json().code, 401)
+
+  const offRes = await fake.call(BASE + '/network/topology', null, { host: 'evil.example', ...auth() }, '203.0.113.7')
+  assert.equal(offRes.status, 200)
+  assert.equal(offRes.json().ok, false)
+  assert.equal(offRes.json().moduleOff, true)
+
+  const calls = []
+  const srv = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const body = raw ? JSON.parse(raw) : null
+      calls.push({ method: req.method, url: req.url, viewerIp: req.headers['x-viewer-ip'], body })
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (req.url === '/api/topology') {
+        res.end(JSON.stringify({ ok: true, viewerNodeId: 'n1', peers: [{ id: 'n1', linkTier: 'p2p', rttMs: 12 }] }))
+        return
+      }
+      if (req.url === '/api/ping') {
+        res.end(JSON.stringify({ ok: true, mode: body?.mode, results: [{ id: body?.targetId || 'n1', rttMs: 11, ok: true }] }))
+        return
+      }
+      if (req.url === '/api/alias') {
+        res.end(JSON.stringify({ ok: true, id: body?.id, alias: body?.alias, prevAlias: '旧别名' }))
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ ok: false }))
+    })
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+  const { port } = srv.address()
+
+  api.setConfig({
+    ...api.getConfig(),
+    ext: {
+      ...(api.getConfig().ext || {}),
+      'mobile-console': {
+        ...(api.getConfig().ext?.['mobile-console'] || {}),
+        tsTopoUrl: `http://127.0.0.1:${port}`,
+      },
+    },
+  })
+
+  const topoRes = await fake.call(BASE + '/network/topology', null, { host: 'evil.example', ...auth() }, '100.64.0.88')
+  assert.equal(topoRes.status, 200)
+  assert.equal(topoRes.json().ok, true)
+  assert.equal(topoRes.json().viewerNodeId, 'n1')
+
+  const pingSingle = await fake.call(BASE + '/network/ping', { mode: 'single', targetId: 'n1' }, { ...auth(), 'content-type': 'application/json' }, '100.64.0.88')
+  assert.equal(pingSingle.json().ok, true)
+  assert.equal(pingSingle.json().mode, 'single')
+
+  const pingAll = await fake.call(BASE + '/network/ping', { mode: 'all' }, { ...auth(), 'content-type': 'application/json' }, '100.64.0.88')
+  assert.equal(pingAll.json().ok, true)
+  assert.equal(pingAll.json().mode, 'all')
+
+  const aliasRes = await fake.call(BASE + '/network/alias', { id: 'n1', alias: '主力手机' }, { ...auth(), 'content-type': 'application/json' }, '100.64.0.88')
+  assert.equal(aliasRes.json().ok, true)
+  assert.equal(aliasRes.json().alias, '主力手机')
+  assert.equal(aliasRes.json().prevAlias, '旧别名')
+
+  assert.equal(calls.length, 4)
+  assert.equal(calls[0].viewerIp, '100.64.0.88')
+  assert.deepEqual(calls[3].body, { id: 'n1', alias: '主力手机' })
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -154,4 +227,6 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
 
   const blocked = await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')
   assert.equal(blocked.status, 403)
+  const blockedNet = await fake.call(BASE + '/network/topology', null, auth(), '203.0.113.7')
+  assert.equal(blockedNet.status, 403)
 })

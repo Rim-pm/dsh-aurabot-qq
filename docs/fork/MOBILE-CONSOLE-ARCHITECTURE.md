@@ -47,12 +47,15 @@
 ### 6. OAS 联动反向挂载（10 条）
 - `GET /oas/overview`、`GET /oas/status`、`GET /oas/alerts`、`GET /oas/stats`、`POST /oas/settings`、`POST /oas/mute`、`POST /oas/unmute`、`GET /oas/control/catalog`、`POST /oas/control`、`GET /oas/actions`
 
+### 7. 组网拓扑透明代理（3 条，需配置本机回环 `tsTopoUrl`）
+- `GET /network/topology`、`POST /network/ping`、`POST /network/alias`（契约见 [NETWORK-TOPOLOGY-MOBILE.md](NETWORK-TOPOLOGY-MOBILE.md)）
+
 ---
 
 ## 三、扩展反向挂载协议（`registerNamespace`）
 
 `mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
-1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`）。
+1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`）。
 2. **乱序启动与热卸载**：挂载方（如 `oas-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
 3. **OAS 休眠预占位**：`mobile-console` 预先注册 `/oas/*` 10 条精确路径槽位；`oas-notify` 未装/停用时先验 Bearer，再回 `moduleOff: true` 与脱敏休眠默认态。
 

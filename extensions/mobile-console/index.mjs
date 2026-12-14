@@ -18,12 +18,14 @@ import { mountStickerRoutes } from './lib/stickers.mjs'
 import { mountGalleryRoutes } from './lib/gallery.mjs'
 import { mountMemoryRoutes } from './lib/memory.mjs'
 import { mountLittleNotesRoutes } from './lib/little-notes.mjs'
+import { mountNetworkRoutes } from './lib/network.mjs'
 import { createNamespaceRegistry } from './lib/registry.mjs'
 
 const BASE_PATH = '/aurabot/api/ext/mobile-console'
 
 export const defaults = {
   token: '',
+  tsTopoUrl: '',
 }
 
 export const settingFields = [
@@ -32,6 +34,12 @@ export const settingFields = [
     label: '独立访问密钥（可选）',
     type: 'password',
     hint: '留空则复用面板「扩展 → 联动」的 Bearer 密钥；填写后本扩展可脱离联动开关独立鉴权',
+  },
+  {
+    key: 'tsTopoUrl',
+    label: '组网拓扑服务地址（可选）',
+    type: 'text',
+    hint: '留空则关闭组网透明代理；仅允许本机回环地址，例如 http://127.0.0.1:18445',
   },
 ]
 
@@ -64,6 +72,12 @@ export default {
     mountGalleryRoutes(kit, api, { dataRoot, paintings: opts.paintings })
     mountMemoryRoutes(kit, api, { modulesDataRoot, dataRoot })
     mountLittleNotesRoutes(kit, api, { modulesDataRoot, dataRoot })
+    const networkCtrl = mountNetworkRoutes(kit, api, {
+      settings,
+      getConfig,
+      fetchImpl: opts.fetchImpl,
+      now: opts.now,
+    })
     const registry = createNamespaceRegistry(kit, api, { dataRoot })
 
     const status = () => {
@@ -76,12 +90,14 @@ export default {
         bridgeHttp: Boolean(cfg.bridge?.http),
         trustedProxy: isTrustedProxyEnabled(cfg.security?.trustedProxy),
         backupJob: coreCtrl.getBackupJob(),
+        networkState: networkCtrl.getState(),
         modules: {
           stickers: Boolean(api.has?.('stickers')),
           memory: Boolean(api.has?.('memory')),
           imagegen: Boolean(api.has?.('imagegen')),
           littleNotes: Boolean(api.has?.('little-notes')),
           oasNotify: Boolean(api.has?.('oas-notify')),
+          network: networkCtrl.isConfigured(),
         },
         namespaces: registry.listNamespaces(),
       }

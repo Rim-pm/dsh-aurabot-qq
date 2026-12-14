@@ -9,6 +9,7 @@
 - **反代感知限流**：开启 `security.trustedProxy` 时自动从 `X-Forwarded-For` 解析真实客户端 IP 进行滑窗限流，适配 Nginx / Caddy / Tunnel 部署。
 - **表情包内容哈希乐观锁 + 透明缩略图**：缩略图优先用 `sharp`（WebP），兜底用 `ffmpeg`（WebP/PNG），缓存在扩展自有数据目录 `thumbs/`，支持 `ETag` 与 `304`。
 - **扩展反转挂载协议**：通过 `api.use('mobile-console').registerNamespace(ns, defs, meta)` 允许其他扩展（如 `oas-notify`）动态挂载手机端接口，并在停用时自动回退休眠兜底。
+- **组网拓扑透明代理（可选）**：在扩展设置填写本机回环 `tsTopoUrl`（仅允许 `127.0.0.1` / `localhost` / `::1` 防 SSRF）后，自动透传拓扑查询、按需测速与设备别名写入，并按客户端 IP 做 2 秒缓震。
 
 ## 安装
 
@@ -27,6 +28,7 @@ node extensions/mobile-console/scripts/install.mjs
 - **记忆**：`GET /memories`、`GET /memory/graph-state`、`GET /persona/overview`
 - **小本本**：`GET /little-notes/overview`、`GET /little-notes/notes`、`POST /little-notes/add`、`POST /little-notes/delete`、`POST /little-notes/restore`、`POST /little-notes/pin`、`POST /little-notes/lock`
 - **OAS 联动（由 `oas-notify` 挂载，停用时返回休眠默认态）**：`GET /oas/overview`、`GET /oas/status`、`GET /oas/alerts`、`GET /oas/stats`、`POST /oas/settings`、`POST /oas/mute`、`POST /oas/unmute`、`GET /oas/control/catalog`、`POST /oas/control`、`GET /oas/actions`
+- **组网拓扑透明代理（可选，需配置本机回环 `tsTopoUrl`）**：`GET /network/topology`、`POST /network/ping`、`POST /network/alias`
 
 ## 测试
 
