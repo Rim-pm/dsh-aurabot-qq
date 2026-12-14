@@ -65,6 +65,11 @@ return function MobileConsolePanel({ settings, toast }) {
             ' · 记忆：', st.modules?.memory ? '开' : '关',
             ' · 生图：', st.modules?.imagegen ? '开' : '关',
             ' · 小本本：', st.modules?.littleNotes ? '开' : '关',
+            ' · 组网拓扑：', st.networkState === 'configured'
+              ? '开'
+              : st.networkState === 'invalid'
+                ? '地址非回环（已拒绝）'
+                : '未配置',
           ),
         ),
       ),
