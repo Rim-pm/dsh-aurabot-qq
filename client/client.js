@@ -1054,7 +1054,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
     const navOrder = (g, t) => { const i = g.tabs.indexOf(t.id); return i >= 0 ? i : g.tabs.length - (g.tabs.includes('logs') ? 1.5 : 0) }
     const NAV_ALIAS = {
       overview: '首页 状态', manage: '管理功能 开关 启用 停用 可选功能', connect: 'qq 网关 snowluma onebot 登录 工作区', character: '人设 性格 设定 头像', access: '主人 白名单 权限 群管 改资料',
-      group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制 投放 投放群 信息投放', model: 'ai 大模型 视觉 思考强度', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
+      group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制 投放 投放群 信息投放', model: 'ai 大模型 视觉 思考强度 预算 熔断 降级 费用', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
       imagegen: '画图 图片', video: '视频 生视频 拍视频', diary: '空间 说说 日记', speakup: '搭话 主动 目的引擎 目的 素材 立目标 小闹钟 追问', autotelic: '自驱 自主 后台 账本 审计 做梦 立项', mood: '心情', memory: '记忆 星图 联想 翻一翻 向量 重排 人物 画像 小档案 群印象 梗概 时间轴 相处经验 说话方式', song: '唱歌 翻唱 rvc 点歌',
       douyin: '抖音 短视频 私信', heybox: '小黑盒', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
     }
@@ -1304,7 +1304,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         open ? h(Card, { title: '用量明细', right: h(Btn, { small: true, onClick: () => load(range, true), disabled: busy }, busy ? '读取中…' : '刷新'),
           desc: '只统计服务已上报的 Tokens。' },
           h('div', { className: 'ab-flex', style: { flexWrap: 'wrap', gap: 6 } },
-            [['all','近 90 天'],['today','今天'],['yesterday','昨天'],['7','近 7 天'],['30','近 30 天']].map(([value,name]) =>
+            [['all','近 90 天'],['month','本月'],['today','今天'],['yesterday','昨天'],['7','近 7 天'],['30','近 30 天']].map(([value,name]) =>
               h('button', { key: value, type: 'button', className: cx('ab-btn',range === value && 'primary'), 'aria-pressed': range === value, onClick: () => setRange(value) }, name))),
           h('div', { className: 'ab-flex', style: { flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 8 } },
             h('label', { className: 'ab-flex', style: { alignItems: 'center', gap: 6 } }, '显示币种',
@@ -1334,10 +1334,23 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       const cfg = st.config
       const s = st.stats || {}
       const conn = st.onebot.state === 'connected'
+      const budget = st.budget
+      const budgetActions = []
+      if (budget && budget.degradeModel && budget.fallbackModel) budgetActions.push('已降级到 ' + budget.fallbackModel.provider + '/' + budget.fallbackModel.model)
+      if (budget && budget.pauseBackground) budgetActions.push('已暂停后台任务')
+      if (budget && budget.blockChat) budgetActions.push('已暂停新对话回复')
       const quick = (p, body) => async () => { const r = await post(p, body); toast(r.message || (r.ok ? '好了' : '没成功')) }
       return h('div', { className: 'ab-grid' },
         h(UpdateNotes, { st, toast }),
         h(ClaimBanner, { st, toast }),
+        budget && budget.enabled && (budget.level === 'warn' || budget.level === 'hard')
+          ? h('div', { className: budget.level === 'hard' ? 'ab-note err' : 'ab-note warn' },
+              (budget.level === 'hard' ? '预算已触发硬熔断：' : '预算已达预警线：') +
+              '当前估算 $' + Number(budget.spentUSD || 0).toFixed(2) + ' / $' + Number(budget.monthlyUSD || 0).toFixed(2) +
+              '（' + Number(budget.pct || 0).toFixed(0) + '%）' +
+              (budgetActions.length ? ' · ' + budgetActions.join('、') : '') + '。 ',
+              h('a', { href: '#', onClick: (e) => { e.preventDefault(); go('model') } }, '去模型与预算页调整 →'))
+          : null,
         !cfg.enabled ? h('div', { className: 'ab-note warn' }, '总开关是关着的：大肥鱼现在不会收也不会发任何 QQ 消息。准备好了就在右上角打开。') : null,
         cfg.enabled && cfg.debug ? h('div', { className: 'ab-note warn' },
           '现在是调试：她会照常思考回复，但既不发到 QQ，也不写任何记忆和聊天流水 —— 只出现在日志里。调试期间的对话不会被明天的记忆整理吸收，也不会影响正式上线后的她。',
@@ -2923,7 +2936,74 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
-    function Model({ draft, setDraft, toast }) {
+    /** 模型页：月预算护栏与熔断（默认关，不改变现有行为）。 */
+    function BudgetCard({ st, draft, setDraft, list }) {
+      const f = useField(draft, setDraft)
+      const b = getPath(draft, 'budget') || {}
+      const on = !!b.enabled
+      const win = b.window === 'rolling30' ? 'rolling30' : 'calendar'
+      const fb = b.fallbackModel || { provider: '', model: '', reasoningEffort: 'low' }
+      const fbVal = fb.provider && fb.model ? fb.provider + '::' + fb.model : ''
+      const fbOptions = [{ value: '', label: '不自动降级模型', desc: '到达预警线时仅提醒，不改模型' }]
+        .concat((list || []).map((m) => ({ value: m.provider + '::' + m.model, label: m.name, desc: m.provider, group: m.provider })))
+      if (fbVal && !fbOptions.some((o) => o.value === fbVal)) {
+        fbOptions.push({ value: fbVal, label: fb.model, desc: fb.provider + '（DSH 里没找到这个模型）' })
+      }
+      const curSt = st?.budget
+      const levelText = !curSt || !curSt.enabled
+        ? '未开启'
+        : curSt.level === 'hard'
+          ? '已硬熔断'
+          : curSt.level === 'warn'
+            ? '已预警降级'
+            : '正常'
+      const levelColor = !curSt || !curSt.enabled
+        ? 'var(--ab-muted)'
+        : curSt.level === 'hard'
+          ? 'var(--ab-err)'
+          : curSt.level === 'warn'
+            ? 'var(--ab-warn)'
+            : 'var(--ab-ok)'
+      return h(Card, {
+        title: '月预算护栏与熔断',
+        right: f.sw('budget.enabled'),
+        desc: '按已上报用量估算本月（或近 30 天）美元花费；到达预警线自动切到兜底便宜模型，到达硬阈值暂停记忆/日记等后台任务。',
+      },
+        curSt ? h(Row, { label: '当前消耗', hint: '按官方参考价（无官方价时按「用量」自定义单价换算）估算' },
+          h('span', { className: 'ab-small', style: { color: levelColor, fontWeight: 600 } }, levelText),
+          curSt.enabled ? h('span', { className: 'ab-small ab-muted', style: { marginLeft: 8 } },
+            '$' + Number(curSt.spentUSD || 0).toFixed(2) + ' / $' + Number(curSt.monthlyUSD || 0).toFixed(2) +
+            '（' + Number(curSt.pct || 0).toFixed(1) + '%）' +
+            (curSt.missingCalls ? ' · 另有 ' + curSt.missingCalls + ' 次无报价' : '')) : null) : null,
+        on ? h(Fragment, null,
+          h(Row, { label: '月预算上限（美元）', hint: '例如 100 美元；调高后如果回到安全线以下会自动解除熔断' },
+            f.num('budget.monthlyUSD', { min: 1, max: 100000, step: 1 }), h('span', { className: 'ab-muted' }, ' USD')),
+          h(Row, { label: '统计窗口', hint: '自然月按北京时间每月 1 号 0 点重置；近 30 天滚动窗口每天重算' },
+            h(Seg, { value: win, onChange: (v) => setDraft(setPath(draft, 'budget.window', v)), options: [{ value: 'calendar', label: '本自然月' }, { value: 'rolling30', label: '近 30 天' }] })),
+          h(Row, { label: '预警降级线 / 硬熔断线', hint: '百分比（%）：预警线切兜底模型，硬熔断线触发暂停保护' },
+            f.num('budget.warnPct', { min: 10, max: 99 }), h('span', { className: 'ab-muted' }, '% 预警 · '),
+            f.num('budget.hardPct', { min: 20, max: 100 }), h('span', { className: 'ab-muted' }, '% 硬熔断')),
+          h(Row, { label: '预警兜底模型', hint: '达到预警线后，私聊和群聊会话下一轮自动改用这个便宜模型' },
+            h(Select, {
+              value: fbVal, width: 260, options: fbOptions,
+              onChange: (v) => {
+                const [p, ...m] = v.split('::')
+                setDraft(setPath(setPath(draft, 'budget.fallbackModel.provider', v ? p : ''), 'budget.fallbackModel.model', v ? m.join('::') : ''))
+              },
+            }),
+            fbVal ? h(Seg, {
+              value: fb.reasoningEffort || 'low',
+              onChange: (v) => setDraft(setPath(draft, 'budget.fallbackModel.reasoningEffort', v)),
+              options: [{ value: 'low', label: '低' }, { value: 'high', label: '高' }, { value: 'max', label: '最高' }],
+            }) : null),
+          h(Row, { label: '硬阈值暂停后台任务', hint: '建议打开：超过硬熔断线后暂停记忆提炼/压缩、日记、目的引擎等后台模型调用（看图和测速保留）' }, f.sw('budget.pauseBackgroundAtHard')),
+          h(Row, { label: '硬阈值停止新对话回复', hint: '极度严格控费时打开：超过硬熔断线后不再触发新的 QQ 对话模型调用' }, f.sw('budget.blockChatAtHard')),
+          h(Row, { label: '私聊通知主人', hint: '同一周期到达预警线或硬熔断线时各给主人 QQ 发一次提醒' }, f.sw('budget.notifyOwner')),
+        ) : null,
+      )
+    }
+
+    function Model({ st, draft, setDraft, toast }) {
       const [list, setList] = useState(null)
       const [ping, setPing] = useState({})
       useEffect(() => { getCached('/models').then((r) => setList(r.list || [])) }, [])
@@ -2993,6 +3073,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
         ),
         h(ChatModels, { draft, setDraft, list }),
         h(CostCard, { draft, setDraft }),
+        h(BudgetCard, { st, draft, setDraft, list }),
         h(CompactionCard, { draft, setDraft }),
         h(Card, { title: '可用的模型', desc: '点「测速」会真的问一次模型（花一点点额度），看它回一句话要多久。' },
           list === null ? h(Empty, { icon: '⏳', text: '加载中…' }) : list.length === 0 ? h(Empty, { text: 'DSH 没有列出模型' }) :
@@ -10301,7 +10382,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       }[curTab.id] || Overview
       // 哪些标签有没保存的改动
       // group 键补上 files/forward：整理合并转发/发文件是聊天页的独立配置域，不补则改动不显示未保存标记
-      const TAB_KEYS = { character: ['personaLook'], connect: ['snowluma', 'botQQ'], access: ['ownerQQ', 'ownerName', 'ownerLevel', 'approvalNotify', 'approvalViaQQ', 'qqApi', 'longTasks', 'profilePerms', 'allow', 'subagentBackground'], group: ['group', 'merge', 'titleFilter', 'memberFilter', 'chat', 'files', 'forward'], model: ['model', 'chatModels'], voice: ['voice'], stickers: ['stickers'], imagegen: ['imageGen'], video: ['video', 'local'], diary: ['diary', 'qzoneSocial'], speakup: ['speakUp', 'ext'], autotelic: [], pet: [], mood: ['mood', 'memory'], song: ['song'], douyin: ['douyin'], heybox: ['heybox'], local: ['local'], browser: ['browser'], security: ['security', 'update'] }
+      const TAB_KEYS = { character: ['personaLook'], connect: ['snowluma', 'botQQ'], access: ['ownerQQ', 'ownerName', 'ownerLevel', 'approvalNotify', 'approvalViaQQ', 'qqApi', 'longTasks', 'profilePerms', 'allow', 'subagentBackground'], group: ['group', 'merge', 'titleFilter', 'memberFilter', 'chat', 'files', 'forward'], model: ['model', 'chatModels', 'cost', 'budget'], voice: ['voice'], stickers: ['stickers'], imagegen: ['imageGen'], video: ['video', 'local'], diary: ['diary', 'qzoneSocial'], speakup: ['speakUp', 'ext'], autotelic: [], pet: [], mood: ['mood', 'memory'], song: ['song'], douyin: ['douyin'], heybox: ['heybox'], local: ['local'], browser: ['browser'], security: ['security', 'update'] }
       const tabDirty = (id) => {
         if (!dirty) return false
         // 对基线（/panel/config 快照）比对，不对比 st.config——pulse 只更新展示，不代表草稿基线

@@ -34,14 +34,15 @@ import { normalizeSelection } from './chat/chat-model.js'
 import { grantOwner, moveWorkspace, realWorkspace } from './core/workspace-move.js'
 import { createLocal, fileOf, toImageBuffer } from './local/local.js'
 import { createGroupRoles } from './chat/group-roles.js'
-import { defaultModel, askModel, modelReasoning, modelVision, clearReasoningCache, clearVisionCache } from './core/llm.js'
+import { defaultModel, askModel, modelReasoning, modelVision, clearReasoningCache, clearVisionCache, setBudgetPauseCheck } from './core/llm.js'
 import { mimeOf } from './chat/inbound.js'
 import { createMediaAccess } from './core/media.js'
 import { buildFaceIndex } from './chat/faces.js'
 import { FACE_TABLE } from './chat/face-table.js'
 import { dataDir, ensureDir } from './core/store.js'
 import { createUsageFx } from './core/usage-fx.js'
-import { initUsage, usageReport, closeUsage } from './core/usage.js'
+import { initUsage, usageReport, closeUsage, setUsageListener } from './core/usage.js'
+import { createBudgetGuard } from './core/budget.js'
 import { createUpdateChecker, changelogSection, hostEnv, updatePlan, updateAttempts, runUpdateAttempts, linkInstallOf, resolveMirror, mirrorLabel, MIRROR_PRESETS, repoOf } from './core/update.js'
 import { parseCommand, runCommand, createMutes, commandList } from './chat/commands.js'
 import { isOwner, groupResponseMode } from './chat/access.js'
@@ -183,6 +184,7 @@ export function apply(ctx) {
   }
   let mods = null
   let bridge = null
+  let budgetGuard = null
   // 备份与云备份推送的任务状态声明在顶部：setConfig 里改云备份设置时要提前排定时器
   let backupJob = null // { running, done, total, error, result }
   let pushJob = null // { running, ok, error, result, at }
@@ -215,6 +217,8 @@ export function apply(ctx) {
     if (bridge && (before.bridge.dshTools !== cfg.bridge.dshTools || before.persona.current !== cfg.persona.current)) bridge.refresh()
     if (mods && (JSON.stringify(before.modules) !== JSON.stringify(cfg.modules) || before.safeMode !== cfg.safeMode)) mods.sync().catch(() => {})
     mods?.emit('config', cfg, before)
+    if (JSON.stringify(before.usage?.pricing) !== JSON.stringify(cfg.usage?.pricing)) initUsage(cfg.usage?.pricing)
+    budgetGuard?.syncConfig()
     if (JSON.stringify(before.backup?.remote) !== JSON.stringify(cfg.backup?.remote)) scheduleRemoteBackup()
     return cfg
   }
@@ -222,6 +226,30 @@ export function apply(ctx) {
   seedPersonas()
   // token 用量与花费（面板「概览」）：价格表可以在 config.usage.pricing 里覆盖
   initUsage(cfg.usage?.pricing)
+  const getUsageFx = createUsageFx()
+  let cachedFx = null
+  getUsageFx(false).then((q) => { cachedFx = q }).catch(() => {})
+  const budgetLog = logger.child('budget')
+  budgetGuard = createBudgetGuard({
+    getConfig,
+    getReport: (range, now) => usageReport({ range, now }),
+    getFx: () => cachedFx,
+    log: budgetLog,
+    onNotify: async (st) => {
+      const tag = st.level === 'hard' ? '【预算熔断】' : '【预算预警】'
+      const actions = []
+      if (st.degradeModel && st.fallbackModel) actions.push(`已切换兜底模型 ${st.fallbackModel.provider}/${st.fallbackModel.model}`)
+      if (st.pauseBackground) actions.push('已暂停非必要后台任务')
+      if (st.blockChat) actions.push('已暂停新对话回复')
+      const msg = `${tag}本月已估算花费 $${st.spentUSD.toFixed(2)} / $${st.monthlyUSD.toFixed(2)}（${st.pct.toFixed(0)}%），${actions.length ? actions.join('、') : '请注意控制用量'}。`
+      budgetLog.warn(msg)
+      if (hub && cfg.enabled && !cfg.debug && cfg.ownerQQ) {
+        await hub.sendText(`private:${cfg.ownerQQ}`, msg)
+      }
+    },
+  })
+  setUsageListener(() => budgetGuard.checkAndNotify())
+  setBudgetPauseCheck(() => budgetGuard.shouldPauseBackground())
 
   // ---------- 人格与规则：通过提示词变量注入到 Aurabot 的两个 preset ----------
   const variable = (n, fn) => ctx.effect(() => ctx.systemPrompt.variable(n, (...args) => captureSystemPrompt(n, cleanText(fn(...args)))), `aurabot: 变量 ${n}`)
@@ -507,6 +535,7 @@ export function apply(ctx) {
     // ACP 标记的模型兜底（chat.acpSanitize.modelFallback，默认关）要用它问一次宿主模型。
     // 走的是「不进会话」的既有封装 askModel，不占聊天会话、不计入她的上下文。
     askModel: (opts) => askModel(ctx, { cfg: getConfig(), ...opts }),
+    budgetGuard,
     buildTools: (where) => mods.buildTools(where),
     // 模块声明的能力（module.json capabilities）：子智能体委派这类要本机权限的能力靠它把关（一审 #177）
     capabilitiesOf: (id) => (typeof mods.capabilitiesOf === 'function' ? mods.capabilitiesOf(id) : []),
@@ -1380,6 +1409,8 @@ export function apply(ctx) {
     dangerGuard?.dispose()
     approvalRelay?.dispose()
     hub.dispose()
+    setUsageListener(null)
+    setBudgetPauseCheck(null)
     closeUsage()
     bridge.dispose()
     mods.dispose()
@@ -1422,6 +1453,7 @@ export function apply(ctx) {
       outbox: outbox.status(),
       snowluma: { ...inst, compat: snowluma.compat(), running, consented: await consented(running), owns: snowluma.ownsProcess, lastAttach: snowluma.lastAttach, downloadPage: DOWNLOAD_PAGE, webui: snowluma.webuiUrl() },
       stats: hub.stats(),
+      budget: budgetGuard.status(),
       // 模块关着时给个空壳，面板照常显示
       mood: moodSummary,
       stickers: { count: stickers.library().items.length },
@@ -1491,10 +1523,13 @@ export function apply(ctx) {
   // 会话压缩线：面板「模型」页读这个，看值有没有写进 patch、要不要重启 DSH
   route('/compaction', async () => ({ ok: compactionState.ok !== false, ...compactionState }))
   route('/state', async () => overview())
-  // token 用量与花费：今日 / 昨日 / 近 7 天 / 近 30 天，各带模块明细
-  // ?range=today|yesterday|7|30|all —— 面板点哪张指标卡就按哪个区间出明细
-  const getUsageFx = createUsageFx()
-  route('/usage', async (req) => ({ ok: true, fx: await getUsageFx(query(req).fx === 'refresh'), ...usageReport({ range: query(req).range || '7' }) }))
+  // token 用量与花费：今日 / 昨日 / 近 7 天 / 近 30 天 / 本月，各带模块明细
+  // ?range=today|yesterday|7|30|month|all —— 面板点哪张指标卡就按哪个区间出明细
+  route('/usage', async (req) => {
+    const fx = await getUsageFx(query(req).fx === 'refresh')
+    cachedFx = fx
+    return { ok: true, fx, budget: budgetGuard.status(), ...usageReport({ range: query(req).range || '7' }) }
+  })
 
   // JSON Pointer（RFC 6901）小工具：保存回执按 /voice/enabled 这类路径逐字段确认（方案 §2.2）。
   const pointerGet = (obj, pointer) => String(pointer || '').split('/').slice(1)

@@ -67,6 +67,18 @@ export const DEFAULTS = {
   // DeepSeek 峰谷省钱模式（默认关，现有行为不变）：打开后只把「不着急的后台模型调用」尽量挪到谷时，
   // 聊天回复/工具/审批/定时任务本身不变。offPeakHolidays 是中国法定节假日（北京时间日期 'YYYY-MM-DD'）。
   cost: { offPeak: false, offPeakHolidays: [] },
+  // 月预算护栏（默认关，现有行为不变）：按当自然月或近 30 天估算美元花费做预警降级与硬熔断。
+  budget: {
+    enabled: false,
+    monthlyUSD: 100,
+    window: 'calendar', // 'calendar' | 'rolling30'
+    warnPct: 80,
+    hardPct: 95,
+    fallbackModel: { provider: '', model: '', reasoningEffort: 'low' },
+    pauseBackgroundAtHard: true,
+    blockChatAtHard: false,
+    notifyOwner: true,
+  },
   update: { unstable: null, mirror: '' }, // 订阅不稳定版本（beta、rc）；mirror = 下载镜像前缀（空 = 直连 GitHub）
   snowluma: {
     dir: 'C:\\Aurabot\\snowluma', // 主人自己下载解压到这里（EULA 不允许自动部署）
@@ -614,6 +626,26 @@ export function normalize(raw) {
   c.cost.offPeak = bool(c.cost.offPeak, false)
   const rawHolidays = Array.isArray(c.cost.offPeakHolidays) ? c.cost.offPeakHolidays : String(c.cost.offPeakHolidays || '').split(/[\n,，;；\s]+/)
   c.cost.offPeakHolidays = [...new Set(rawHolidays.map(dateKey).filter(Boolean))].sort().slice(0, 60)
+  // 月预算护栏：默认关；阈值保证 hardPct > warnPct，避免预警和熔断倒挂。
+  if (!isObj(c.budget)) c.budget = {}
+  c.budget.enabled = bool(c.budget.enabled, false)
+  c.budget.monthlyUSD = Math.round(num(c.budget.monthlyUSD, 100, 1, 100000) * 100) / 100
+  c.budget.window = c.budget.window === 'rolling30' ? 'rolling30' : 'calendar'
+  c.budget.warnPct = Math.round(num(c.budget.warnPct, 80, 10, 99))
+  c.budget.hardPct = Math.round(num(c.budget.hardPct, 95, 20, 100))
+  if (c.budget.hardPct <= c.budget.warnPct) c.budget.hardPct = Math.min(100, c.budget.warnPct + 1)
+  {
+    const fb = isObj(c.budget.fallbackModel) ? c.budget.fallbackModel : {}
+    const fbProvider = typeof fb.provider === 'string' ? fb.provider.trim().slice(0, 120) : ''
+    const fbModel = typeof fb.model === 'string' ? fb.model.trim().slice(0, 200) : ''
+    const fbEffort = ['', 'low', 'high', 'max'].includes(fb.reasoningEffort) ? fb.reasoningEffort : 'low'
+    c.budget.fallbackModel = fbProvider && fbModel
+      ? { provider: fbProvider, model: fbModel, reasoningEffort: fbEffort }
+      : { provider: '', model: '', reasoningEffort: 'low' }
+  }
+  c.budget.pauseBackgroundAtHard = bool(c.budget.pauseBackgroundAtHard, true)
+  c.budget.blockChatAtHard = bool(c.budget.blockChatAtHard, false)
+  c.budget.notifyOwner = bool(c.budget.notifyOwner, true)
   c.update = { unstable: typeof c.update?.unstable === 'boolean' ? c.update.unstable : null, mirror: String(c.update?.mirror || '').trim().slice(0, 300) }
   c.files.enabled = bool(c.files.enabled, true)
   c.files.maxMB = num(c.files.maxMB, 50, 1, BIG)

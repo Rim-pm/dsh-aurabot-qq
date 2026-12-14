@@ -3,6 +3,10 @@
 import { randomUUID } from 'node:crypto'
 import { cleanText } from './text.js'
 import { recordUsage, moduleLabel } from './usage.js'
+import { BUDGET_PAUSED } from './budget.js'
+
+let budgetPauseCheck = null
+export function setBudgetPauseCheck(fn) { budgetPauseCheck = typeof fn === 'function' ? fn : null }
 
 export function defaultModel(dsh, cfg) {
   if (cfg?.model?.provider && cfg?.model?.model) return { provider: cfg.model.provider, model: cfg.model.model }
@@ -226,6 +230,9 @@ async function runStream (llm, params, onUsage) {
  * @returns {Promise<string>}
  */
 export async function askModel (dsh, o) {
+  if (!o?.allowDuringBudgetPause && o?.module !== 'model-ping' && budgetPauseCheck && budgetPauseCheck()) {
+    throw Object.assign(new Error('已触发月预算熔断，暂停非必要后台任务'), { code: BUDGET_PAUSED })
+  }
   const llm = dsh.llm || dsh.get('llm')
   if (!llm || typeof llm.stream !== 'function') throw new Error('宿主没有 llm 服务')
   // o.model 指定了就用它（后台小任务可以单独挑便宜 / 能看图的模型），否则：

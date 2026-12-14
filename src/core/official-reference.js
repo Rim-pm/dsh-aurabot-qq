@@ -1,13 +1,20 @@
 // Standard public API prices, USD per million tokens. Offline reference, not a reseller invoice.
 import { beijingDayKey, isPeak } from './offpeak.js'
-export const REFERENCE_DATE = '2026-11-21'
+export const REFERENCE_DATE = '2026-12-14'
 // Order: uncached input, output, cache read, explicit cache write (only if published).
-// https://platform.minimax.io/docs/guides/pricing-paygo and https://docs.z.ai/guides/overview/pricing
+// https://platform.minimax.io/docs/guides/pricing-paygo , https://docs.z.ai/guides/overview/pricing , https://ai.google.dev/gemini-api/docs/pricing
 const fixed = new Map([
   ['minimax-m3.1-flash', [0.15, 0.60, 0.015]],
   ['glm-5.3-flash', [0.15, 0.50, 0.03, 0]],
   ['glm-5.3-flashx', [0.37, 1.25, 0.075, 0]],
   ['glm-5.3', [1.40, 4.40, 0.26, 0]],
+  ['gemini-2.5-flash-lite', [0.10, 0.40, 0.01]],
+  ['gemini-2.5-flash', [0.30, 2.50, 0.03]],
+  ['gemini-3.1-flash-lite', [0.25, 1.50, 0.025]],
+  ['gemini-3.5-flash-lite', [0.30, 2.50, 0.03]],
+  ['gemini-4-hydrogen', [1.50, 7.50, 0.075]],
+  ['gemini-4-neon', [3.00, 15.00, 0.15]],
+  ['gemini-4-carbon', [4.00, 20.00, 0.20]],
 ])
 // Weekends are handled by isPeak; these are the published 2026 weekday closures.
 const holidays = ['01-01','01-02','02-16','02-17','02-18','02-19','02-20','02-23','04-06','05-01','05-04','05-05','06-19','09-25','10-01','10-02','10-05','10-06','10-07'].map(d => '2026-' + d)
