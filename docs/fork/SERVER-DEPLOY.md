@@ -205,6 +205,12 @@
    ```
    > 设 `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` 可跳过几百 MB 的 CUDA GPU 二进制下载，仅保留 Linux CPU 运行时。
 
+5. **海外模型 API 定向接入（以 Google AI Studio + Cloudflare Worker 自定义域为例）**：
+   - 国内服务器直连 `generativelanguage.googleapis.com` 与 `*.workers.dev` 均会超时；**严禁**为省事在宿主机开启全局代理或 Tailscale Exit Node（否则 Docker 里的 QQ / SnowLuma 也会走海外 IP 触发异地风控），应仅针对模型 `baseURL` 做定向中转。
+   - 推荐将轻量 Cloudflare Worker 绑定到自有子域名 `https://<custom-domain>/<secret-prefix>/...`（Worker 内剥离 `cf-*` / `x-forwarded-*` 等来源头，建议配 `SECRET_PREFIX` Secret 防公网扫描并开启 Smart Placement）。
+   - `GEMINI_API_KEY` 写入 `~/.dsh/.env`（`chmod 600`）；在 `~/.dsh/profiles/web/cordis.patch.yml`（`chmod 600`）中注册 `gemini` 提供方时，**务必使用原生 `api: google-generative-ai` 与 `baseURL: https://<custom-domain>/<secret-prefix>/v1beta`**（不要用 `openai-completions`，否则 DSH 默认附带的 `store` 字段会被 Google 拒收，详见 [PITFALLS.md](PITFALLS.md)）。
+   - 修改后先执行 `dsh --profile web --dump-config >/dev/null` 静默校验配置，再重启 `rimbot-dsh.service` 并通过面板「模型 → 测速」（`/aurabot/api/model/ping`）验证连通性与记账。
+
 ---
 
 ## 六、日常运维与聚合 SSH 隧道
@@ -478,4 +484,4 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
 - **反向代理信任配置**：通过 `tailscale serve`（本机回环 `127.0.0.1` 反代）暴露 RimBot 时，在面板将 `security.trustedProxy` 设为 `127.0.0.1, ::1`，让 `mobile-console` 从 `X-Forwarded-For` 提取客户端真实 Tailscale IP（用于识别 `viewerNodeId` /「本机」标识及按 IP 独立限流）。
 - **日常运维与换机备份**：
   - 排查命令：`systemctl --user status ts-topo.service`、`sudo systemctl status derper.service`、`tailscale serve status`。
-  - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码与设备别名）。
+  - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `~/.dsh/.env`、`~/.dsh/profiles/web/cordis.patch.yml`、`/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码与设备别名）。

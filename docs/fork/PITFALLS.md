@@ -66,3 +66,10 @@
 - **原因**：`src/core/compaction-tune.js` 在插件启动和保存配置时直接原地改写包根目录下的已跟踪文件 `cordis.patch.yml`。
 - **解决**：更新 `scripts/lib/deploy.mjs`，在 `buildRemoteDeployScript()` 与 `buildRemoteStatusScript()` 检查工作区干净度时排除 `cordis.patch.yml`，切分支前先 `git checkout -- cordis.patch.yml` 清理，待服务重启后再由 `compaction-tune.js` 按 `config.json` 自动写回当前阈值。
 - **涉及文件/命令**：`scripts/lib/deploy.mjs`、`test/deploy-script.test.js`、`src/core/compaction-tune.js`。
+
+## 2026-12-14 国内服务器接入 Gemini 时 `openai-completions` 报 `Unknown name "store"`
+
+- **现象**：国内服务器直连 `generativelanguage.googleapis.com` 与 `*.workers.dev` 均超时；通过绑定自有子域的 Cloudflare Worker 转发后，直接 `curl` 调 `/v1beta/openai/chat/completions` 返回 `200`，但经 DSH `api: openai-completions` 调用 `/aurabot/api/model/ping` 报 `400 INVALID_ARGUMENT: Invalid JSON payload received. Unknown name "store": Cannot find field.`。
+- **原因**：`@deepseek-ai/dsh-llm-pi-ai` 的 `openai-completions` 驱动默认携带 OpenAI 专有字段 `store`，Google OpenAI 兼容层不接受该字段；同时 `@deepseek-ai/dsh-llm-pi-ai` 已原生内置 `google-generative-ai`（`@google/genai`），当配置自定义 `baseURL` 时其 `pi-ai` 适配层显式设 `apiVersion: ""`，要求 `baseURL` 本身带 `/v1beta`。
+- **解决**：将服务器 `~/.dsh/profiles/web/cordis.patch.yml` 中的 `gemini` 提供方改为 `api: google-generative-ai`、`baseURL: https://<custom-domain>/<secret-prefix>/v1beta`（去掉 `/openai`，Key 仍走 `~/.dsh/.env` 的 `GEMINI_API_KEY`，权限 `600`），重启 `rimbot-dsh.service` 后原生思考签名、识图与官方美元参考价记账均恢复正常。
+- **涉及文件/命令**：服务器 `~/.dsh/profiles/web/cordis.patch.yml`、`~/.dsh/.env`；`dsh --profile web --dump-config >/dev/null`、面板「模型 → 测速」（`/aurabot/api/model/ping`）。
