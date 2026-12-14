@@ -9,10 +9,13 @@ let state = null
 let pricing = DEFAULT_PRICING
 let timer = null
 let writeFailed = false
+let usageListener = null
 const indexed = new Map()
 const file = () => dataDir('usage.json')
 const count = v => Number.isSafeInteger(v) && v >= 0 ? v : 0
 const dayKey = at => beijingDayKey(at)
+
+export function setUsageListener(fn) { usageListener = typeof fn === 'function' ? fn : null }
 
 // Explicit provider + exact model only. A reseller model name does not establish its tariff.
 export function priceOf(model, at = Date.now(), p = pricing, provider = '') {
@@ -158,7 +161,7 @@ export function flushUsage() {
   if (!state) return
   try { writeJson(file(), state); writeFailed = false } catch { writeFailed = true }
 }
-export function closeUsage() { flushUsage(); state = null; indexed.clear() }
+export function closeUsage() { flushUsage(); state = null; indexed.clear(); usageListener = null }
 function saveSoon() {
   if (timer) return
   timer = setTimeout(flushUsage, 1500)
@@ -205,6 +208,7 @@ export function recordUsage({ module = '其他后台任务', task = '', chat = '
   if (id) indexed.set(id, row)
   prune()
   saveSoon()
+  if (usageListener) { try { usageListener(row) } catch {} }
   return row
 }
 
@@ -254,8 +258,9 @@ export function usageReport({ now = Date.now(), range = '7' } = {}) {
   prune(now)
   const all = Object.values(state?.days || {}).flat().filter(r => r.at <= now)
   const startToday = Date.parse(dayKey(now) + 'T00:00:00+08:00')
+  const startMonth = Date.parse(dayKey(now).slice(0, 7) + '-01T00:00:00+08:00')
   const bounds = { today: [startToday, now], yesterday: [startToday - DAY_MS, startToday - 1],
-    '7': [startToday - 6 * DAY_MS, now], '30': [startToday - 29 * DAY_MS, now], all: [0, now] }
+    '7': [startToday - 6 * DAY_MS, now], '30': [startToday - 29 * DAY_MS, now], month: [startMonth, now], all: [0, now] }
   const pick = Object.hasOwn(bounds, String(range)) ? String(range) : '7'
   const rowsFor = key => all.filter(r => r.at >= bounds[key][0] && r.at <= bounds[key][1])
   const rows = rowsFor(pick)
@@ -263,7 +268,7 @@ export function usageReport({ now = Date.now(), range = '7' } = {}) {
     referenceDate: REFERENCE_DATE, currency: pricing.currency || '元', days: KEEP_DAYS, range: pick, startedAt: state?.startedAt,
     firstRecordAt: all.length ? all.reduce((n,r) => Math.min(n,r.at), Infinity) : null,
     writeFailed,
-    ranges: Object.fromEntries([['today','today'],['yesterday','yesterday'],['last7','7'],['last30','30'],['all','all']].map(([label,key]) => [label,totalsOf(rowsFor(key))])),
+    ranges: Object.fromEntries([['today','today'],['yesterday','yesterday'],['last7','7'],['last30','30'],['month','month'],['all','all']].map(([label,key]) => [label,totalsOf(rowsFor(key))])),
     current: { ...totalsOf(rows),
       byChat: groupBy(rows.filter(r => /^(group|private):/.test(r.chat || '')), r => r.chat),
       background: totalsOf(rows.filter(r => !/^(group|private):/.test(r.chat || ''))),

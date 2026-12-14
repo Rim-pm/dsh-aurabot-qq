@@ -11,4 +11,7 @@ test('官方标准价：按每次请求选档，仅接受完整模型名', () =>
  assert.equal(cost('deepseek-v4.1-flash'),0.30)
  assert.equal(cost('deepseek-v4.1-flash',{at:Date.parse('2026-10-01T10:00:00+08:00')}),0.15)
  assert.equal(cost('gemini-3.8-flash'),0.75); assert.equal(cost('gemini-3.8-flash',{at:Date.UTC(2027,0,1)}),1.50)
+ assert.equal(cost('gemini-3.5-flash-lite'),0.30); assert.equal(cost('gemini-3.5-flash-lite',{in:0,out:1e6}),2.50)
+ assert.equal(cost('gemini-3.1-flash-lite'),0.25); assert.equal(cost('gemini-2.5-flash-lite'),0.10)
+ assert.equal(cost('gemini-4-hydrogen'),1.50); assert.equal(cost('gemini-4-neon'),3.00); assert.equal(cost('gemini-4-carbon'),4.00)
 })
