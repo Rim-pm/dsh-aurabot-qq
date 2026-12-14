@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { redact } from './redact.js'
 import { assertPublicUrl } from './net.js'
+import { preflightV2 } from './v2-preflight.js'
 
 const STAGE = { alpha: 1, beta: 2, rc: 3 }
 const PLATFORM_LABEL = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
@@ -279,7 +280,7 @@ export async function downloadV2(plan, profileDir, report, fetchImpl = fetch) {
 }
 
 // 所有宿主都使用当前 DSH CLI。仅本次安装跳过依赖生命周期脚本，不修改全局构建授权。
-export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {}, prepare = downloadV2, wait = delay }) {
+export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {}, prepare = downloadV2, wait = delay, preflight = preflightV2 }) {
   if (linkInstallOf({ profileDir, packageName: pkg.name }) || process.env.AURABOT_DEV === '1') {
     return { ok: false, message: '当前为本地链接或开发模式，已保留源码，请在正式安装的 V1 中升级。' }
   }
@@ -294,6 +295,10 @@ export async function installV2({ plan, pkg, manager, profileDir, runCli, report
       return { ok: false, message: '当前 DSH 配置中没有可替换的 V1 安装，请检查插件管理。' }
     }
   }
+  // V2 起不来时 V1 已被替换，用户没有面板可用，所以先按 V2 的启动规则检查数据目录。
+  report({ phase: 'check' })
+  const ready = await preflight()
+  if (!ready.ok) return ready
   const file = await retryStep(() => prepare(plan, profileDir, report), report, wait)
   const args = plan.args.map((arg) => arg === plan.installUrl ? file : arg)
   try {
