@@ -1,7 +1,7 @@
 # 手机端组网拓扑可视化（方案 A · 同心星轨雷达）定稿设计
 
 > 日期：2026-12-14
-> 状态：定稿（阶段 1a RimBot 代理、阶段 1b 服务器 `/opt/ts-topo` 与阶段 2/3 App 侧 `RimBotAppStart v0.10.0` 均已落地，进入真机体验观察阶段）
+> 状态：定稿（阶段 1a–4 全链路已落地：RimBot 代理、`mobile-console` 透传单测、Cloudflare Worker `/health` 与服务器 `/opt/ts-topo` 双层实测通过，`RimBotAppStart v0.11.0` 已发布出包）
 > 关联：[MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)、[MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md)、[SERVER-DEPLOY.md](SERVER-DEPLOY.md)、[INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md)
 
 ---
@@ -216,4 +216,4 @@
 | **阶段 1b** | 服务器 `ts-topo` | 升级服务器 `/opt/ts-topo/server.mjs` 提供上述 3 条 JSON 接口与 `x-viewer-ip` 识别（含 `single` 模式 `id` / `targetId` 兼容） | ✅ 已上线 |
 | **阶段 2** | `RimBotAppStart` 仓 | 整合「记忆 + 表达」Tab 顶部分段；新增「组网」Tab（`hub` 图标、双通道客户端、星轨 SVG + 上滑吸顶折叠、声呐波纹测速、分组列表、`BottomSheet` 详情/脱敏/别名撤销） | ✅ 已完成（v0.10.0） |
 | **阶段 3** | `RimBotAppStart` 仓 | 横屏/全屏星盘手势缩放与双节点路由高亮；四套配色对比度、`useReduceMotion` 与断网兜底 | ✅ 已完成（v0.10.0，真机体验待反馈） |
-| **阶段 4** | 跨端协同（中枢外联） | RimBot 契约修订与 `mobile-console` 透明代理透传回归单测完成；待服务器 Worker `/health` + `/opt/ts-topo/egress.json` 部署，以及 `RimBotAppStart`（v0.10.1+ 模块化架构）按交接单接入「中枢外联」分段 | 🚧 契约与代理单测完成，待部署与 App 接入 |
+| **阶段 4** | 跨端协同（中枢外联） | RimBot 契约修订与 `mobile-console` 透传回归单测完成（`4635c4e7`）；Cloudflare Worker `/health` 与服务器 `/opt/ts-topo/egress.json` 上线并通过双层实测；`RimBotAppStart v0.11.0` 已接入「中枢外联 · N」分段并出包 | ✅ 已完成（Worker + `/opt/ts-topo` 上线实测，App v0.11.0 已发布） |
