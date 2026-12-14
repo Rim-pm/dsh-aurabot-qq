@@ -310,3 +310,132 @@ test('拒绝包含控制字符的 targetId / id / alias', async (t) => {
   }
   assert.equal(called, 0)
 })
+
+test('透传中枢外联探针 egress / egressResults 且支持 egress:* 单条测速并失效缓存', async (t) => {
+  let topoCount = 0
+  const pingBodies = []
+  const egressFixtures = [
+    {
+      id: 'egress:gemini-cf',
+      label: 'Gemini 中转',
+      provider: 'Cloudflare Worker',
+      status: 'ok',
+      rttMs: 68,
+      colo: 'HKG',
+      httpStatus: 200,
+      checkedAt: 1_700_000_000_000,
+      error: null,
+    },
+    {
+      id: 'egress:backup-idle',
+      label: '备用出口',
+      provider: 'Cloudflare Worker',
+      status: 'idle',
+      rttMs: null,
+      colo: null,
+      httpStatus: null,
+      checkedAt: null,
+      error: null,
+    },
+    {
+      id: 'egress:edge-degraded',
+      label: '网关降级',
+      provider: 'Cloudflare Worker',
+      status: 'degraded',
+      rttMs: 312,
+      colo: 'SIN',
+      httpStatus: 502,
+      checkedAt: 1_700_000_000_100,
+      error: 'HTTP 502',
+    },
+    {
+      id: 'egress:edge-down',
+      label: '不可达通道',
+      provider: 'Cloudflare Worker',
+      status: 'unreachable',
+      rttMs: null,
+      colo: null,
+      httpStatus: null,
+      checkedAt: 1_700_000_000_200,
+      error: '连接超时',
+    },
+  ]
+
+  const env = makeEnv(t, {
+    tsTopoUrl: 'http://127.0.0.1:18445',
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/api/topology')) {
+        topoCount++
+        return new Response(JSON.stringify({
+          ok: true,
+          ts: 1_700_000_000_000 + topoCount,
+          viewerNodeId: 'n1',
+          hub: { id: 'hub', hostName: 'srv', alias: '中枢', tailscaleIp: '100.64.0.1', online: true },
+          summary: { total: 1, online: 1, direct: 1, relay: 0, offline: 0 },
+          peers: [],
+          egress: egressFixtures,
+        }), { status: 200 })
+      }
+      const body = JSON.parse(init.body)
+      pingBodies.push(body)
+      if (body.mode === 'all') {
+        return new Response(JSON.stringify({
+          ok: true,
+          ts: 1_700_000_001_000,
+          results: [{ id: 'n1', linkTier: 'p2p', relayLabel: null, via: '1.2.3.4:41641', rttMs: 16, ok: true }],
+          egressResults: [egressFixtures[0]],
+        }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        ok: true,
+        ts: 1_700_000_002_000,
+        results: [],
+        egressResults: [{ ...egressFixtures[0], rttMs: 54 }],
+      }), { status: 200 })
+    },
+  })
+
+  const topo1 = await env.call('/network/topology')
+  assert.equal(topo1.ok, true)
+  assert.equal(topoCount, 1)
+  assert.deepEqual(topo1.egress, egressFixtures)
+
+  // 命中 2 秒缓震缓存
+  const topoCached = await env.call('/network/topology')
+  assert.equal(topoCount, 1)
+  assert.deepEqual(topoCached.egress, egressFixtures)
+
+  // mode: all 透传 results 与 egressResults
+  const pingAll = await env.call('/network/ping', { method: 'POST', body: { mode: 'all' } })
+  assert.equal(pingAll.ok, true)
+  assert.equal(pingAll.results.length, 1)
+  assert.deepEqual(pingAll.egressResults, [egressFixtures[0]])
+
+  // single 模式使用 targetId 与 id 别名均可测 egress:*
+  const pingSingleTarget = await env.call('/network/ping', {
+    method: 'POST',
+    body: { mode: 'single', targetId: 'egress:gemini-cf' },
+  })
+  assert.equal(pingSingleTarget.ok, true)
+  assert.deepEqual(pingSingleTarget.results, [])
+  assert.equal(pingSingleTarget.egressResults[0].rttMs, 54)
+
+  const pingSingleAlias = await env.call('/network/ping', {
+    method: 'POST',
+    body: { mode: 'single', id: 'egress:gemini-cf' },
+  })
+  assert.equal(pingSingleAlias.ok, true)
+  assert.deepEqual(pingSingleAlias.results, [])
+  assert.equal(pingSingleAlias.egressResults[0].id, 'egress:gemini-cf')
+
+  assert.deepEqual(pingBodies, [
+    { mode: 'all' },
+    { mode: 'single', targetId: 'egress:gemini-cf' },
+    { mode: 'single', targetId: 'egress:gemini-cf' },
+  ])
+
+  // ping 成功后已失效 topology 缓存
+  const topoAfterPing = await env.call('/network/topology')
+  assert.equal(topoCount, 2)
+  assert.equal(topoAfterPing.egress.length, 4)
+})

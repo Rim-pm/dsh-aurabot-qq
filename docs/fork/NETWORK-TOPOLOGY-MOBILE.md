@@ -64,6 +64,7 @@
 3. **下半屏设备分组列表**（去卡片化 V5 排版）：
    - **本机与中枢**：置顶高亮当前手机与服务器中枢。
    - **在线设备**：展示中文别名、设备类型图标、链路标签（直连 / UDP 中继 / 私有 DERP / 官方 DERP）、等宽数字 RTT（未测过显示 `——`，不用 `0` 冒充），右侧带独立小 `Ping` 按钮。
+   - **中枢外联**（可选分段，位于在线设备下方、离线设备折叠栏上方）：仅当服务端返回非空 `egress` 数组时渲染；**不进星轨轨道、不占吸顶条、不做独立详情抽屉**。复用 `cloud` 图标、6dp 状态圆点 `Pill`（`正常` / `异常` / `不可达` / `未测` / `未知`）、次行展示 `中枢 → <provider>`（命中 `colo` 时拼 `· 经 <colo>`，异常时拼脱敏 `error`）、右侧等宽数字延迟（`null` 显示 `——`）与单条 `Ping` 按钮。
    - **离线设备**：默认折叠沉底，展开后仅显示最后在线时间。
 
 ### 3. 四项核心交互
@@ -143,14 +144,35 @@
       "rxBytes": 12451840,
       "txBytes": 9830400
     }
+  ],
+  "egress": [                     // 可选：中枢外联探测列表；未配置或老服务端省略/为 []
+    {
+      "id": "egress:gemini-cf",   // 固定格式 ^egress:[a-z0-9-]{1,32}$
+      "label": "Gemini 中转",
+      "provider": "Cloudflare Worker",
+      "status": "ok",             // idle | ok | degraded | unreachable
+      "rttMs": 68,                // idle / unreachable 时为 null，绝不用 0 冒充
+      "colo": "HKG",              // CF 边缘机房代码，未知为 null
+      "httpStatus": 200,          // 未收到 HTTP 响应时为 null
+      "checkedAt": 1797173880000, // 尚未探测时为 null
+      "error": null               // 脱敏简短说明，不得包含域名、路径或密钥
+    }
   ]
 }
 ```
 
+- **`egress` 字段约束与安全边界**：
+  - `id` 强制前缀 `egress:`（`^egress:[a-z0-9-]{1,32}$`），与 Tailscale 节点 ID 隔离。
+  - `status` 四分法：`idle`（服务刚启动尚未测过，`rttMs: null`）、`ok`（HTTP 2xx）、`degraded`（HTTP 非 2xx，附 `httpStatus` 与脱敏 `error`）、`unreachable`（DNS / TCP / TLS 失败或超时，`rttMs: null`）。
+  - 探测目标 URL、自定义域名与路径前缀**仅保存在服务器本地**，接口载荷绝不下发 `url`、域名或敏感路径。
+
 ### 2. `POST /network/ping`（限流 10 次/分/IP）
 
-- 请求体：`{ "mode": "single" | "all", "targetId"?: "<node-id>", "id"?: "<node-id>" }`（`mode` 缺省为 `"single"`；为 `"single"` 时 `targetId` 必填，服务端与代理兼容接收 `id` 别名以适配 `RimBotAppStart v0.10.0`）。
-- 成功响应：`{ "ok": true, "ts": 1797173890000, "results": [{ "id": "node-phone", "linkTier": "p2p", "via": "112.x.x.45:41641", "rttMs": 16, "ok": true }] }`；成功后失效服务端 2 秒 topology 缓存。
+- 请求体：`{ "mode": "single" | "all", "targetId"?: "<node-id>", "id"?: "<node-id>" }`（`mode` 缺省为 `"single"`；为 `"single"` 时 `targetId` 必填，服务端与代理兼容接收 `id` 别名以适配 `RimBotAppStart v0.10.0+`）。
+- 成功响应：
+  - `mode: "all"`：服务端**并发**执行全网 `tailscale ping` 与全部 `egress` 探针探测，返回 `{ "ok": true, "ts": 1797173890000, "results": [{ "id": "node-phone", "linkTier": "p2p", "via": "112.x.x.45:41641", "rttMs": 16, "ok": true }], "egressResults": [{ "id": "egress:gemini-cf", "label": "Gemini 中转", "provider": "Cloudflare Worker", "status": "ok", "rttMs": 68, "colo": "HKG", "httpStatus": 200, "checkedAt": 1797173890000, "error": null }] }`；`egressResults` 在未配置外联时可省略或为 `[]`。
+  - `mode: "single"` 且 `targetId` 命中服务器 `egress:*` 白名单：**仅探测该外联探针**（不触发 Tailscale ping），返回 `{ "ok": true, "ts": 1797173890000, "results": [], "egressResults": [item] }`；未命中 `egress:*` 时按原逻辑测 Tailscale 节点（`egressResults` 可省略或为 `[]`）。
+  - 成功后失效服务端 2 秒 topology 缓存。
 
 ### 3. `POST /network/alias`（限流 20 次/分/IP）
 
@@ -177,7 +199,12 @@
 3. **`POST /api/alias`**：
    - 接收 `{ id, alias }`，校验 `id` 合法且 `alias`（trim 后）≤ 40 字符，原子写回 `/opt/ts-topo/aliases.json`（先写临时文件再 `rename`），并返回 `{ ok: true, id, alias, prevAlias }` 供 App 5 秒撤销。
 4. **`:8445` 直连兜底一致性**：
-   - `/api/topology`、`/api/ping`、`/api/alias` 在 `:8445`（`tailscale0` 内网 HTTPS）下直接向 App 开放同一套 JSON 契约；当 `mobile-console` 不可达时 App 无缝降级直连该组路径。
+   - `/api/topology`、`/api/ping`、`/api/alias` 在 `:8445`（`tailscale0` 内网 HTTPS）下直接向 App 开放同一套 JSON 契约（含可选 `egress` / `egressResults`）；当 `mobile-console` 不可达时 App 无缝降级直连该组路径。
+5. **中枢外联探针（`/opt/ts-topo/egress.json`，可选）**：
+   - 本地配置文件 `/opt/ts-topo/egress.json`（`chmod 600`，不入仓）存放 `[{ id, label, provider, url, method, timeoutMs }]`；文件不存在或为空数组时 `GET /api/topology` 返回 `egress: []`，兼容老端与零配置场景。
+   - **零 SSRF 白名单**：`POST /api/ping` 只接受已配置在 `egress.json` 中的 `egress:*` ID，严禁接收外部传入 URL。
+   - **轻量 HTTPS 探测与状态映射**：单条固定 `4000ms` 超时（`redirect: 'manual'` / `cache: 'no-store'`）；`colo` 优先读取响应 JSON 中的 `colo` 字段，其次从响应头 `cf-ray` 末尾 `-XXX` 提取；2xx 映射为 `ok`，非 2xx 映射为 `degraded`，网络错或超时映射为 `unreachable`（`rttMs: null`），异常 `error` 仅保留脱敏短语。
+   - **闲置 0 请求**：外联状态缓存在内存（启动初态为 `idle`、`rttMs: null`），仅在用户手动触发 `POST /api/ping` 时刷新，`GET /api/topology` 只读内存缓存，绝不后台定时请求外部域名。
 
 ---
 
@@ -189,3 +216,4 @@
 | **阶段 1b** | 服务器 `ts-topo` | 升级服务器 `/opt/ts-topo/server.mjs` 提供上述 3 条 JSON 接口与 `x-viewer-ip` 识别（含 `single` 模式 `id` / `targetId` 兼容） | ✅ 已上线 |
 | **阶段 2** | `RimBotAppStart` 仓 | 整合「记忆 + 表达」Tab 顶部分段；新增「组网」Tab（`hub` 图标、双通道客户端、星轨 SVG + 上滑吸顶折叠、声呐波纹测速、分组列表、`BottomSheet` 详情/脱敏/别名撤销） | ✅ 已完成（v0.10.0） |
 | **阶段 3** | `RimBotAppStart` 仓 | 横屏/全屏星盘手势缩放与双节点路由高亮；四套配色对比度、`useReduceMotion` 与断网兜底 | ✅ 已完成（v0.10.0，真机体验待反馈） |
+| **阶段 4** | 跨端协同（中枢外联） | RimBot 契约修订与 `mobile-console` 透明代理透传回归单测完成；待服务器 Worker `/health` + `/opt/ts-topo/egress.json` 部署，以及 `RimBotAppStart`（v0.10.1+ 模块化架构）按交接单接入「中枢外联」分段 | 🚧 契约与代理单测完成，待部署与 App 接入 |

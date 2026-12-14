@@ -207,7 +207,7 @@
 
 5. **海外模型 API 定向接入（以 Google AI Studio + Cloudflare Worker 自定义域为例）**：
    - 国内服务器直连 `generativelanguage.googleapis.com` 与 `*.workers.dev` 均会超时；**严禁**为省事在宿主机开启全局代理或 Tailscale Exit Node（否则 Docker 里的 QQ / SnowLuma 也会走海外 IP 触发异地风控），应仅针对模型 `baseURL` 做定向中转。
-   - 推荐将轻量 Cloudflare Worker 绑定到自有子域名 `https://<custom-domain>/<secret-prefix>/...`（Worker 内剥离 `cf-*` / `x-forwarded-*` 等来源头，建议配 `SECRET_PREFIX` Secret 防公网扫描并开启 Smart Placement）。
+   - 推荐将轻量 Cloudflare Worker 绑定到自有子域名 `https://<custom-domain>/<secret-prefix>/...`（Worker 内剥离 `cf-*` / `x-forwarded-*` 等来源头，建议配 `SECRET_PREFIX` Secret 防公网扫描并开启 Smart Placement）。建议在 Worker 转发 Google 之前拦截 `GET`/`HEAD /<secret-prefix>/health`，直接回 `200`（`Cache-Control: no-store`，载荷 `{ ok: true, colo: request.cf?.colo ?? null, ts }`），供组网大屏 `ts-topo` 做 0 token 的外联延迟探测。
    - `GEMINI_API_KEY` 写入 `~/.dsh/.env`（`chmod 600`）；在 `~/.dsh/profiles/web/cordis.patch.yml`（`chmod 600`）中注册 `gemini` 提供方时，**务必使用原生 `api: google-generative-ai` 与 `baseURL: https://<custom-domain>/<secret-prefix>/v1beta`**（不要用 `openai-completions`，否则 DSH 默认附带的 `store` 字段会被 Google 拒收，详见 [PITFALLS.md](PITFALLS.md)）。
    - 修改后先执行 `dsh --profile web --dump-config >/dev/null` 静默校验配置，再重启 `rimbot-dsh.service` 并通过面板「模型 → 测速」（`/aurabot/api/model/ping`）验证连通性与记账。
 
@@ -474,7 +474,7 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
 
 ### 4. 轻量拓扑监控大屏（`/opt/ts-topo` + `ts-topo.service`）
 
-- **部署形态**：独立放在 `/opt/ts-topo`（不进入 `/opt/rimbot/app`，**不参与 `npm run deploy`**），零外部 npm 依赖，纯 Node.js ESM 后端（`/opt/ts-topo/server.mjs`）+ 单文件 HTML/SVG 前端（`/opt/ts-topo/public/index.html`），设备中文别名落盘 `/opt/ts-topo/aliases.json`。
+- **部署形态**：独立放在 `/opt/ts-topo`（不进入 `/opt/rimbot/app`，**不参与 `npm run deploy`**），零外部 npm 依赖，纯 Node.js ESM 后端（`/opt/ts-topo/server.mjs`）+ 单文件 HTML/SVG 前端（`/opt/ts-topo/public/index.html`），设备中文别名落盘 `/opt/ts-topo/aliases.json`；可选的中枢外联探针配置落盘 `/opt/ts-topo/egress.json`（`chmod 600`，仅服务器本地保存、严禁入仓，向组网接口输出脱敏的 `egress` 延迟与 CF 机房代码，契约见 [NETWORK-TOPOLOGY-MOBILE.md](NETWORK-TOPOLOGY-MOBILE.md)）。
 - **资源边界**：仅监听 `127.0.0.1:18445`，由用户级 `~/.config/systemd/user/ts-topo.service` 托管（`MemoryMax=64M`），仅在页面打开时按需调用 `tailscale status --json` 与 `tailscale ping`，无人打开时不轮询（闲置 CPU 为 0）。
 - **独立内网端口暴露**（与 `443 -> 3080` RimBot 面板共存）：
   ```bash
@@ -484,4 +484,4 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
 - **反向代理信任配置**：通过 `tailscale serve`（本机回环 `127.0.0.1` 反代）暴露 RimBot 时，在面板将 `security.trustedProxy` 设为 `127.0.0.1, ::1`，让 `mobile-console` 从 `X-Forwarded-For` 提取客户端真实 Tailscale IP（用于识别 `viewerNodeId` /「本机」标识及按 IP 独立限流）。
 - **日常运维与换机备份**：
   - 排查命令：`systemctl --user status ts-topo.service`、`sudo systemctl status derper.service`、`tailscale serve status`。
-  - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `~/.dsh/.env`、`~/.dsh/profiles/web/cordis.patch.yml`、`/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码与设备别名）。
+  - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `~/.dsh/.env`、`~/.dsh/profiles/web/cordis.patch.yml`、`/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码、设备别名 `aliases.json` 与外联探针配置 `egress.json`）。
