@@ -18,6 +18,7 @@
 | [INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md) | 实例状态契约与 RimBot 角色收敛设计（透明代理 `/ext/mobile-console/oas/status`） | 方案定稿 |
 | [FAILURE-RECOVERY.md](FAILURE-RECOVERY.md) | 网关抖动 / 模型故障 / 重启场景下的暂存与补处理机制梳理 | 现行梳理 |
 | [rim-dossier.md](rim-dossier.md) | 琳（Rim / 림）基础人设文本资产分析与人格卡设计依据 | 参考档案 |
+| [RIM-TAVERN-DESIGN.md](RIM-TAVERN-DESIGN.md) | 原版琳人设重构、`extensions/rim-tavern`（v0.1.0）设计与 Step 4 评测待办手册 | 现行设计 |
 | [REFACTOR-BACKLOG.md](REFACTOR-BACKLOG.md) | 架构收口阶段一/二/三重构与治理待办台账 | 治理台账 |
 | [POLISH-BACKLOG.md](POLISH-BACKLOG.md) | 后续模块打磨、社区市场发布与上游差量收敛待办台账 | 规划台账 |
 

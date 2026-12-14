@@ -68,6 +68,8 @@
 
 ## 四、琳人感与对话质感后续精调方向（参考酒馆 / SillyTavern 实践）
 
-1. **用原作语料升级行为锚点与 Few-shot**：从 `.local/rim/` 原作台词（宴会厅 20 话与国服剧情）中提炼高辨识度短互动，逐步替换 `personas/rim.md` 中偏负面清单的条款，避免 LLM 白熊效应。
+1. **用原作语料升级行为锚点与 Few-shot** ✅（`8dc9773` 已落地）
+   - 已基于原典考据与跨学科建模重写 `personas/rim.md`，并通过独立扩展 `extensions/rim-tavern/` 落地按需世界书（`LB-01`～`10`）、私聊/群聊面具、动态短微动作开关与 55 条三层中文冷笑话系统；
+   - 后续 Step 4 盲审、市场模块（`livin` / `meme-wiki` / `little-notes`）磨合观察与可选增强清单已归档至 [RIM-TAVERN-DESIGN.md](RIM-TAVERN-DESIGN.md)。
 2. **私聊模型与思考档位实测对比**：评估 `chatModels.privateDefault` 当前 `deepseek-v4.1-flash (medium)` 与 `low` 或文风更松弛的模型（如 `Doubao-Seed-2.1-Pro` / `glm-5.3`）的实际体感与延迟。
 3. **动态情绪与末尾锚点适配**：按需将 `src/features/mood.js` 中偏向活泼外放的 `MOOD_STYLE` 适配为贴合琳的克制语感，并在动态上下文末尾（Depth 0 位置）补充轻量的语气锚点，防止多轮天气/备忘录注入冲淡人设。

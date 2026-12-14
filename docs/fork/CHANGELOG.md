@@ -6,6 +6,7 @@
 
 ## Fork 近期变更
 
+- **新：原版琳人设重构与 `extensions/rim-tavern`（v0.1.0）独立扩展**（`8dc9773`）：基于《Trickcal Revive》Pre-Chaos 原版琳原典考据与跨学科建模重塑 `personas/rim.md`（锚定跨次元连线定位、不称现实用户“教主”、2B 口径 AI 边界与反模板语感）；新增零内核侵入扩展 `extensions/rim-tavern/`，提供按需世界书（`LB-01`～`LB-10` + 混沌/教主边界守卫）、私聊/群聊 Scene Masks、默认关闭且出站 `<=15` 字硬守卫的中文括号微动作开关，以及三层 55 条精选中文冷笑话灵感脑（支持两段式钓鱼抖包袱、心情联动与 `rim_save_joke` 小本本）。设计细节与 Step 4 回归待办见 `docs/fork/RIM-TAVERN-DESIGN.md`。
 - **改：琳人格语感与私聊节奏去 AI 味、记忆召回降噪**（`f7ab1e8`）：重塑 `personas/rim.md`（补充日常对话语感示例、打破固定两段体与养生叮嘱腔），收敛 `src/persona/personas.js` 私聊节奏提示以尊重当前人格；修复 `src/features/memory.js` 与 `src/modules/memory/index.js`——将 `source === 'diary'` 移出 `isPersonalMemory` 并在普通闲聊中对空间日记适度降权（`0.7×`），新增 `stripSystemRecallQuery()` 剥离 `【系统提醒…】` 前缀避免主动回合误召回提醒类记忆，补齐 `test/memory-humanize.test.js`。
 - **修：部署脚本豁免运行时自动调优的 `cordis.patch.yml`**：`scripts/lib/deploy.mjs` 在检查远端脏工作区时忽略由 `compaction-tune.js` 运行时改写的 `cordis.patch.yml`，避免在面板/配置调整会话压缩阈值后阻塞 `npm run deploy`。
 - **新：`mobile-console` 独立扩展（v1.0.0）与 `oas-notify` 反向挂载（v0.3.0）**：将原核内 `src/open-app/`、`api.openRoute` 及 `bridge.js`/`stickers`/`imagegen`/`memory`/`qzone-social` 中的手机 App 耦合全部迁出为独立扩展 `extensions/mobile-console`（统一前缀 `/aurabot/api/ext/mobile-console/*`），支持独立 Bearer 密钥、`trustedProxy` 反代限流、双宿主兼容与扩展反向挂载；7 个内核文件还原至与上游一致。
