@@ -1,7 +1,7 @@
 # 手机端组网拓扑可视化（方案 A · 同心星轨雷达）定稿设计
 
 > 日期：2026-12-14
-> 状态：定稿（RimBot 侧 `mobile-console` 透明代理已完成；待服务器 `/opt/ts-topo` 对齐与 App 侧阶段 2/3 实施）
+> 状态：定稿（阶段 1a RimBot 代理、阶段 1b 服务器 `/opt/ts-topo` 与阶段 2/3 App 侧 `RimBotAppStart v0.10.0` 均已落地，进入真机体验观察阶段）
 > 关联：[MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)、[MOBILE-APP-CONSOLE.md](MOBILE-APP-CONSOLE.md)、[SERVER-DEPLOY.md](SERVER-DEPLOY.md)、[INSTANCE-STATUS-DESIGN.md](INSTANCE-STATUS-DESIGN.md)
 
 ---
@@ -149,7 +149,7 @@
 
 ### 2. `POST /network/ping`（限流 10 次/分/IP）
 
-- 请求体：`{ "mode": "single" | "all", "targetId"?: "<node-id>" }`（`mode` 缺省为 `"single"`；为 `"single"` 时 `targetId` 必填）。
+- 请求体：`{ "mode": "single" | "all", "targetId"?: "<node-id>", "id"?: "<node-id>" }`（`mode` 缺省为 `"single"`；为 `"single"` 时 `targetId` 必填，服务端与代理兼容接收 `id` 别名以适配 `RimBotAppStart v0.10.0`）。
 - 成功响应：`{ "ok": true, "ts": 1797173890000, "results": [{ "id": "node-phone", "linkTier": "p2p", "via": "112.x.x.45:41641", "rttMs": 16, "ok": true }] }`；成功后失效服务端 2 秒 topology 缓存。
 
 ### 3. `POST /network/alias`（限流 20 次/分/IP）
@@ -186,6 +186,6 @@
 | 阶段 | 范围 | 交付内容 | 状态 |
 |---|---|---|---|
 | **阶段 1a** | RimBot 仓 | 定稿文档落盘；`extensions/mobile-console` 新增 `/network/*` 透明代理、面板状态、单测与真实 HTTP 回环 E2E 测试 | ✅ 已完成 |
-| **阶段 1b** | 服务器 `ts-topo` | 升级服务器 `/opt/ts-topo/server.mjs` 提供上述 3 条 JSON 接口与 `x-viewer-ip` 识别 | ⏳ 待上线 |
-| **阶段 2** | `RimBotAppStart` 仓 | 整合「记忆 + 表达」Tab 顶部分段；新增「组网」Tab（`hub` 图标、双通道客户端、星轨 SVG + 上滑吸顶折叠、声呐波纹测速、分组列表、`BottomSheet` 详情/脱敏/别名撤销） | ⏳ 待开发 |
-| **阶段 3** | `RimBotAppStart` 仓 | 横屏/全屏星盘手势缩放与双节点路由高亮；四套配色对比度、`useReduceMotion` 与断网兜底真机验收 | ⏳ 待开发 |
+| **阶段 1b** | 服务器 `ts-topo` | 升级服务器 `/opt/ts-topo/server.mjs` 提供上述 3 条 JSON 接口与 `x-viewer-ip` 识别（含 `single` 模式 `id` / `targetId` 兼容） | ✅ 已上线 |
+| **阶段 2** | `RimBotAppStart` 仓 | 整合「记忆 + 表达」Tab 顶部分段；新增「组网」Tab（`hub` 图标、双通道客户端、星轨 SVG + 上滑吸顶折叠、声呐波纹测速、分组列表、`BottomSheet` 详情/脱敏/别名撤销） | ✅ 已完成（v0.10.0） |
+| **阶段 3** | `RimBotAppStart` 仓 | 横屏/全屏星盘手势缩放与双节点路由高亮；四套配色对比度、`useReduceMotion` 与断网兜底 | ✅ 已完成（v0.10.0，真机体验待反馈） |

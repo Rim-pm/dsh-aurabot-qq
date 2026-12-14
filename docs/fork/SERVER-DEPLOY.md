@@ -33,6 +33,7 @@
 | `3080` | DSH Web + Aurabot | `127.0.0.1` | 面板走隧道或通过 `tailscale serve` 仅限 tailnet 内网 HTTPS 访问 |
 | `41641/udp` | `tailscaled`（可选） | `0.0.0.0` / `[::]` | Tailscale WireGuard P2P 直连打洞端口 |
 | `3478/tcp` + `3478/udp` | `derper`（可选） | `0.0.0.0` / `[::]` | 私有 DERP TLS 中继与 STUN；`-http-port=-1` 禁用 80 |
+| `40000/udp` | `tailscaled` Peer Relay（可选） | `0.0.0.0` / `[::]` | Tailscale UDP 中继端口（P2P 失败时优先于 TCP DERP 降级） |
 | `18445` | `ts-topo`（可选） | `127.0.0.1` | 轻量 Tailscale 拓扑监控大屏，由 `tailscale serve` 经 `tailscale0:8445` 仅限内网 HTTPS 暴露 |
 
 > **安全红线**：Docker 默认直接操作 `iptables` 绕过 `ufw`，因此 `docker-compose.yml` 中的端口映射**必须显式写成 `"127.0.0.1:<port>:<port>"`**，严禁写成 `"3000:3000"`。
@@ -421,7 +422,51 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
    ```
    验证：`tailscale debug derp 901`（应同时看到 DERP TLS 建连成功与 IPv4 STUN 返回）及 `tailscale netcheck`。
 
-### 3. 轻量拓扑监控大屏（`/opt/ts-topo` + `ts-topo.service`）
+### 3. UDP 级 Peer Relay 与网卡 GRO 优化
+
+> 私有 `derper` 走 TCP-over-TLS（`3478/tcp`），在移动弱网或丢包场景下容易出现队头阻塞；Tailscale v1.86+ 起原生支持 **Peer Relays**（纯 UDP 中继）。开启后可形成 **「P2P 直连 → 私有 Peer Relay (UDP) → 私有 DERP (TCP) → 官方 DERP」** 四级降级链路。
+
+1. **放行 `40000/udp` 并开启 Peer Relay**（不执行 `ufw reload`，避免影响 Docker iptables；云主机控制面板安全组同步放行 `40000/udp`）：
+   ```bash
+   sudo ufw allow 40000/udp comment 'Tailscale Peer Relay'
+   tailscale set --relay-server-port=40000 --relay-server-static-endpoints=<SERVER_PUBLIC_IP>:40000
+   ```
+   *(云服务器通常位于 1:1 NAT 后，显式配置 `--relay-server-static-endpoints` 可直接向对端通告公网固定端口。)*
+
+2. **在 Tailscale 控制台配置 ACL `grants` 授权**：
+   在 **Access Controls** 中添加（注意**必须保留默认 `"ip": ["*"]` 全通放行规则**，若仅写 `grants` 而删掉 `acls` 且不补 `"ip": ["*"]`，Tailscale 会生成空目标端口过滤规则导致 `tailscale ping` 通但所有 TCP/UDP 业务流量被 `no rules matched` 丢弃）：
+   ```json
+   "grants": [
+     {
+       "src": ["*"],
+       "dst": ["*"],
+       "ip": ["*"]
+     },
+     {
+       "src": ["autogroup:member"],
+       "dst": ["<relay-tailscale-ip-or-tag>"],
+       "app": {
+         "tailscale.com/cap/relay": []
+       }
+     }
+   ]
+   ```
+   > **注意**：开启 Peer Relay 之前若原本依赖 Tailscale 默认的 `acls` 全通规则，切勿在迁移或新增 `grants` 时删掉所有 `"ip": ["*"]` 规则；出现 `tailscale ping` 正常但 `tailscale serve`（`443`/`8445`）超时的现象时，优先用 `journalctl -u tailscaled` 检查是否有 `Drop: TCP{...} no rules matched` 日志。
+
+3. **开启并持久化网卡 `rx-udp-gro-forwarding`（改善 UDP 转发吞吐）**：
+   写入 `/etc/networkd-dispatcher/routable.d/50-tailscale`（`chmod 0755`）：
+   ```sh
+   #!/bin/sh
+   NETDEV=$(ip route show default | awk '{print $5; exit}')
+   [ -n "$NETDEV" ] && /usr/sbin/ethtool -K "$NETDEV" rx-udp-gro-forwarding on rx-gro-list off
+   ```
+   立即生效：`sudo /etc/networkd-dispatcher/routable.d/50-tailscale`。
+
+4. **验证**：
+   - 服务器端：`sudo ss -lunp | grep :40000` 确认 `tailscaled` 已监听 `40000/udp`，`ethtool -k <eth0> | grep -E "rx-udp-gro-forwarding|rx-gro-list"` 确认分别为 `on` / `off`。
+   - 客户端：`tailscale ping <目标节点>` 在无法 P2P 打洞的受限网络下应显示 `via peer-relay(...)`。
+
+### 4. 轻量拓扑监控大屏（`/opt/ts-topo` + `ts-topo.service`）
 
 - **部署形态**：独立放在 `/opt/ts-topo`（不进入 `/opt/rimbot/app`，**不参与 `npm run deploy`**），零外部 npm 依赖，纯 Node.js ESM 后端（`/opt/ts-topo/server.mjs`）+ 单文件 HTML/SVG 前端（`/opt/ts-topo/public/index.html`），设备中文别名落盘 `/opt/ts-topo/aliases.json`。
 - **资源边界**：仅监听 `127.0.0.1:18445`，由用户级 `~/.config/systemd/user/ts-topo.service` 托管（`MemoryMax=64M`），仅在页面打开时按需调用 `tailscale status --json` 与 `tailscale ping`，无人打开时不轮询（闲置 CPU 为 0）。
@@ -430,6 +475,7 @@ node extensions/archive/scripts/pull.mjs pull --url http://127.0.0.1:<localPort>
   tailscale serve --bg --https=8445 http://127.0.0.1:18445
   tailscale serve status
   ```
+- **反向代理信任配置**：通过 `tailscale serve`（本机回环 `127.0.0.1` 反代）暴露 RimBot 时，在面板将 `security.trustedProxy` 设为 `127.0.0.1, ::1`，让 `mobile-console` 从 `X-Forwarded-For` 提取客户端真实 Tailscale IP（用于识别 `viewerNodeId` /「本机」标识及按 IP 独立限流）。
 - **日常运维与换机备份**：
   - 排查命令：`systemctl --user status ts-topo.service`、`sudo systemctl status derper.service`、`tailscale serve status`。
   - 重装或迁移服务器前，除 RimBot 自身数据外，记得一并备份 `/etc/derper`（自签证书）与 `/opt/ts-topo`（大屏源码与设备别名）。
