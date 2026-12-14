@@ -52,3 +52,17 @@
 - **原因**：本机 Windows 若已运行原生 SnowLuma，`127.0.0.1:5099`（IPv4）已被本地 `node.exe` 占用；`ssh -L` 只抢到了 IPv6 `[::1]:5099`，浏览器优先连 IPv4 仍命中本地进程。
 - **解决**：SSH 隧道统一使用避开本机常用端口的高位本地端口（如 `23080`→`3080`、`23430`→`3430`、`25099`→`5099`、`26081`→`6081`），彻底隔离本机与服务器界面。
 - **涉及文件/命令**：`ssh -N -L 23080:127.0.0.1:3080 -L 23430:127.0.0.1:3430 -L 25099:127.0.0.1:5099 -L 26081:127.0.0.1:6081 <server>`。
+
+## 2026-12-14 `love-mode` fallback 话术导图 + 风格自学习 + 日记回环导致琳失去人感
+
+- **现象**：线上私聊回复呈现明显的“AI 客服/情感博主”两段式结构（肯定一句 + 叮嘱或反问一句），思维链偏英文 checklist 答题，主动回合反复提到泡茶/下雨与旧提醒，夹杂不贴合人设的「喔」口癖与吃货/女仆表情包。
+- **原因**：① 社区模块 `love-mode` 在约 66% 未命中军师预计算的轮次走 fallback，每轮强行注入 3000+ 字话术导图且声明`以本模式为准`，直接压制 `personas/rim.md`；② `memory.adaptStyle` 把用户打字习惯混学进 `styles.self`；③ `isPersonalMemory()` 将 `source: 'diary'` 视作私人记忆并享 1.4x 加权，且未过滤 `【系统提醒…】` 触发词，导致空间日记和过期提醒频繁回环；④ `stickers.autoAppend` 随手贴出非琳风格表情。
+- **解决**：① 线上停用 `love-mode`、关闭 `memory.adaptStyle` 与 `stickers.autoAppend`、提高 `recallMinRelevance=0.25`、清理 `memory.sqlite` 遗留的大肥鱼与脏口癖记录并重置私聊会话指针（完整停服备份与一键回滚脚本保留在远端 `~/.dsh/backups/rimbot-humanize-20261214/restore.sh`）；② 代码侧修 `personas/rim.md`、`src/persona/personas.js`、`src/features/memory.js` 与 `src/modules/memory/index.js`，移出 `diary` 私人加权并增加 `stripSystemRecallQuery()`。
+- **涉及文件/命令**：`personas/rim.md`、`src/persona/personas.js`、`src/features/memory.js`、`src/modules/memory/index.js`、`test/memory-humanize.test.js`。
+
+## 2026-12-14 调整 `compactionThresholdRatio` 后远端 `/opt/rimbot/app/cordis.patch.yml` 变脏导致 `npm run deploy` 中止
+
+- **现象**：将 `model.compactionThresholdRatio` / `compactionRetainRatio` 从默认 `0.25 / 0.05` 调整为 `0.5 / 0.1` 并重启后，`npm run deploy -- --status` 报告远端`工作区脏：1 个文件`，后续执行 `npm run deploy` 会因 `git status --porcelain` 非空而中止。
+- **原因**：`src/core/compaction-tune.js` 在插件启动和保存配置时直接原地改写包根目录下的已跟踪文件 `cordis.patch.yml`。
+- **解决**：更新 `scripts/lib/deploy.mjs`，在 `buildRemoteDeployScript()` 与 `buildRemoteStatusScript()` 检查工作区干净度时排除 `cordis.patch.yml`，切分支前先 `git checkout -- cordis.patch.yml` 清理，待服务重启后再由 `compaction-tune.js` 按 `config.json` 自动写回当前阈值。
+- **涉及文件/命令**：`scripts/lib/deploy.mjs`、`test/deploy-script.test.js`、`src/core/compaction-tune.js`。

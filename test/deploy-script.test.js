@@ -173,7 +173,8 @@ test('buildRemoteDeployScript：包含脏工作区拦截、回滚点、sync-ext�
     restart: true,
     healthTimeoutSec: 20
   })
-  assert.match(forward, /git status --porcelain/)
+  assert.match(forward, /git status --porcelain -- \. ':\(exclude\)cordis\.patch\.yml'/)
+  assert.match(forward, /git checkout -- cordis\.patch\.yml 2>\/dev\/null \|\| true/)
   assert.match(forward, /git update-ref refs\/deploy\/prev "\$OLD_SHA"/)
   assert.match(forward, /npm run sync-ext/)
   assert.match(forward, /npm run sync-ext:check/)
@@ -199,6 +200,7 @@ test('buildRemoteStatusScript 与 parseMarkerOutput：只读检查并解析标�
     service: 'rimbot-dsh.service'
   })
   assert.match(statusScript, /STATUS_HEAD_SHA=/)
+  assert.match(statusScript, /git status --porcelain -- \. ':\(exclude\)cordis\.patch\.yml'/)
   assert.match(statusScript, /npm run sync-ext:check/)
   assert.doesNotMatch(statusScript, /systemctl --user restart/)
 

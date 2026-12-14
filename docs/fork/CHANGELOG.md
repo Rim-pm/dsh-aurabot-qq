@@ -6,6 +6,8 @@
 
 ## Fork 近期变更
 
+- **改：琳人格语感与私聊节奏去 AI 味、记忆召回降噪**（`f7ab1e8`）：重塑 `personas/rim.md`（补充日常对话语感示例、打破固定两段体与养生叮嘱腔），收敛 `src/persona/personas.js` 私聊节奏提示以尊重当前人格；修复 `src/features/memory.js` 与 `src/modules/memory/index.js`——将 `source === 'diary'` 移出 `isPersonalMemory` 并在普通闲聊中对空间日记适度降权（`0.7×`），新增 `stripSystemRecallQuery()` 剥离 `【系统提醒…】` 前缀避免主动回合误召回提醒类记忆，补齐 `test/memory-humanize.test.js`。
+- **修：部署脚本豁免运行时自动调优的 `cordis.patch.yml`**：`scripts/lib/deploy.mjs` 在检查远端脏工作区时忽略由 `compaction-tune.js` 运行时改写的 `cordis.patch.yml`，避免在面板/配置调整会话压缩阈值后阻塞 `npm run deploy`。
 - **新：`mobile-console` 独立扩展（v1.0.0）与 `oas-notify` 反向挂载（v0.3.0）**：将原核内 `src/open-app/`、`api.openRoute` 及 `bridge.js`/`stickers`/`imagegen`/`memory`/`qzone-social` 中的手机 App 耦合全部迁出为独立扩展 `extensions/mobile-console`（统一前缀 `/aurabot/api/ext/mobile-console/*`），支持独立 Bearer 密钥、`trustedProxy` 反代限流、双宿主兼容与扩展反向挂载；7 个内核文件还原至与上游一致。
 - **收口：`oas-notify` 模块化与社区规范对齐（v0.2.0）**：拆出 `lib/store.mjs`（原子落盘）与 `lib/handlers.mjs`，核心服务实现零 `api` / `api.core` 耦合；补齐 `module.json`、`LICENSE`、`scripts/install.mjs` 与分层测试，明确原版 `noMemory` 降级兼容。
 - **收口：`weather`（v1.1.0）、`douyin-save`（v1.0.0）、`bili-gzr`（v2.0.0）**：三个扩展先后完成零 `__lib` 依赖、独立配置与数据目录、分层离线测试及社区规范文档对齐，并清理旧 `extensions/bili-observer/` 与 `src/bili/` 遗留。

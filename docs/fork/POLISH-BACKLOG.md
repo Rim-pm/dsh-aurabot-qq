@@ -59,6 +59,15 @@
 5. **SnowLuma 退出状态区分**（`src/snowluma/manager.js`）：区分主动 `stop()` 与异常退出，减少误报。
 6. **IPv6 fake-ip SSRF 放行**（`src/core/net.js`）：SSRF 白名单放行 mihomo IPv6 fake-ip 段 `fdfe:dcba:9876::/64`。
 7. **测试沙盒防污染兜底**（`src/core/store.js`）：`NODE_TEST_CONTEXT` 下拦截意外写回真实数据目录。
-8. **长期能力评估**：
+8. **记忆召回信噪比修复**（`src/features/memory.js` + `src/modules/memory/index.js`）：`isPersonalMemory` 排除 `diary` 并在普通闲聊中降权空间日记，`stripSystemRecallQuery()` 剥离系统提醒前缀避免触发“提醒”误召回。
+9. **长期能力评估**：
    - `src/chat/wrap-up.js`（私聊 `<wait>` / `<close>` 收尾机制）
    - 运维工具脚本（`scripts/backup-local.js`）
+
+---
+
+## 四、琳人感与对话质感后续精调方向（参考酒馆 / SillyTavern 实践）
+
+1. **用原作语料升级行为锚点与 Few-shot**：从 `.local/rim/` 原作台词（宴会厅 20 话与国服剧情）中提炼高辨识度短互动，逐步替换 `personas/rim.md` 中偏负面清单的条款，避免 LLM 白熊效应。
+2. **私聊模型与思考档位实测对比**：评估 `chatModels.privateDefault` 当前 `deepseek-v4.1-flash (medium)` 与 `low` 或文风更松弛的模型（如 `Doubao-Seed-2.1-Pro` / `glm-5.3`）的实际体感与延迟。
+3. **动态情绪与末尾锚点适配**：按需将 `src/features/mood.js` 中偏向活泼外放的 `MOOD_STYLE` 适配为贴合琳的克制语感，并在动态上下文末尾（Depth 0 位置）补充轻量的语气锚点，防止多轮天气/备忘录注入冲淡人设。
