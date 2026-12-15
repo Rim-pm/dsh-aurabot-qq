@@ -1353,3 +1353,49 @@ export function mountModelRoutes(kit, api, { usageCtrl, dataRoot, now = Date.now
     getRev: () => computeRev(cfgOf()),
   }
 }
+
+/** 列出当前配置中引用 provider === 'magpie' 的模型槽位与会话例外，供 Magpie 开关做保护标注。 */
+export function listMagpieReferencedSlots(cfg = {}, api = {}) {
+  const defs = createSlotDefs(api)
+  const out = []
+  for (const def of defs) {
+    if (def.kind !== 'dsh') continue
+    let val
+    try {
+      val = def.read(cfg, [])
+    } catch {
+      continue
+    }
+    if (val?.provider === 'magpie' && val?.model) {
+      out.push({
+        slotId: def.id,
+        label: def.label,
+        modelId: str(val.model, 240),
+        critical: def.id === 'chat.global' || def.id === 'budget.fallback',
+      })
+    }
+  }
+  const ov = normChatOverrides(cfg)
+  const ownerQQ = String(cfg?.ownerQQ || '')
+  for (const [id, sel] of Object.entries(ov.privates || {})) {
+    if (sel?.provider === 'magpie' && sel?.model) {
+      out.push({
+        slotId: 'chat.privateOverride',
+        label: ownerQQ && id === ownerQQ ? '主人私聊例外' : `私聊 ${id.slice(-4)} 例外`,
+        modelId: str(sel.model, 240),
+        critical: false,
+      })
+    }
+  }
+  for (const [id, sel] of Object.entries(ov.groups || {})) {
+    if (sel?.provider === 'magpie' && sel?.model) {
+      out.push({
+        slotId: 'chat.groupOverride',
+        label: `群 ${id.slice(-4)} 例外`,
+        modelId: str(sel.model, 240),
+        critical: false,
+      })
+    }
+  }
+  return out
+}

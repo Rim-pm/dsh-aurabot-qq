@@ -13,6 +13,7 @@
 //   lib/network.mjs           —— 组网拓扑透明代理（topology/ping/alias）
 //   lib/usage.mjs             —— 消耗统计、预算护栏监控、峰谷状态与预算应急调节
 //   lib/models.mjs            —— 全仓模型槽位单选、按会话例外与整套方案切换/撤销
+//   lib/magpie.mjs            —— Magpie 回环额度监控、趋势历史、手动刷新与模型级启停
 //   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS 休眠兜底
 
 import { dirname } from 'node:path'
@@ -26,6 +27,7 @@ import { mountLittleNotesRoutes } from './lib/little-notes.mjs'
 import { mountNetworkRoutes } from './lib/network.mjs'
 import { mountUsageRoutes } from './lib/usage.mjs'
 import { mountModelRoutes } from './lib/models.mjs'
+import { DEFAULT_MAGPIE_GATEWAY_URL, mountMagpieRoutes } from './lib/magpie.mjs'
 import { createNamespaceRegistry } from './lib/registry.mjs'
 
 const BASE_PATH = '/aurabot/api/ext/mobile-console'
@@ -33,6 +35,8 @@ const BASE_PATH = '/aurabot/api/ext/mobile-console'
 export const defaults = {
   token: '',
   tsTopoUrl: '',
+  magpieGatewayUrl: DEFAULT_MAGPIE_GATEWAY_URL,
+  magpieBin: '',
   allowBackupDownload: false,
 }
 
@@ -48,6 +52,18 @@ export const settingFields = [
     label: '组网拓扑服务地址（可选）',
     type: 'text',
     hint: '留空则关闭组网透明代理；仅允许本机回环地址，例如 http://127.0.0.1:18445',
+  },
+  {
+    key: 'magpieGatewayUrl',
+    label: 'Magpie 网关地址（可选）',
+    type: 'text',
+    hint: '默认 http://127.0.0.1:3425；留空则关闭 Magpie 额度监控，仅允许本机回环地址',
+  },
+  {
+    key: 'magpieBin',
+    label: 'Magpie CLI 路径（可选）',
+    type: 'text',
+    hint: '留空自动探测 PATH 或 ~/.local/bin/magpie；用于执行模型级启停开关',
   },
   {
     key: 'allowBackupDownload',
@@ -90,6 +106,17 @@ export default {
       usageCtrl,
       now: opts.now,
     })
+    const magpieCtrl = mountMagpieRoutes(kit, api, {
+      dataRoot,
+      settings,
+      getConfig,
+      fetchImpl: opts.fetchImpl,
+      execFileImpl: opts.execFileImpl,
+      magpieDir: opts.magpieDir,
+      magpieBin: opts.magpieBin,
+      gatewayKey: opts.gatewayKey,
+      now: opts.now,
+    })
     const backupCtrl = mountBackupRoutes(kit, api, {
       dataRoot,
       settings,
@@ -101,6 +128,7 @@ export default {
       startedAt,
       getBudgetSummary: usageCtrl.getBudgetSummary,
       getBackupSummary: backupCtrl.getSystemSummary,
+      getMagpieSummary: magpieCtrl.getSummary,
     })
     mountStickerRoutes(kit, api, { dataRoot })
     mountGalleryRoutes(kit, api, { dataRoot, paintings: opts.paintings })
@@ -127,6 +155,7 @@ export default {
         backupJob: backupCtrl.getBackupJob(),
         backupPushJob: backupCtrl.getPushJob(),
         networkState: networkCtrl.getState(),
+        magpieState: magpieCtrl.getState(),
         presetsCount: modelCtrl.presetsCount(),
         modules: {
           stickers: Boolean(api.has?.('stickers')),
@@ -135,6 +164,7 @@ export default {
           littleNotes: Boolean(api.has?.('little-notes')),
           oasNotify: Boolean(api.has?.('oas-notify')),
           network: networkCtrl.isConfigured(),
+          magpie: magpieCtrl.isConfigured(),
           usage: true,
           models: true,
         },

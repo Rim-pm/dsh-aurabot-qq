@@ -180,6 +180,85 @@ test('组网透明代理端到端：未配置回 moduleOff，配置真实回环 
   assert.deepEqual(calls[3].body, { id: 'n1', alias: '主力手机' })
 })
 
+test('Magpie 额度与模型状态端到端：鉴权、真实回环服务聚合、/overview 摘要与停用 403', async (t) => {
+  const noAuth = await fake.call(BASE + '/magpie/overview', null, {}, '203.0.113.7')
+  assert.equal(noAuth.json().code, 401)
+
+  const srv = createServer((req, res) => {
+    res.setHeader('content-type', 'application/json; charset=utf-8')
+    const u = new URL(req.url || '/', 'http://127.0.0.1')
+    if (u.pathname === '/v1/magpie/quotas') {
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [{
+          provider: 'trae-cn',
+          name: 'Trae CN',
+          kind: 'subscription',
+          plan: 'Credits',
+          user: 'e2e@example.com',
+          pin: 'trae-cn/e2e1',
+          windows: [{ name: 'Credits', used: 25, remaining: 75, resetsAt: '2026-12-27T16:00:07Z', amount: 250, limit: 1000, unit: 'credits' }],
+        }],
+      }))
+      return
+    }
+    if (u.pathname === '/v1/magpie/accounts') {
+      res.end(JSON.stringify({ object: 'list', data: [{ provider: 'trae-cn', pin: 'trae-cn/e2e1', user: 'e2e@example.com', on: true }] }))
+      return
+    }
+    if (u.pathname === '/v1/models') {
+      res.end(JSON.stringify({ data: [{ id: 'trae-cn/deepseek-v4.1-flash', owned_by: 'trae-cn', display_name: 'DeepSeek V4.1 Flash' }] }))
+      return
+    }
+    if (u.pathname === '/v1/magpie/usage') {
+      res.end(JSON.stringify({ period: u.searchParams.get('period') || '7d', bucket: 'day', calls: 3, errors: 0, credits: 1.5, cost: 0.01, series: [], models: [], accounts: [] }))
+      return
+    }
+    if (u.pathname === '/v1/magpie/quotas/history') {
+      res.end(JSON.stringify({ data: [{ provider: 'trae-cn', user: 'e2e@example.com', lines: [{ name: 'Credits', points: [{ at: '2026-12-15T10:00:00Z', left: 75 }] }] }] }))
+      return
+    }
+    if (u.pathname === '/v1/magpie/quotas/refresh' && req.method === 'POST') {
+      res.end(JSON.stringify({ object: 'list', data: [] }))
+      return
+    }
+    res.statusCode = 404
+    res.end(JSON.stringify({ ok: false }))
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+  const { port } = srv.address()
+
+  api.setConfig({
+    ...api.getConfig(),
+    ext: {
+      ...(api.getConfig().ext || {}),
+      'mobile-console': {
+        ...(api.getConfig().ext?.['mobile-console'] || {}),
+        magpieGatewayUrl: `http://127.0.0.1:${port}`,
+      },
+    },
+  })
+
+  const magOv = (await fake.call(BASE + '/magpie/overview', null, { host: 'evil.example', ...auth() }, '203.0.113.7')).json()
+  assert.equal(magOv.ok, true)
+  assert.equal(magOv.available, true)
+  assert.equal(magOv.accounts[0].accountLabel, 'e2***@example.com')
+  assert.equal(magOv.models[0].modelId, 'trae-cn/deepseek-v4.1-flash')
+
+  const magHist = (await fake.call(BASE + '/magpie/history?range=7d', null, auth(), '203.0.113.7')).json()
+  assert.equal(magHist.ok, true)
+  assert.equal(magHist.series.length, 1)
+
+  const magRef = (await fake.call(BASE + '/magpie/quota/refresh', {}, { ...auth(), 'content-type': 'application/json' }, '203.0.113.7')).json()
+  assert.equal(magRef.ok, true)
+  assert.equal(magRef.cooldownSec, 30)
+
+  const rootOv = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(rootOv.magpie.available, true)
+  assert.equal(rootOv.magpie.minRemainingPct, 75)
+})
+
 test('消耗预算与模型方案端到端：真宿主配置落盘、热更新与撤销，停用扩展回 403', async () => {
   const jsonHeaders = { ...auth(), 'content-type': 'application/json' }
   const b0 = (await fake.call(BASE + '/budget', null, auth(), '203.0.113.7')).json()
@@ -343,6 +422,8 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blockedUsage.status, 403)
   const blockedModels = await fake.call(BASE + '/models/overview', null, auth(), '203.0.113.7')
   assert.equal(blockedModels.status, 403)
+  const blockedMagpie = await fake.call(BASE + '/magpie/overview', null, auth(), '203.0.113.7')
+  assert.equal(blockedMagpie.status, 403)
   const blockedBackups = await fake.call(BASE + '/backups', null, auth(), '203.0.113.7')
   assert.equal(blockedBackups.status, 403)
   const blockedDownload = await fake.call(BASE + '/backup/download?name=aurabot-config-20261215-0000.zip', null, auth(), '203.0.113.7')
