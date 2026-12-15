@@ -1,17 +1,23 @@
 # 手机端 `/magpie` 二级页服务端接入交接文档
 
-> 状态：接口设计与实现已完成，待完成 PR 合入、部署上线与脱敏实测后回填第 1 节上线记录  
+> 状态：定稿上线（PR #39 已通过 CI 并合入 `main`，生产服务器已部署并完成脱敏端到端实测）  
 > 适用扩展：`extensions/mobile-console`（基路径 `/aurabot/api/ext/mobile-console`）  
 > 关联契约：[MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)
 
 ---
 
-## 一、服务端状态（待部署后回填）
+## 一、服务端状态（已上线并完成实测）
 
-- **PR**：待创建并合入（分支 `feat/mobile-console-magpie` → `Rim-pm/dsh-aurabot-qq:main`）
-- **合入 commit**：待合入
-- **部署结果**：待执行 `npm run deploy`
-- **生产脱敏实测摘要**：待上线后执行未鉴权 `401`、带 Bearer `/magpie/overview` 与 `/magpie/history` 脱敏核验及模型级安全往返开关实测
+- **PR**：[#39](https://github.com/Rim-pm/dsh-aurabot-qq/pull/39)（分支 `feat/mobile-console-magpie` → `Rim-pm/dsh-aurabot-qq:main`，`PR Check` 全绿通过）
+- **合入 `main` 提交**：`f7078930`（Merge commit；功能提交 `33557924`）
+- **部署结果**：已通过 `npm run deploy` 单向发布到生产服务器（`9707fbf -> f707893`），`rimbot-dsh.service` 与 `magpie.service` 均为 `active`，OneBot QQ 网关全程 `connected`
+- **生产脱敏实测摘要**：
+  - 未带 Bearer 访问 `GET /magpie/overview` → 返回 `{ ok: false, code: 401 }`；
+  - 带 Bearer 访问 `GET /magpie/overview` → 返回 `ok: true, available: true, gatewayOnline: true, version: '0.1.6343', cliReady: true`（`providerCount: 1`、`accountCount: 2`、`enabledModelCount: 25`、`totalModelCount: 103`、主用槽位标注 `trae-cn/deepseek-v4.1-flash` 被 5 个模块槽位引用），全响应体零密钥/凭据/3430 Web 管理面泄露；
+  - 带 Bearer 访问 `GET /magpie/history?range=24h|7d` → 正常返回 `2` 条合并时间序列及 `hour` / `day` 消耗桶，确认扩展环形快照 `magpie-history.json` 正常落盘；
+  - 带 Bearer 调用 `POST /magpie/quota/refresh` → 返回 `HTTP 200, ok: true, cooldownSec: 30`；
+  - 带 Bearer 访问 `GET /overview` → 向后兼容附带 `magpie` 轻量摘要；
+  - 槽位保护与安全往返开关实测：尝试直接停用在用模型 `trae-cn/deepseek-v4.1-flash` 被拦截（`code: 400, reason: 'model_in_use', canForce: true`）；使用未被引用的测试模型 `trae-cn/minimax-m2` 完成 `OFF -> ON -> OFF` 往返切换，`prevEnabled` 与 `rev` 均准确恢复，线上 25 个在用模型与 `magpie.service` 零受影响。
 
 ---
 
