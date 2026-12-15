@@ -197,3 +197,118 @@ test('vision：lookWithVision 完整管道与模型不支持时跳过', async ()
   })
   assert.deepEqual(skipped, { text: '', frames: [] })
 })
+
+test('bili-api：dynamicFeed 自动补全 buvid3/buvid4/DedeUserID 并复用缓存，换号失效旧 mid', async () => {
+  let rawCookie = 'SESSDATA=sessA; bili_jct=jctA'
+  let spiCalls = 0
+  let navCalls = 0
+  const feedCalls = []
+  const wbiImg = {
+    img_url: 'https://i.example/7cd084941338484aae1ad9425b84077c.png',
+    sub_url: 'https://i.example/4932caff0ff746eab6f01bf08b70ac45.png',
+  }
+  const client = apiMod.createBiliApi({
+    getCookie: () => rawCookie,
+    fetchImpl: async (url, opts = {}) => {
+      const u = String(url)
+      if (u.includes('/finger/spi')) {
+        spiCalls++
+        return { json: async () => ({ code: 0, data: { b_3: `b3_${spiCalls}`, b_4: `b4_${spiCalls}` } }) }
+      }
+      if (u.includes('/web-interface/nav')) {
+        navCalls++
+        if (String(opts.headers?.cookie || '').includes('SESSDATA=sessA')) {
+          return { json: async () => ({ data: { isLogin: true, mid: 10001, uname: 'A', wbi_img: wbiImg } }) }
+        }
+        return { json: async () => ({ data: { isLogin: false, mid: 0, uname: '', wbi_img: wbiImg } }) }
+      }
+      if (u.includes('/feed/space')) {
+        feedCalls.push({ url: u, headers: opts.headers || {} })
+        return {
+          json: async () => ({
+            code: 0,
+            data: { items: [{ id_str: '9001', type: 'DYNAMIC_TYPE_WORD', modules: { module_author: { name: 'UP', mid: 42 }, module_dynamic: { desc: { text: '你好' } } } }] },
+          }),
+        }
+      }
+      return { json: async () => ({ code: 0, data: {} }) }
+    },
+  })
+
+  const first = await client.dynamicFeed('3537117026191454')
+  assert.equal(first.length, 1)
+  assert.equal(spiCalls, 1)
+  assert.equal(navCalls, 1)
+  const parsed1 = apiMod.parseCookie(feedCalls[0].headers.cookie)
+  assert.deepEqual(parsed1, { SESSDATA: 'sessA', bili_jct: 'jctA', buvid3: 'b3_1', buvid4: 'b4_1', DedeUserID: '10001' })
+  assert.equal(feedCalls[0].headers.referer, 'https://space.bilibili.com/3537117026191454/dynamic')
+
+  await client.dynamicFeed('3537117026191454')
+  assert.equal(spiCalls, 1)
+  assert.equal(navCalls, 1)
+
+  // 切换 SESSDATA 到未登录态：不能沿用旧账号的 DedeUserID，且只查一次 nav
+  rawCookie = 'SESSDATA=sessB; bili_jct=jctB'
+  await client.dynamicFeed('3537117026191454')
+  assert.equal(navCalls, 2)
+  const parsed3 = apiMod.parseCookie(feedCalls[2].headers.cookie)
+  assert.equal(parsed3.SESSDATA, 'sessB')
+  assert.equal(parsed3.DedeUserID, undefined)
+
+  await client.dynamicFeed('3537117026191454')
+  assert.equal(navCalls, 2, '同一未登录 SESSDATA 不应反复调 nav')
+})
+
+test('bili-api：dynamicFeed 遇到 HTTP 412 刷新指纹与登录态后重试一次（两次仍 412 则失败）', async () => {
+  let spiCalls = 0
+  let navCalls = 0
+  let feedAttempts = 0
+  let failBoth = false
+  const wbiImg = {
+    img_url: 'https://i.example/7cd084941338484aae1ad9425b84077c.png',
+    sub_url: 'https://i.example/4932caff0ff746eab6f01bf08b70ac45.png',
+  }
+  const client = apiMod.createBiliApi({
+    getCookie: () => 'SESSDATA=sess1; bili_jct=jct1',
+    fetchImpl: async (url, opts = {}) => {
+      const u = String(url)
+      if (u.includes('/finger/spi')) {
+        spiCalls++
+        return { json: async () => ({ code: 0, data: { b_3: `b3_${spiCalls}`, b_4: `b4_${spiCalls}` } }) }
+      }
+      if (u.includes('/web-interface/nav')) {
+        navCalls++
+        return { json: async () => ({ data: { isLogin: true, mid: 20002, uname: 'B', wbi_img: wbiImg } }) }
+      }
+      if (u.includes('/feed/space')) {
+        feedAttempts++
+        if (failBoth || feedAttempts === 1) {
+          return { ok: false, status: 412, json: async () => { throw new Error('not json') } }
+        }
+        const ck = apiMod.parseCookie(opts.headers?.cookie || '')
+        assert.equal(ck.buvid3, 'b3_2')
+        assert.equal(ck.buvid4, 'b4_2')
+        assert.equal(ck.DedeUserID, '20002')
+        return {
+          json: async () => ({
+            code: 0,
+            data: { items: [{ id_str: '9002', type: 'DYNAMIC_TYPE_WORD', modules: { module_author: { name: 'UP', mid: 42 }, module_dynamic: { desc: { text: '重试成功' } } } }] },
+          }),
+        }
+      }
+      return { json: async () => ({ code: 0, data: {} }) }
+    },
+  })
+
+  const items = await client.dynamicFeed('3537117026191454')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].text, '重试成功')
+  assert.equal(feedAttempts, 2)
+  assert.equal(spiCalls, 2)
+  assert.equal(navCalls, 2)
+
+  feedAttempts = 0
+  failBoth = true
+  await assert.rejects(() => client.dynamicFeed('3537117026191454'), /412/)
+  assert.equal(feedAttempts, 2)
+})

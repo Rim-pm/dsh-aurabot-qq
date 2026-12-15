@@ -138,16 +138,30 @@ export function pickDanmaku(list, limit = 30) {
 
 export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
   let wbi = null
-  let buvid = ''
+  let buvid3 = ''
+  let buvid4 = ''
+  let spiFetched = false
+  let dedeUserId = ''
+  let dedeSess = ''
+  let dedeCheckedSess = ''
 
   function cookieHeader() {
     const c = parseCookie(typeof getCookie === 'function' ? getCookie() : '')
-    if (!c.buvid3 && buvid) c.buvid3 = buvid
+    if (!c.buvid3 && buvid3) c.buvid3 = buvid3
+    if (!c.buvid4 && buvid4) c.buvid4 = buvid4
+    // 按当前 SESSDATA 作用域补全 DedeUserID，防止换号时沿用旧账号 mid
+    if (!c.DedeUserID && c.SESSDATA && dedeUserId && dedeSess === c.SESSDATA) c.DedeUserID = dedeUserId
     return Object.entries(c).map(([k, v]) => `${k}=${v}`).join('; ')
   }
 
-  async function req(url, { method = 'GET', form, timeoutMs = 20000, signal } = {}) {
-    const headers = { 'user-agent': UA, referer: 'https://www.bilibili.com/', origin: 'https://www.bilibili.com', cookie: cookieHeader() }
+  async function req(url, { method = 'GET', form, timeoutMs = 20000, signal, headers: extraHeaders } = {}) {
+    const headers = {
+      'user-agent': UA,
+      referer: 'https://www.bilibili.com/',
+      origin: 'https://www.bilibili.com',
+      ...extraHeaders,
+      cookie: extraHeaders?.cookie ?? cookieHeader(),
+    }
     let body
     if (form) {
       headers['content-type'] = 'application/x-www-form-urlencoded'
@@ -164,12 +178,15 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
     return j.data
   }
 
-  /** 没有 buvid3 时申请一个，避免搜索/推荐接口被风控拦截。 */
-  async function ensureBuvid() {
-    if (buvid || parseCookie(typeof getCookie === 'function' ? getCookie() : '').buvid3) return
+  /** 没有 buvid3/buvid4 时申请指纹，避免动态/搜索/推荐接口被风控拦截。 */
+  async function ensureBuvid({ force = false } = {}) {
+    const c = parseCookie(typeof getCookie === 'function' ? getCookie() : '')
+    if (!force && ((c.buvid3 && c.buvid4) || (spiFetched && (buvid3 || c.buvid3)))) return
     try {
       const d = await req('https://api.bilibili.com/x/frontend/finger/spi')
-      buvid = d.b_3 || ''
+      if (d.b_3) buvid3 = d.b_3
+      if (d.b_4) buvid4 = d.b_4
+      spiFetched = true
     } catch (error) {
       log?.debug?.('申请 buvid 失败：', error.message)
     }
@@ -177,19 +194,49 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
 
   /** 登录状态 + WBI 签名 key。 */
   async function nav() {
+    const sess = parseCookie(typeof getCookie === 'function' ? getCookie() : '').SESSDATA || ''
     const headers = { 'user-agent': UA, referer: 'https://www.bilibili.com/', cookie: cookieHeader() }
     const r = await fetchImpl('https://api.bilibili.com/x/web-interface/nav', { headers, signal: AbortSignal.timeout(15000) })
     const j = await r.json()
     const d = j.data || {}
     const key = (u) => String(u || '').split('/').pop().split('.')[0]
     if (d.wbi_img) wbi = { img: key(d.wbi_img.img_url), sub: key(d.wbi_img.sub_url), at: Date.now() }
+    if (sess) {
+      dedeCheckedSess = sess
+      if (d.isLogin && d.mid) {
+        dedeUserId = String(d.mid)
+        dedeSess = sess
+      } else if (dedeSess === sess) {
+        dedeUserId = ''
+      }
+    }
     return { isLogin: Boolean(d.isLogin), uname: d.uname || '', mid: d.mid || 0 }
   }
 
-  async function signed(base, params) {
-    if (!wbi || Date.now() - wbi.at > 6 * 3600_000) await nav()
+  async function signed(base, params, { forceNav = false } = {}) {
+    const c = parseCookie(typeof getCookie === 'function' ? getCookie() : '')
+    const needDede = Boolean(c.SESSDATA && !c.DedeUserID && dedeCheckedSess !== c.SESSDATA)
+    if (forceNav || !wbi || Date.now() - wbi.at > 6 * 3600_000 || needDede) await nav()
     if (!wbi) throw new Error('拿不到 B 站的签名 key')
     return base + '?' + wbiSign(params, wbi.img, wbi.sub)
+  }
+
+  /** 动态接口遇到 412 风控时，刷新指纹与登录态后自动重试一次。 */
+  async function signedWith412Retry(base, params, reqOpts) {
+    await ensureBuvid()
+    try {
+      return await req(await signed(base, params), reqOpts)
+    } catch (error) {
+      if (error?.code !== 412) throw error
+      log?.debug?.('B 站返回 412，刷新指纹与签名后重试一次')
+      wbi = null
+      buvid3 = ''
+      buvid4 = ''
+      spiFetched = false
+      dedeCheckedSess = ''
+      await ensureBuvid({ force: true })
+      return req(await signed(base, params, { forceNav: true }), reqOpts)
+    }
   }
 
   /** 视频信息。 */
@@ -331,13 +378,18 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
 
   /** UP 主动态列表。 */
   async function dynamicFeed(hostMid, { offset = '' } = {}) {
-    await ensureBuvid()
-    const d = await req(await signed('https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space', {
-      host_mid: String(hostMid),
+    const mid = String(hostMid)
+    const d = await signedWith412Retry('https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space', {
+      host_mid: mid,
       offset,
       timezone_offset: -480,
       features: 'itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote',
-    }))
+    }, {
+      headers: {
+        referer: `https://space.bilibili.com/${encodeURIComponent(mid)}/dynamic`,
+        origin: 'https://space.bilibili.com',
+      },
+    })
     return (d.items || []).map(parseDynamic)
   }
 
@@ -358,10 +410,9 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
 
   /** 按动态 id 反查作者。 */
   async function dynamicAuthor(dynId) {
-    await ensureBuvid()
-    const d = await req(await signed('https://api.bilibili.com/x/polymer/web-dynamic/v1/detail', {
+    const d = await signedWith412Retry('https://api.bilibili.com/x/polymer/web-dynamic/v1/detail', {
       id: String(dynId), features: 'itemOpusStyle,opusBigCover',
-    }))
+    })
     const a = d.item?.modules?.module_author || {}
     if (!a.mid) throw new Error('这条动态里没读到作者')
     return { mid: String(a.mid), name: String(a.name || '') }
