@@ -32,6 +32,7 @@ node extensions/mobile-console/scripts/install.mjs
 - **组网拓扑透明代理（可选，需配置本机回环 `tsTopoUrl`）**：`GET /network/topology`、`POST /network/ping`、`POST /network/alias`
 - **消耗统计与预算护栏**：`GET /usage`、`GET /budget`、`POST /budget/patch`
 - **模型选择与整套方案**：`GET /models/overview`、`POST /models/slot`、`POST /models/overrides`、`POST /models/presets/save`、`POST /models/presets/apply`、`POST /models/presets/restore`、`POST /models/presets/delete`、`POST /models/ping`
+- **Magpie 额度与模型开关（默认指向回环 `127.0.0.1:3425`）**：`GET /magpie/overview`、`GET /magpie/history`、`POST /magpie/quota/refresh`、`POST /magpie/model/toggle`
 
 ## 测试
 

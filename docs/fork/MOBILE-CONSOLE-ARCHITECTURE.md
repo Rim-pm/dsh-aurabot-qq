@@ -71,12 +71,18 @@
 - `POST /models/presets/delete`（`max: 15/分`）：删除指定模型方案
 - `POST /models/ping`（`max: 6/分`）：对指定 DSH 模型发起单次轻量测速（带 `allowDuringBudgetPause: true`）
 
+### 10. Magpie 额度趋势监控与模型级开关（4 条，契约见 [MOBILE-MAGPIE-HANDOFF.md](MOBILE-MAGPIE-HANDOFF.md)）
+- `GET /magpie/overview`（`max: 60/分`）：本机回环聚合 Magpie 网关连通态、Provider / 账号脱敏额度摘要、全部模型及 `enabled` 状态、Aurabot 槽位引用保护标注与乐观锁 `rev`（网关离线/未安装时优雅返回 `available: false`；`GET /overview` 同步可选附带轻量 `magpie` 摘要）
+- `GET /magpie/history`（`max: 30/分`，`?range=24h|7d|30d&provider=`）：融合 Magpie `quota-history` 与本地环形缓存（`modules-data/mobile-console/magpie-history.json`）返回账号额度变化曲线与 `/v1/magpie/usage` 消耗柱状序列
+- `POST /magpie/quota/refresh`（`max: 6/分`）：限流触发 Magpie 刷新额度并返回最新脱敏快照
+- `POST /magpie/model/toggle`（`max: 20/分`）：严格参数白名单 + `rev` 409 乐观锁 + `requestId` 幂等 + 槽位引用保护，经 `execFile` 数组传参调用 `magpie provider models <provider> <+|->model` 仅做模型级启停（`prevEnabled` 供 App 撤销；不做 Provider 开关、进程控制与 Web UI 透传）
+
 ---
 
 ## 三、扩展反向挂载协议（`registerNamespace`）
 
 `mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
-1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`、`usage`、`budget`、`models`）。
+1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`、`usage`、`budget`、`models`、`magpie`）。
 2. **乱序启动与热卸载**：挂载方（如 `oas-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
 3. **OAS 休眠预占位**：`mobile-console` 预先注册 `/oas/*` 10 条精确路径槽位；`oas-notify` 未装/停用时先验 Bearer，再回 `moduleOff: true` 与脱敏休眠默认态。
 

@@ -70,6 +70,7 @@ export function mountCoreRoutes(kit, api, {
   startedAt = Date.now(),
   getBudgetSummary,
   getBackupSummary,
+  getMagpieSummary,
 } = {}) {
   const { open, openWrite, readBody, query } = kit
   const cfgOf = () => api.config?.() || {}
@@ -146,12 +147,14 @@ export function mountCoreRoutes(kit, api, {
     const m = api.use?.('mood')?.state?.() ?? { value: 0, label: '心情模块关着', reason: '' }
     const s = api.core?.hub?.stats?.() || {}
     const budget = typeof getBudgetSummary === 'function' ? getBudgetSummary() : undefined
+    const magpie = typeof getMagpieSummary === 'function' ? await getMagpieSummary() : undefined
     return {
       ok: true,
       mood: { value: m.value ?? 0, label: m.label ?? '', reason: m.reason ?? '', emotionTop: m.emotionTop ?? null },
       outbox: { count: 0, oldestAt: 0, unavailable: true },
       stats: { received: s.received ?? 0, sent: s.sent ?? 0, voice: s.voice ?? 0, stickers: s.stickers ?? 0, errors: s.errors ?? 0, day: s.day ?? '' },
       ...(budget ? { budget } : {}),
+      ...(magpie ? { magpie } : {}),
     }
   })
 
