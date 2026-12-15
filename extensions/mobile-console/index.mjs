@@ -9,6 +9,9 @@
 //   lib/memory.mjs            —— 记忆分页、星图统计与人物总览
 //   lib/little-notes-data.mjs —— 小本本数据读写与乐观锁辅助
 //   lib/little-notes.mjs      —— 小本本 /little-notes/* 开放路由
+//   lib/network.mjs           —— 组网拓扑透明代理（topology/ping/alias）
+//   lib/usage.mjs             —— 消耗统计、预算护栏监控、峰谷状态与预算应急调节
+//   lib/models.mjs            —— 全仓模型槽位单选、按会话例外与整套方案切换/撤销
 //   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS 休眠兜底
 
 import { dirname } from 'node:path'
@@ -19,6 +22,8 @@ import { mountGalleryRoutes } from './lib/gallery.mjs'
 import { mountMemoryRoutes } from './lib/memory.mjs'
 import { mountLittleNotesRoutes } from './lib/little-notes.mjs'
 import { mountNetworkRoutes } from './lib/network.mjs'
+import { mountUsageRoutes } from './lib/usage.mjs'
+import { mountModelRoutes } from './lib/models.mjs'
 import { createNamespaceRegistry } from './lib/registry.mjs'
 
 const BASE_PATH = '/aurabot/api/ext/mobile-console'
@@ -63,10 +68,24 @@ export default {
     const modulesDataRoot = opts.modulesDataRoot || dirname(api.dataDir())
 
     const kit = createMobileKit({ api, settings, getConfig })
+    const usageCtrl = mountUsageRoutes(kit, api, {
+      dataRoot,
+      usageLib: opts.usageLib,
+      budgetLib: opts.budgetLib,
+      fxLib: opts.fxLib,
+      offpeakLib: opts.offpeakLib,
+      now: opts.now,
+    })
+    const modelCtrl = mountModelRoutes(kit, api, {
+      dataRoot,
+      usageCtrl,
+      now: opts.now,
+    })
     const coreCtrl = mountCoreRoutes(kit, api, {
       startedAt,
       dataRoot,
       backupLib: opts.backupLib,
+      getBudgetSummary: usageCtrl.getBudgetSummary,
     })
     mountStickerRoutes(kit, api, { dataRoot })
     mountGalleryRoutes(kit, api, { dataRoot, paintings: opts.paintings })
@@ -91,6 +110,7 @@ export default {
         trustedProxy: isTrustedProxyEnabled(cfg.security?.trustedProxy),
         backupJob: coreCtrl.getBackupJob(),
         networkState: networkCtrl.getState(),
+        presetsCount: modelCtrl.presetsCount(),
         modules: {
           stickers: Boolean(api.has?.('stickers')),
           memory: Boolean(api.has?.('memory')),
@@ -98,6 +118,8 @@ export default {
           littleNotes: Boolean(api.has?.('little-notes')),
           oasNotify: Boolean(api.has?.('oas-notify')),
           network: networkCtrl.isConfigured(),
+          usage: true,
+          models: true,
         },
         namespaces: registry.listNamespaces(),
       }

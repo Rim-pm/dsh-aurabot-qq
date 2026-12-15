@@ -21,7 +21,7 @@
 ### 1. 基础通信与核心聚合（11 条）
 - `GET /info`：运行状态、在线、登录号、模块清单与 `startedAt`
 - `POST /send`：发送消息到主人或白名单目标，返回稳定 `status: 'sent' | 'dryrun' | 'disabled'`
-- `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`）
+- `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`；向后兼容附带轻量 `budget` 摘要）
 - `GET /self`：当前人格摘要（无 `raw`）、语音偏好与记忆数
 - `GET /memory`：记忆总量、归档、向量状态与联想统计
 - `GET /expression`：表情包数、翻唱状态、生图就绪度、Edge 语音状态
@@ -50,12 +50,27 @@
 ### 7. 组网拓扑透明代理（3 条，需配置本机回环 `tsTopoUrl`）
 - `GET /network/topology`、`POST /network/ping`、`POST /network/alias`（契约见 [NETWORK-TOPOLOGY-MOBILE.md](NETWORK-TOPOLOGY-MOBILE.md)）
 
+### 8. 消耗统计与预算护栏（3 条）
+- `GET /usage`（`?range=today|yesterday|7|30|month|all&fx=0|1|refresh`）：用量汇总与分项明细（`byChat` 脱敏附 `label`）、ECB 汇率 `fx`、实时 `budget` 状态、`config`、`offPeak` 峰谷状态、乐观锁 `rev`
+- `GET /budget`：轻量预算状态、护栏配置、`offPeak` 峰谷状态与 `rev`
+- `POST /budget/patch`（`max: 15/分`）：预算应急调节（白名单键 + `rev` 乐观锁 409 + 兜底模型校验 + 函数式 `setConfig` 实时联动 `budgetGuard`）
+
+### 9. 模型选择与整套方案（8 条）
+- `GET /models/overview`（`?refresh=1` 可刷新能力缓存）：`availableModels`、全仓声明式 `slots`（11 个 DSH 槽位 + 6 个脱敏多模态/检索槽位，含 `configured` / `effective` / `overriddenByBudget`）、`overrides`（按私聊/群聊例外）、`presets`、当前匹配态 `active`（`exact` / `modified` / `custom`）与乐观锁 `rev`
+- `POST /models/slot`（`max: 20/分`）：单个模型槽位修改（校验模型存在性、`rev` 409 乐观锁、高副作用槽位如 `memory.vector.model` 需 `acknowledgeSideEffect: true`）
+- `POST /models/overrides`（`max: 20/分`）：按私聊/群聊例外模型的 `set` / `remove` / `setEffort`
+- `POST /models/presets/save`（`max: 15/分`）：保存/覆盖模型方案（支持 `fromCurrent: true` 快照或指定稀疏 `slots` 子集，落盘 `modules-data/mobile-console/model-presets.json`）
+- `POST /models/presets/apply`（`max: 15/分`）：应用整套方案（支持 `dryRun: true` 预览差异列表、整批 DSH 模型事务性校验、返回 `previousSnapshot` 供秒级撤销）
+- `POST /models/presets/restore`（`max: 15/分`）：按 `previousSnapshot` 原子回滚上次方案切换
+- `POST /models/presets/delete`（`max: 15/分`）：删除指定模型方案
+- `POST /models/ping`（`max: 6/分`）：对指定 DSH 模型发起单次轻量测速（带 `allowDuringBudgetPause: true`）
+
 ---
 
 ## 三、扩展反向挂载协议（`registerNamespace`）
 
 `mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
-1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`）。
+1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`、`usage`、`budget`、`models`）。
 2. **乱序启动与热卸载**：挂载方（如 `oas-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
 3. **OAS 休眠预占位**：`mobile-console` 预先注册 `/oas/*` 10 条精确路径槽位；`oas-notify` 未装/停用时先验 Bearer，再回 `moduleOff: true` 与脱敏休眠默认态。
 

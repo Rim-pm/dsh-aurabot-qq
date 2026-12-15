@@ -70,6 +70,8 @@ return function MobileConsolePanel({ settings, toast }) {
               : st.networkState === 'invalid'
                 ? '地址非回环（已拒绝）'
                 : '未配置',
+            ' · 消耗与预算：', st.modules?.usage ? '开' : '关',
+            ' · 模型与方案：', st.modules?.models ? `开（${st.presetsCount ?? 0} 套）` : '关',
           ),
         ),
       ),

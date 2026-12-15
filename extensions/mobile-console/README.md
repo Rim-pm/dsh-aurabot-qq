@@ -29,6 +29,8 @@ node extensions/mobile-console/scripts/install.mjs
 - **小本本**：`GET /little-notes/overview`、`GET /little-notes/notes`、`POST /little-notes/add`、`POST /little-notes/delete`、`POST /little-notes/restore`、`POST /little-notes/pin`、`POST /little-notes/lock`
 - **OAS 联动（由 `oas-notify` 挂载，停用时返回休眠默认态）**：`GET /oas/overview`、`GET /oas/status`、`GET /oas/alerts`、`GET /oas/stats`、`POST /oas/settings`、`POST /oas/mute`、`POST /oas/unmute`、`GET /oas/control/catalog`、`POST /oas/control`、`GET /oas/actions`
 - **组网拓扑透明代理（可选，需配置本机回环 `tsTopoUrl`）**：`GET /network/topology`、`POST /network/ping`、`POST /network/alias`
+- **消耗统计与预算护栏**：`GET /usage`、`GET /budget`、`POST /budget/patch`
+- **模型选择与整套方案**：`GET /models/overview`、`POST /models/slot`、`POST /models/overrides`、`POST /models/presets/save`、`POST /models/presets/apply`、`POST /models/presets/restore`、`POST /models/presets/delete`、`POST /models/ping`
 
 ## 测试
 

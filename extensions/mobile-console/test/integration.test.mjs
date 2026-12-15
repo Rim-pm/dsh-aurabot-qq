@@ -87,6 +87,7 @@ test('远端 + Bearer 访问 /ext/mobile-console/* 全通，无 Bearer 返回 co
   const paths = [
     '/info', '/overview', '/self', '/memory', '/expression', '/platforms', '/system', '/logs',
     '/stickers', '/gallery', '/memories', '/memory/graph-state', '/persona/overview',
+    '/usage', '/budget', '/models/overview',
   ]
   for (const p of paths) {
     const okRes = await fake.call(BASE + p, null, { host: 'evil.example', ...auth() }, '203.0.113.7')
@@ -179,6 +180,68 @@ test('组网透明代理端到端：未配置回 moduleOff，配置真实回环 
   assert.deepEqual(calls[3].body, { id: 'n1', alias: '主力手机' })
 })
 
+test('消耗预算与模型方案端到端：真宿主配置落盘、热更新与撤销，停用扩展回 403', async () => {
+  const jsonHeaders = { ...auth(), 'content-type': 'application/json' }
+  const b0 = (await fake.call(BASE + '/budget', null, auth(), '203.0.113.7')).json()
+  assert.equal(b0.ok, true)
+
+  const patched = (await fake.call(BASE + '/budget/patch', {
+    rev: b0.rev,
+    enabled: true,
+    monthlyUSD: 88,
+    warnPct: 70,
+    hardPct: 90,
+    fallbackModel: { provider: 'fake', model: 'fake-1', reasoningEffort: 'low' },
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(patched.ok, true)
+  assert.equal(api.getConfig().budget.enabled, true)
+  assert.equal(api.getConfig().budget.monthlyUSD, 88)
+
+  const ovWithBudget = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(ovWithBudget.budget.enabled, true)
+  assert.equal(ovWithBudget.budget.monthlyUSD, 88)
+
+  const m0 = (await fake.call(BASE + '/models/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(m0.ok, true)
+  assert.ok(m0.availableModels.some((m) => m.provider === 'fake' && m.model === 'fake-1'))
+
+  const slotRes = (await fake.call(BASE + '/models/slot', {
+    slotId: 'chat.global',
+    value: { provider: 'fake', model: 'm-pdef', reasoningEffort: 'low', vision: 'auto' },
+    rev: m0.rev,
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(slotRes.ok, true)
+  assert.equal(api.getConfig().model.model, 'm-pdef')
+
+  const saveP1 = (await fake.call(BASE + '/models/presets/save', {
+    id: 'e2e-p1',
+    name: 'E2E 方案一',
+    fromCurrent: true,
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(saveP1.ok, true)
+
+  const saveP2 = (await fake.call(BASE + '/models/presets/save', {
+    id: 'e2e-p2',
+    name: 'E2E 方案二',
+    slots: { 'chat.global': { provider: 'fake', model: 'm-gdef', reasoningEffort: 'low', vision: 'auto' } },
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(saveP2.ok, true)
+
+  const applied = (await fake.call(BASE + '/models/presets/apply', {
+    id: 'e2e-p2',
+    rev: saveP2.rev,
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(applied.ok, true)
+  assert.equal(api.getConfig().model.model, 'm-gdef')
+
+  const restored = (await fake.call(BASE + '/models/presets/restore', {
+    snapshot: applied.previousSnapshot,
+    rev: applied.rev,
+  }, jsonHeaders, '203.0.113.7')).json()
+  assert.equal(restored.ok, true)
+  assert.equal(api.getConfig().model.model, 'm-pdef')
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -229,4 +292,8 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blocked.status, 403)
   const blockedNet = await fake.call(BASE + '/network/topology', null, auth(), '203.0.113.7')
   assert.equal(blockedNet.status, 403)
+  const blockedUsage = await fake.call(BASE + '/usage', null, auth(), '203.0.113.7')
+  assert.equal(blockedUsage.status, 403)
+  const blockedModels = await fake.call(BASE + '/models/overview', null, auth(), '203.0.113.7')
+  assert.equal(blockedModels.status, 403)
 })
