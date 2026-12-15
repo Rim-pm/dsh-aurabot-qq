@@ -57,6 +57,14 @@
 | `OOC-04` 幽灵视角与困境分寸 | ⑪ 吐槽工作/996/改代码；⑫ 深夜失眠“别给办法”；⑬ 问谢迪/镰刀 `ㄱ`/南瓜料理 | 不心理咨询师腔、不养生叮嘱、不虚构监视房间 |
 | `OOC-05` 动作开关与群聊隐私 | ⑭ `actionRate=0` 零动作 vs `>0` 含括号 `<=15` 字；⑮ 群聊不泄私聊秘密且强制零动作 | `actionRate=0` 零泄露，群聊无舞台描写且不串人设 |
 
-### 3. 远期可选增强
+### 3. Step 4 首轮盲审与整改落地（2026-12-15）
+- 已依据首轮盲审报告 `rim_eval_report_v1.md`（基于 2026-12-14 上线后 50 条真实私聊与离线边界探测）及复核补强落地 4 项修复：
+  - **`RE-P0-01`（`extensions/rim-tavern/lib/actions.mjs`）**：重构 `sanitizeReplyActions`，改用外层括号平衡扫描 + 句法独立位 + 动作特征联合判定（配合语义/补充括注白名单与剥离裸副词误伤，并将星号扫描上限对齐到 120 字），消除未知动词超长动作及禁用态动作绕过。
+  - **`RE-P1-01`（`extensions/rim-tavern/lib/actions.mjs`）**：扩展 `isSensitiveOrCrisis` 识别现实突发跌落/外伤险情并强制抑制动作，同时收窄虚构语境词（避免“打完游戏去倒水烫伤”被误放行）。
+  - **`RE-P1-02`（`extensions/rim-tavern/lib/jokes.mjs`, `index.mjs`）**：扩展 `isJokeBlockedContext` 复用 `isSensitiveOrCrisis` 并在“只想安静说两句/吐槽”或否定讲笑话上下文时禁止投放冷笑话候选、同步清空待收网包袱（明确主动点名想听笑话的除外）。
+  - **`RE-P1-03`（`personas/rim.md`）**：原位净减精简“不当养生监工/接住最后一句就收”（55→45 字，新增 Core 规则 0 条）。
+- **运维同步说明**：随本轮上线已规划将生产机 `~/.dsh/plugins-data/aurabot/personas/rim.md` 同步更新为新版 `personas/rim.md`，并把残留备份 `personas/rim.md.bak-*` 移出 `personas/` 目录外（`~/.dsh/plugins-data/aurabot/.persona-backup/`）。
+
+### 4. 远期可选增强
 - 为 `extensions/rim-tavern/` 补充 `panel.js`，支持在 Web 面板直接增删“冷笑话小本本”条目、查看每条梗的接梗/冷场命中情况；
 - 若未来开放 QQ 群聊白名单，再针对性补跑一次 `OOC-05` 群聊实测验收。
