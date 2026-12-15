@@ -22,7 +22,8 @@ node extensions/mobile-console/scripts/install.mjs
 ## 接口清单（前缀 `/aurabot/api/ext/mobile-console`）
 
 - **基础**：`GET /info`、`POST /send`
-- **总览与系统**：`GET /overview`、`GET /self`、`GET /memory`、`GET /expression`、`GET /platforms`、`GET /system`、`GET /logs`、`POST /persona/use`、`POST /backup/create`
+- **总览与系统**：`GET /overview`、`GET /self`、`GET /memory`、`GET /expression`、`GET /platforms`、`GET /system`、`GET /logs`、`POST /persona/use`
+- **备份管理与受控下载**：`GET /backups`、`POST /backup/create`、`POST /backup/push`、`GET /backup/remote/list`、`GET /backup/download`（默认关闭，需在扩展设置开启 `allowBackupDownload`）
 - **表情包**：`GET /stickers`、`GET /sticker/image`、`GET /sticker/thumb`、`POST /sticker/rename`、`POST /sticker/delete`、`POST /sticker/delete-batch`、`POST /sticker/upload`
 - **画廊与生图**：`GET /gallery`、`GET /gallery/image`、`POST /image/draw`
 - **记忆**：`GET /memories`、`GET /memory/graph-state`、`GET /persona/overview`

@@ -242,6 +242,53 @@ test('消耗预算与模型方案端到端：真宿主配置落盘、热更新�
   assert.equal(api.getConfig().model.model, 'm-pdef')
 })
 
+test('备份管理与受控下载端到端：仅配置打包、默认禁下载 403、开开关后拉取真实 ZIP', async () => {
+  const list0 = (await fake.call(BASE + '/backups', null, auth(), '203.0.113.7')).json()
+  assert.equal(list0.ok, true)
+  assert.equal(list0.downloadEnabled, false)
+
+  const created = (await fake.call(
+    BASE + '/backup/create',
+    { configOnly: true },
+    { ...auth(), 'content-type': 'application/json' },
+    '203.0.113.7',
+    'POST',
+  )).json()
+  assert.equal(created.ok, true)
+  assert.equal(created.configOnly, true)
+
+  let list1 = null
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 50))
+    list1 = (await fake.call(BASE + '/backups', null, auth(), '203.0.113.7')).json()
+    if (list1.items.length > 0 && !list1.job?.running) break
+  }
+  assert.equal(list1.items.length > 0, true)
+  const cfgZip = list1.items[0]
+  assert.equal(cfgZip.kind, 'config')
+  assert.equal(cfgZip.downloadable, false)
+
+  // 默认关闭下载开关时返回 HTTP 403
+  const denied = await fake.call(BASE + '/backup/download?name=' + encodeURIComponent(cfgZip.name), null, auth(), '203.0.113.7')
+  assert.equal(denied.status, 403)
+
+  // 开启 allowBackupDownload 后可正常下载且前 4 字节为 ZIP 魔数 PK\x03\x04
+  api.setConfig({
+    ...api.getConfig(),
+    ext: {
+      ...(api.getConfig().ext || {}),
+      'mobile-console': {
+        ...(api.getConfig().ext?.['mobile-console'] || {}),
+        allowBackupDownload: true,
+      },
+    },
+  })
+  const dl = await fake.call(BASE + '/backup/download?name=' + encodeURIComponent(cfgZip.name), null, auth(), '203.0.113.7')
+  assert.equal(dl.status, 200)
+  const rawBuf = Buffer.isBuffer(dl.raw()) ? dl.raw() : Buffer.from(dl.raw())
+  assert.equal(rawBuf.subarray(0, 4).toString('hex'), '504b0304')
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -296,4 +343,8 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blockedUsage.status, 403)
   const blockedModels = await fake.call(BASE + '/models/overview', null, auth(), '203.0.113.7')
   assert.equal(blockedModels.status, 403)
+  const blockedBackups = await fake.call(BASE + '/backups', null, auth(), '203.0.113.7')
+  assert.equal(blockedBackups.status, 403)
+  const blockedDownload = await fake.call(BASE + '/backup/download?name=aurabot-config-20261215-0000.zip', null, auth(), '203.0.113.7')
+  assert.equal(blockedDownload.status, 403)
 })

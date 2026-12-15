@@ -6,7 +6,8 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md) | 独立扩展 `extensions/mobile-console`（`/ext/mobile-console/*`）契约、41 接口与反向挂载协议 | 现行契约 |
+| [MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md) | 独立扩展 `extensions/mobile-console`（`/ext/mobile-console/*`）契约、接口清单与反向挂载协议 | 现行契约 |
+| [MOBILE-BACKUP-DESIGN.md](MOBILE-BACKUP-DESIGN.md) | 手机端备份管理方案设计（全量/仅配置打包、云备份联动与受控流式下载契约） | 定稿契约 |
 | [FORK-DESIGN.md](FORK-DESIGN.md) | 本 fork 相对上游的定制设计与运维差异（扩展、`wrapUp`、`feed`、安全闸与核内 5 组补丁台账） | 现行说明 |
 | [CHANGELOG.md](CHANGELOG.md) | 本 fork 独有演进与修复记录（上游 `CHANGELOG.md` 保持同步） | 现行记录 |
 | [PITFALLS.md](PITFALLS.md) | 本 fork 排坑备忘（上游 `docs/pitfalls.md` 保持同步） | 现行记录 |

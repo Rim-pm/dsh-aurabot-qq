@@ -1,7 +1,4 @@
-// 核心聚合与控制开放接口：info、send、overview、self、memory、expression、platforms、system、logs、persona/use、backup/create。
-
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+// 核心聚合与控制开放接口：info、send、overview、self、memory、expression、platforms、system、logs、persona/use。
 
 const HEX_RE = /[0-9a-f]{32,}/gi
 const QUERY_SECRET_RE = /([?&](?:token|access_token|secret)=)[^&#\s]+/gi
@@ -69,73 +66,13 @@ function appPerms(perms, pairs) {
   return Object.fromEntries(pairs.map(([k, out]) => [out, permLevel(perms?.[k])]))
 }
 
-function listBackupsFallback(rootDir) {
-  const dir = join(rootDir, 'backups')
-  if (!existsSync(dir)) return []
-  try {
-    return readdirSync(dir)
-      .filter((n) => n.endsWith('.zip') && n !== 'incoming.zip')
-      .map((name) => {
-        const st = statSync(join(dir, name))
-        return { name, bytes: st.size, at: st.mtimeMs }
-      })
-      .sort((a, b) => b.at - a.at)
-  } catch {
-    return []
-  }
-}
-
 export function mountCoreRoutes(kit, api, {
   startedAt = Date.now(),
-  dataRoot,
-  backupLib,
   getBudgetSummary,
+  getBackupSummary,
 } = {}) {
   const { open, openWrite, readBody, query } = kit
-  const rootDir = dataRoot || dirname(dirname(api.dataDir()))
   const cfgOf = () => api.config?.() || {}
-
-  let backupJob = null
-
-  const getBackupLib = () => {
-    if (backupLib) return backupLib
-    try { return api.lib?.('core/backup.js') || null } catch { return null }
-  }
-
-  const listBackups = () => {
-    const lib = getBackupLib()
-    if (typeof lib?.listBackups === 'function') return lib.listBackups()
-    return listBackupsFallback(rootDir)
-  }
-
-  const startBackupJob = () => {
-    if (backupJob?.running) return { ok: false, message: '上一个备份还在打包' }
-    const lib = getBackupLib()
-    if (typeof lib?.createBackup !== 'function') {
-      return { ok: false, message: '当前宿主不支持从扩展触发备份' }
-    }
-    const cfg = cfgOf()
-    let workspaceDir = cfg.workspaceDir || ''
-    try {
-      const hubLib = api.lib?.('chat/hub.js')
-      if (typeof hubLib?.workspaceDirOf === 'function') workspaceDir = hubLib.workspaceDirOf(cfg)
-    } catch {}
-    backupJob = { running: true, done: 0, total: 0 }
-    lib.createBackup({
-      version: api.version || '',
-      workspaceDir,
-      onProgress: (p) => { backupJob = { ...backupJob, ...p } },
-    })
-      .then((result) => {
-        backupJob = { running: false, result }
-        api.log?.info?.(`手机端备份完成：${result.name}，${result.files} 个文件`)
-      })
-      .catch((error) => {
-        backupJob = { running: false, error: error.message }
-        api.log?.error?.('手机端备份失败：', error.message)
-      })
-    return { ok: true, message: '开始打包了' }
-  }
 
   const sendFallback = async ({ target, text } = {}) => {
     const cfg = cfgOf()
@@ -204,8 +141,6 @@ export function mountCoreRoutes(kit, api, {
     api.log?.info?.(`手机端切换人格 → ${id}`)
     return { ok: true, current: id, message: '切换好了，下一轮回复起生效' }
   }, { max: 6 })
-
-  openWrite('/backup/create', async () => startBackupJob(), { max: 3, json: false })
 
   open('/overview', async () => {
     const m = api.use?.('mood')?.state?.() ?? { value: 0, label: '心情模块关着', reason: '' }
@@ -321,20 +256,16 @@ export function mountCoreRoutes(kit, api, {
       ...Object.keys(g.overrides || {}),
       ...(c.memory?.passiveGroups || []),
     ].map(String))]
-    const backups = listBackups()
+    const backup = typeof getBackupSummary === 'function'
+      ? getBackupSummary()
+      : { last: null, count: 0, running: false, done: 0, total: 0 }
     const s = c.snowluma || {}
     const auto = c.gateway === 'onebot' || (s.httpUrl && s.wsUrl) ? null : api.core?.snowluma?.endpoint?.()
     return {
       ok: true,
       endpoint: redactTokens({ httpUrl: s.httpUrl || auto?.httpUrl || '', wsUrl: s.wsUrl || auto?.wsUrl || '' }),
       modules: { total: list.length, running: list.filter((m) => m.running !== null).length },
-      backup: {
-        last: backups[0] ?? null,
-        count: backups.length,
-        running: Boolean(backupJob?.running),
-        done: Number(backupJob?.done || 0),
-        total: Number(backupJob?.total || 0),
-      },
+      backup,
       settings: {
         privateWhitelist: (c.allow?.private || []).map(String),
         groups: groupIds.map((id) => ({ id, mode: groupResponseMode(c, id) })),
@@ -351,5 +282,5 @@ export function mountCoreRoutes(kit, api, {
     return { ok: true, entries }
   })
 
-  return { getBackupJob: () => backupJob }
+  return {}
 }
