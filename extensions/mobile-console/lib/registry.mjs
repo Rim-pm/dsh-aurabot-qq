@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 export const RESERVED_NAMESPACES = new Set([
   'info', 'send', 'overview', 'self', 'memory', 'memories', 'expression',
   'platforms', 'system', 'logs', 'persona', 'backup', 'stickers', 'sticker',
-  'gallery', 'image', 'little-notes', 'network',
+  'gallery', 'image', 'little-notes', 'network', 'usage', 'budget', 'models',
 ])
 
 const OAS_ID = 'oas-notify'
