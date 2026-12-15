@@ -28,12 +28,15 @@ export const MICRO_ACTIONS = [
   '（把注意力放回来）',
 ]
 
-// 真实痛苦、紧急危机或严肃追问真实 AI 身份时，强制回归纯文字，不加任何舞台微动作。
+// 真实痛苦、紧急危机、突发现实跌落险情或严肃追问真实 AI 身份时，强制回归纯文字，不加任何舞台微动作。
 const SENSITIVE_OR_CRISIS_RE = /(?:想死|自杀|割腕|跳楼|轻生|活不下去|崩溃了|撑不住了|救命|急救|医院|报警|出车祸|说真的.*(?:AI|人工智能|机器人)|严肃问.*(?:AI|人工智能)|别演了.*(?:AI|程序))/i
+const ACUTE_ACCIDENT_RE = /(?:踩空|摔下来|摔倒|跌倒|滑倒|磕破|流血|烫伤|割伤|扭伤|砸到|差点摔|险些摔)/
+const FICTIONAL_OR_GAME_RE = /(?:游戏里|在游戏|游戏中|角色|副本|BOSS|剧情里|动画里|漫画里|梦里)/i
 const ACTION_CUE_RE = /(?:镰刀|喝茶|茶杯|抽鬼牌|面具|好冷|冷笑话|噗|\[戳了戳你\])/i
 
-// 明显的舞台动作括注特征：仅当括号内容符合动作/神态描写时才当微动作校验，避免误伤技术说明或颜文字。
-const STAGE_VERB_RE = /(?:轻笑|笑了一下|笑了笑|点头|偏过?头|歪头|低头|低下头|抬起?头|停顿|顿了?一下|停住|思索|思考|抚摸|轻抚|摩挲|放稳|放下|捧着|端起|看了看|望向|看向|鼓起?腮|移到一旁|理好手牌|收起笑意|听着|注意力|眨了?眨眼|叹了?口气|摆摆手|沉默着|无措|微不可察)/
+// 明显的舞台动作括注特征：配合独立位置判定识别，避免新动词绕过且不误伤语义括注或颜文字。
+const STAGE_VERB_RE = /(?:轻笑|笑了一下|笑了笑|点头|偏过?头|歪头|低头|低下头|抬起?头|转过?头|把头|停顿|顿了?一下|停住|思索|思考|抚摸|轻抚|摩挲|放稳|放下|捧着|端起|看了看|看了一眼|瞄了一眼|望向|看向|鼓起?腮|移到一旁|理好手牌|收起笑意|听着|注意力|眨了?眨眼|叹了?口气|摆摆手|沉默着|无措|微不可察|吓了一跳|愣了?一下|叠起|握紧|松开|揉了揉|伸手|转身|撇嘴|挑眉|抿嘴|咽了口|深吸)/
+const SEMANTIC_GLOSS_RE = /^(?:注[:：]?|即|也就是|换句话说|比如|例如|如[:：]?|含|不含|见|约|共|仅|限|第?[0-9一二三四五六七八九十]+|上午|下午|晚上|中午|周一|周二|周三|周四|周五|周六|周日|星期.|可选|必填|略|暂定|原话|译|附|顺带一提|顺便一提|另外|补充[:：]?|其实|不过|虽然|不是|算是|大概|应该|至少|或者|以及|包括|又称|简称|俗称|全称)/
 const EMOTICON_RE = /[￣▽△ω･｀´╯╰≧≦ﾟДﾟ∀・｀_´\-_+\^]/
 
 function codeRanges(text) {
@@ -49,7 +52,10 @@ function insideRanges(ranges, start, end) {
 }
 
 export function isSensitiveOrCrisis(text) {
-  return SENSITIVE_OR_CRISIS_RE.test(String(text || ''))
+  const s = String(text || '')
+  if (!s) return false
+  if (SENSITIVE_OR_CRISIS_RE.test(s)) return true
+  return ACUTE_ACCIDENT_RE.test(s) && !FICTIONAL_OR_GAME_RE.test(s)
 }
 
 export function shouldAllowAction({ kind = 'private', actionRate = 0, queryText = '', rng = Math.random } = {}) {
@@ -68,17 +74,79 @@ export function buildActionPromptHint(maxChars = ACTION_MAX_CHARS) {
   ].join('\n')
 }
 
-function isStageActionPhrase(inner) {
-  const s = String(inner || '').trim()
-  if (!s) return false
-  if (EMOTICON_RE.test(s)) return false
-  return STAGE_VERB_RE.test(s)
+function findOutermostBrackets(raw, codes) {
+  const spans = []
+  const maxSpan = 120
+  let i = 0
+  while (i < raw.length) {
+    const ch = raw[i]
+    if ((ch !== '（' && ch !== '(') || insideRanges(codes, i, i + 1)) {
+      i++
+      continue
+    }
+    const start = i
+    const open = ch
+    let depth = 1
+    let hasNested = false
+    let hasNewline = false
+    let j = i + 1
+    let matchedEnd = -1
+    while (j < raw.length && j - start <= maxSpan) {
+      const c = raw[j]
+      if (c === '\n' || c === '\r') hasNewline = true
+      if (c === '（' || c === '(') {
+        depth++
+        hasNested = true
+      } else if (c === '）' || c === ')') {
+        depth--
+        if (depth === 0) {
+          matchedEnd = j + 1
+          break
+        }
+      }
+      j++
+    }
+    if (matchedEnd !== -1) {
+      const close = raw[matchedEnd - 1]
+      spans.push({
+        start,
+        end: matchedEnd,
+        open,
+        close,
+        inner: raw.slice(start + 1, matchedEnd - 1),
+        hasNested,
+        hasNewline,
+      })
+      i = matchedEnd
+    } else {
+      i++
+    }
+  }
+  return spans
+}
+
+function isStandaloneSlot(raw, start, prevCandidateEnd) {
+  if (prevCandidateEnd >= 0 && /^[ \t]*$/.test(raw.slice(prevCandidateEnd, start))) {
+    return true
+  }
+  const before = raw.slice(0, start).replace(/[ \t]+$/, '')
+  return !before || /[\n。！？…]$/.test(before)
+}
+
+function isStageCandidate(raw, start, inner, open, prevCandidateEnd) {
+  const trimmed = String(inner || '').trim()
+  if (!trimmed) return false
+  if (EMOTICON_RE.test(trimmed)) return false
+  if (open === '(' && start > 0 && /[A-Za-z0-9_$]/.test(raw[start - 1])) return false
+  if (!/[\u4e00-\u9fff]/.test(trimmed)) return false
+  if (SEMANTIC_GLOSS_RE.test(trimmed)) return false
+  return STAGE_VERB_RE.test(trimmed) || isStandaloneSlot(raw, start, prevCandidateEnd)
 }
 
 /**
  * 出站微动作守卫：
- * - allowAction === false：剥离明显的括号舞台动作与星号斜体舞台描写；
- * - allowAction === true：只保留第一处合法全角中文括号微动作（<= maxChars 字），剥离多余或超长动作。
+ * - allowAction === false：剥离独立舞台括号动作与星号斜体舞台描写；
+ * - allowAction === true：只保留第一处合法全角中文括号微动作（单层无换行，<= maxChars 字），剥离多余、半角或超长动作。
  */
 export function sanitizeReplyActions(text, { allowAction = false, maxChars = ACTION_MAX_CHARS } = {}) {
   const raw = String(text || '')
@@ -87,31 +155,33 @@ export function sanitizeReplyActions(text, { allowAction = false, maxChars = ACT
   const codes = codeRanges(raw)
   const removals = []
   let keptOne = false
+  let prevCandidateEnd = -1
 
-  // 1. 扫描所有括号片段，识别舞台动作描写
-  for (const m of raw.matchAll(/[（(]([^（）()\n]{1,60})[）)]/g)) {
-    const start = m.index
-    const end = start + m[0].length
+  // 1. 扫描所有最外层括号片段，按句法独立位与动作特征识别舞台描写
+  for (const span of findOutermostBrackets(raw, codes)) {
+    const { start, end, open, close, inner, hasNested, hasNewline } = span
     if (insideRanges(codes, start, end)) continue
-    const inner = m[1]
-    if (!isStageActionPhrase(inner)) continue
+    if (!isStageCandidate(raw, start, inner, open, prevCandidateEnd)) continue
 
-    const isFullWidth = m[0].startsWith('（') && m[0].endsWith('）')
-    const charLen = [...m[0]].length
-    if (allowAction && !keptOne && isFullWidth && charLen <= maxChars) {
+    prevCandidateEnd = end
+    const isFullWidth = open === '（' && close === '）'
+    const charLen = [...raw.slice(start, end)].length
+    if (allowAction && !keptOne && isFullWidth && !hasNested && !hasNewline && charLen <= maxChars) {
       keptOne = true
       continue
     }
     removals.push([start, end])
   }
 
-  // 2. 扫描星号舞台动作 *轻笑一声*（非 Markdown 加粗，且含动作词）
-  for (const m of raw.matchAll(/(^|[^*])\*([^*\n]{2,40})\*(?!\*)/g)) {
-    const prefixLen = m[1].length
-    const start = m.index + prefixLen
-    const end = m.index + m[0].length
+  // 2. 扫描星号舞台动作 *轻笑一声*（避开 a*b*c 与 Markdown 加粗）
+  for (const m of raw.matchAll(/(?<![A-Za-z0-9_*])\*([^*\n]{2,120})\*(?![A-Za-z0-9_*])/g)) {
+    const start = m.index
+    const end = start + m[0].length
     if (insideRanges(codes, start, end)) continue
-    if (!isStageActionPhrase(m[2])) continue
+    const trimmed = m[1].trim()
+    if (!/[\u4e00-\u9fff]/.test(trimmed) || EMOTICON_RE.test(trimmed)) continue
+    if (SEMANTIC_GLOSS_RE.test(trimmed)) continue
+    if (!STAGE_VERB_RE.test(trimmed) && !isStandaloneSlot(raw, start, -1)) continue
     removals.push([start, end])
   }
 

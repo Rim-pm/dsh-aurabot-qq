@@ -3,14 +3,24 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { BUNDLED_JOKES } from './jokes-data.mjs'
+import { isSensitiveOrCrisis } from './actions.mjs'
 
-const STOP_OR_DISTRESS_RE = /(?:别讲冷笑话|别开玩笑|别逗了|不想听笑话|别说了|认真说|正经说|难受死|崩溃|撑不住|很焦虑|很害怕|帮我看看报错|救命|急事)/i
+const STOP_OR_DISTRESS_RE = /(?:别讲(?:冷)?笑话|别开玩笑|别逗了|别逗我笑|不想听(?:冷)?笑话|别说了|认真说|正经说|难受死|崩溃|撑不住|很焦虑|很害怕|帮我看看报错|救命|急事)/i
+const QUIET_TALK_RE = /(?:安静(?:说|聊|待|陪)|只想(?:安静|吐槽|说说话|说两句)|别吵|让我静静|不想听大道理)/i
+const NEGATED_JOKE_RE = /(?:别|不要|不想|莫|不用)(?:再|给我)?(?:讲个?(?:冷)?笑话|听个?(?:冷)?笑话|来个?(?:冷)?梗|逗我笑)/i
+const EXPLICIT_WANT_JOKE_RE = /(?<![别不莫])(?:想听个?(?:冷)?笑话|讲个?(?:冷)?笑话|来个?(?:冷)?梗|逗我笑)/i
 const POSITIVE_FEEDBACK_RE = /(?:哈哈|好笑|噗|有点意思|接住了|妙啊|还不错|这梗行|冷到了|哈哈哈哈)/i
 const COLD_FEEDBACK_RE = /(?:好冷|真冷|冷死|冷场|不好笑|什么鬼|冷到了|好尬|好冷啊|冷啊)/i
 const BITE_QUESTION_RE = /(?:为什么|怎么了|啥意思|什么意思|哪里|然后呢|细说|展开说说|怎么讲|啥呀)/i
 
 export function isJokeBlockedContext(text) {
-  return STOP_OR_DISTRESS_RE.test(String(text || ''))
+  const s = String(text || '').trim()
+  if (!s) return false
+  if (STOP_OR_DISTRESS_RE.test(s) || NEGATED_JOKE_RE.test(s)) return true
+  if (isSensitiveOrCrisis(s)) return true
+  // 用户明确只求安静说两句时，不投放冷笑话候选（明确主动点名想听笑话的例外）
+  if (QUIET_TALK_RE.test(s) && !EXPLICIT_WANT_JOKE_RE.test(s)) return true
+  return false
 }
 
 export function detectUserJokeFeedback(text) {

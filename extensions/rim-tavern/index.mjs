@@ -21,6 +21,7 @@ import {
   formatPendingPunchlineHint,
   detectPunchlineSetupUsed,
   detectUserJokeFeedback,
+  isJokeBlockedContext,
 } from './lib/jokes.mjs'
 import { buildSceneRule } from './lib/scene-masks.mjs'
 
@@ -158,7 +159,7 @@ export default {
         if (st.pendingPunchline) {
           const pending = st.pendingPunchline
           const fb = detectUserJokeFeedback(queryText)
-          if (fb === 'stop') {
+          if (fb === 'stop' || isJokeBlockedContext(queryText)) {
             st.pendingPunchline = null
           } else {
             blocks.push(formatPendingPunchlineHint(pending))
