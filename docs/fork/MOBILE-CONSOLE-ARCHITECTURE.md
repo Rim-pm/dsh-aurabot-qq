@@ -18,7 +18,7 @@
 
 ## 二、全量接口清单（统一基路径 `/aurabot/api/ext/mobile-console`）
 
-### 1. 基础通信与核心聚合（11 条）
+### 1. 基础通信与核心聚合（10 条）
 - `GET /info`：运行状态、在线、登录号、模块清单与 `startedAt`
 - `POST /send`：发送消息到主人或白名单目标，返回稳定 `status: 'sent' | 'dryrun' | 'disabled'`
 - `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`；向后兼容附带轻量 `budget` 摘要）
@@ -29,7 +29,13 @@
 - `GET /system`：脱敏节点地址、模块运行数、扩展独立 `backupJob` 进度、白名单与群模式
 - `GET /logs`：最近日志（`limit` 1..500）
 - `POST /persona/use`：切换当前人格（`max: 6/分`）
-- `POST /backup/create`：触发扩展独立异步备份（`max: 3/分`）
+
+### 1.1 备份管理与受控下载（5 条，完整契约见 [MOBILE-BACKUP-DESIGN.md](MOBILE-BACKUP-DESIGN.md)）
+- `GET /backups`：本地备份列表（含 `full`/`config`/`archive` 类型标注）、`allowBackupDownload` 状态、脱敏云备份配置摘要与打包/推送任务状态
+- `POST /backup/create`（`max: 3/分`）：触发扩展独立异步备份（支持可选 `{ configOnly?: boolean }`）
+- `POST /backup/push`（`max: 2/分`）：触发云备份推送（支持 `{ pack?, configOnly?, name? }`，与本地打包互斥）
+- `GET /backup/remote/list`（`max: 6/分`）：WebDAV 只读远端备份文件列表
+- `GET /backup/download`（`max: 6/分`，`binary: true`）：受控流式下载（需在扩展设置显式开启 `allowBackupDownload`，默认关闭返回 HTTP `403`；支持 `GET` / `HEAD` / 单段 `Range`）
 
 ### 2. 表情包（7 条，内容哈希 `rev` + `thumbs/` 独立缓存）
 - `GET /stickers`、`GET /sticker/image`、`GET /sticker/thumb`（支持 `ETag` 与 `304`，缓存落在 `modules-data/mobile-console/thumbs/`）

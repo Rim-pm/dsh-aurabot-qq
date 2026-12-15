@@ -74,6 +74,34 @@ return function MobileConsolePanel({ settings, toast }) {
             ' · 模型与方案：', st.modules?.models ? `开（${st.presetsCount ?? 0} 套）` : '关',
           ),
         ),
+        h('div', { className: 'ab-li' },
+          h('div', { className: 'meta' }, '手机下载备份'),
+          h('div', { className: 'body' },
+            st.allowBackupDownload
+              ? '已开启（手机端可流式下载 backups/*.zip；用完建议关掉）'
+              : '已关闭（手机端仅可触发打包与云备份推送，不允许下载）',
+          ),
+        ),
+        (st.backupJob || st.backupPushJob) ? h('div', { className: 'ab-li' },
+          h('div', { className: 'meta' }, '手机备份任务'),
+          h('div', { className: 'body ab-small ab-muted' },
+            st.backupJob
+              ? (st.backupJob.running
+                ? `打包中 ${st.backupJob.done || 0}/${st.backupJob.total || 0}`
+                : st.backupJob.error
+                  ? `最近打包失败：${st.backupJob.error}`
+                  : `最近打包完成：${st.backupJob.result?.name || ''}`)
+              : '',
+            (st.backupJob && st.backupPushJob) ? ' ｜ ' : '',
+            st.backupPushJob
+              ? (st.backupPushJob.running
+                ? `云备份${st.backupPushJob.stage === 'packing' ? '打包中' : '推送中'}`
+                : st.backupPushJob.error
+                  ? `最近云推送失败：${st.backupPushJob.error}`
+                  : (st.backupPushJob.message || '云推送完成'))
+              : '',
+          ),
+        ) : null,
       ),
     ),
 

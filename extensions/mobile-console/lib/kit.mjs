@@ -180,7 +180,10 @@ export function createMobileKit({ api, settings, getConfig }) {
     }
     if (max > 0) {
       const gate = allow(bucket || 'mobile-console', req, max)
-      if (!gate.ok) return { ok: false, code: 429, message: rateMessage, retryAfter: gate.retryAfter }
+      if (!gate.ok) {
+        const body = { ok: false, code: 429, message: rateMessage, retryAfter: gate.retryAfter }
+        return binary ? send(res, 429, body) : body
+      }
     }
     return handler(req, res)
   }

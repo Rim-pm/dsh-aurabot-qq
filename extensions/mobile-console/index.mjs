@@ -2,7 +2,8 @@
 //
 // 分层架构：
 //   lib/kit.mjs               —— Bearer 鉴权（独立密钥 / 联动复用）、反代感知限流、双宿主兼容路由封装
-//   lib/core-routes.mjs       —— info/send + overview/self/memory/expression/platforms/system/logs + persona/use + backup
+//   lib/core-routes.mjs       —— info/send + overview/self/memory/expression/platforms/system/logs + persona/use
+//   lib/backup.mjs            —— 备份列表、全量/仅配置异步打包、云备份触发、WebDAV 列表与开关门禁流式下载
 //   lib/thumb.mjs             —— 透明 WebP/PNG 缩略图生成与缓存
 //   lib/stickers.mjs          —— 表情包分页、原图/缩略图、内容哈希乐观锁与改删传
 //   lib/gallery.mjs           —— 画廊列表/原图与手机生图
@@ -17,6 +18,7 @@
 import { dirname } from 'node:path'
 import { createMobileKit, isTrustedProxyEnabled } from './lib/kit.mjs'
 import { mountCoreRoutes } from './lib/core-routes.mjs'
+import { mountBackupRoutes } from './lib/backup.mjs'
 import { mountStickerRoutes } from './lib/stickers.mjs'
 import { mountGalleryRoutes } from './lib/gallery.mjs'
 import { mountMemoryRoutes } from './lib/memory.mjs'
@@ -31,6 +33,7 @@ const BASE_PATH = '/aurabot/api/ext/mobile-console'
 export const defaults = {
   token: '',
   tsTopoUrl: '',
+  allowBackupDownload: false,
 }
 
 export const settingFields = [
@@ -45,6 +48,12 @@ export const settingFields = [
     label: '组网拓扑服务地址（可选）',
     type: 'text',
     hint: '留空则关闭组网透明代理；仅允许本机回环地址，例如 http://127.0.0.1:18445',
+  },
+  {
+    key: 'allowBackupDownload',
+    label: '允许手机端下载备份包',
+    type: 'switch',
+    hint: '默认关闭；备份包内含聊天记录与账号凭证，仅在需要将 zip 存到手机本地时临时开启',
   },
 ]
 
@@ -81,11 +90,17 @@ export default {
       usageCtrl,
       now: opts.now,
     })
-    const coreCtrl = mountCoreRoutes(kit, api, {
-      startedAt,
+    const backupCtrl = mountBackupRoutes(kit, api, {
       dataRoot,
+      settings,
       backupLib: opts.backupLib,
+      backupPushLib: opts.backupPushLib,
+      now: opts.now,
+    })
+    mountCoreRoutes(kit, api, {
+      startedAt,
       getBudgetSummary: usageCtrl.getBudgetSummary,
+      getBackupSummary: backupCtrl.getSystemSummary,
     })
     mountStickerRoutes(kit, api, { dataRoot })
     mountGalleryRoutes(kit, api, { dataRoot, paintings: opts.paintings })
@@ -108,7 +123,9 @@ export default {
         authMode: customToken ? 'custom' : 'bridge',
         bridgeHttp: Boolean(cfg.bridge?.http),
         trustedProxy: isTrustedProxyEnabled(cfg.security?.trustedProxy),
-        backupJob: coreCtrl.getBackupJob(),
+        allowBackupDownload: backupCtrl.getDownloadEnabled(),
+        backupJob: backupCtrl.getBackupJob(),
+        backupPushJob: backupCtrl.getPushJob(),
         networkState: networkCtrl.getState(),
         presetsCount: modelCtrl.presetsCount(),
         modules: {

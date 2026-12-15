@@ -110,6 +110,17 @@ test('鉴权：复用 bridge.authorized 或独立 token，未鉴权 JSON 回 cod
   assert.equal(r3.code, 401)
   const r4 = await routes.get('/ping').handler(makeReq({ headers: { authorization: 'Bearer custom-key-123' } }), makeRes())
   assert.deepEqual(r4, { ok: true })
+
+  // 4) binary 路由触发限流时返回真实 HTTP 429
+  kit.open('/bin-limited', async (_req, res) => { res.statusCode = 200; res.end('OK') }, { binary: true, max: 1, bucket: 'bin-test', rateMessage: '下载太频繁' })
+  const b1 = makeRes()
+  await routes.get('/bin-limited').handler(makeReq({ headers: { authorization: 'Bearer custom-key-123' } }), b1)
+  assert.equal(b1.statusCode, 200)
+  const b2 = makeRes()
+  await routes.get('/bin-limited').handler(makeReq({ headers: { authorization: 'Bearer custom-key-123' } }), b2)
+  assert.equal(b2.statusCode, 429)
+  assert.equal(JSON.parse(b2.body).code, 429)
+  assert.equal(JSON.parse(b2.body).message, '下载太频繁')
 })
 
 test('写校验与反代限流：校验 POST / JSON Content-Type，trustedProxy 下按真实 IP 分桶', async () => {
