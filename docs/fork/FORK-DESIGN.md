@@ -4,7 +4,7 @@
 
 ---
 
-## 一、六个独立社区化扩展（`extensions/*`）
+## 一、七个独立社区化扩展（`extensions/*`）
 
 | 扩展 | 定位 | 独立运行目录 | 备注 |
 |---|---|---|---|
@@ -12,6 +12,7 @@
 | `extensions/douyin-save` | 抖音 / B 站链接转存（v1.0.0） | `modules/douyin-save` | 纯 JS 解析 + 无水印转存 + BGM 提取，软依赖 `video-understand` |
 | `extensions/weather` | 天气 · 早安（v1.1.0） | `modules/weather` | Open-Meteo + wttr.in 双源容错，早安问候与突变天气提醒 |
 | `extensions/oas-notify` | OAS 联动（v0.3.0） | `modules/oas-notify` | 接收 OAS 通知、黑名单降噪、主动观察与受控执行；支持原版降级与可选手机控制台反向挂载 |
+| `extensions/muse-notify` | Muse 提醒（v1.0.0） | `modules/muse-notify` | 通过本机回环 SSE 消费 Muse 打卡与定时子任务提醒，琳口吻私聊推送，支持自然语言与 `/提醒` 控制 |
 | `extensions/mobile-console` | 手机控制台（v1.0.0） | `modules/mobile-console` | `/aurabot/api/ext/mobile-console/*` Bearer 开放接口网关、反代限流、缩略图缓存与扩展命名空间注册 |
 | `extensions/archive` | 长期归档（v1.0.0） | `modules/archive` | 内容寻址去重归档、GFS 快照淘汰、按日期导出，以及服务器轻盘 `serverOnly` + 家用电脑 `pull.mjs` 增量拉取 |
 
