@@ -81,6 +81,10 @@ export function purposeConfig(cfg = {}) {
       maxMaterials: clampInt(ext.maxMaterials, DEFAULT_PURPOSE_CONFIG.maxMaterials, 6, 80),
       maxCandidates: clampInt(ext.maxCandidates, DEFAULT_PURPOSE_CONFIG.maxCandidates, 3, 10),
       promptMaxChars: clampInt(ext.promptMaxChars, DEFAULT_PURPOSE_CONFIG.promptMaxChars, 4000, 30000),
+      pendingTtlDays: clampInt(ext.pendingTtlDays, 2, 1, 90),
+      pendingShareProbability: ext.pendingShareProbability ?? 0.25,
+      weekdayMaxShiftHours: clampInt(ext.weekdayMaxShiftHours, 0, 0, 24 * 7),
+      hourMaxShiftMinutes: clampInt(ext.hourMaxShiftMinutes, 60, 0, 360),
       ...quiet,
     }),
     // 素材打分模型（面板「目的引擎」卡下拉选；不配 = 用关键词法，零额外成本）。
@@ -223,7 +227,7 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
     return { ok: true, message: '这个小闹钟已关闭' }
   }
   function reminderPrompt(reminder, owner) {
-    return `【系统提醒，不是${owner}说的话】你之前给自己定的小闹钟到时间了：${reminder.atText}「${reminder.note}」。现在可以主动找${owner}说这件事；如果你觉得现在不适合打扰，就只回 [沉默]。`
+    return `【系统提醒，不是${owner}说的话】你之前答应好的小闹钟到时间了：${reminder.atText}「${reminder.note}」。请用自然、像突然想起来一样的口吻主动找${owner}说这件事；只有在确认你们刚才已经聊过、确实不需要再提时，才只回 [沉默]。`
   }
   async function attemptReminder(reminder, now = Date.now()) {
     const cfg = getConfig()
@@ -245,7 +249,7 @@ export function createPurpose({ getConfig, setConfig, hub, log, isMuted, mood, m
           { chatId, kind: 'private', userId: owner, nickname: cfg.ownerName || '主人' },
           [{ type: 'text', text: reminderPrompt(reminder, cfg.ownerName || '主人') }],
           '',
-          { onTurnEnd: finish },
+          { onTurnEnd: finish, bypassProactiveMute: true },
         )
         Promise.resolve(waiting).catch((error) => finish({ ok: false, error: error?.message || String(error) }))
       } catch (error) {

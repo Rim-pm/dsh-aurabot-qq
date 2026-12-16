@@ -69,6 +69,8 @@ export const DEFAULT_PURPOSE_CONFIG = Object.freeze({
   // 「星期学习」位移上限（小时）：今天不是主人常回话的日子时最多往后挪多久。
   // 默认 1 天；0 = 关掉星期学习。#665：不设上限时 30~60 分钟一次的排程会被推到三天后。
   weekdayMaxShiftHours: 24,
+  // 「时段学习」位移上限（分钟）：往主人更常回复的小时向后轻推最多多久（0 = 关掉）。
+  hourMaxShiftMinutes: 180,
 });
 
 const MINUTE = 60 * 1000;
@@ -189,6 +191,7 @@ export function normalizePurposeConfig(input = {}, { ownerQQ = '' } = {}) {
     driveHalfLifeHours: clampInt(src.driveHalfLifeHours, DEFAULT_PURPOSE_CONFIG.driveHalfLifeHours, 1, 72),
     riskScale: Math.min(2, Math.max(0.3, Number(src.riskScale) || 1)),
     weekdayMaxShiftHours: clampInt(src.weekdayMaxShiftHours, DEFAULT_PURPOSE_CONFIG.weekdayMaxShiftHours, 0, 24 * 7),
+    hourMaxShiftMinutes: clampInt(src.hourMaxShiftMinutes, DEFAULT_PURPOSE_CONFIG.hourMaxShiftMinutes, 0, 360),
   };
 }
 
@@ -327,7 +330,8 @@ export function ensurePurposeSchedule(state, { now = Date.now(), config = DEFAUL
   if (!state.nextFireAt) {
     let at = now + Math.max(MINUTE, Math.min(config.initialDelayMinMs, config.gapMinMs));
     // 重启后的首次排程同样吃时段学习（老状态里已有的直方图不该只在 gap 排程里生效）。
-    const shift = bestReplyHourShift(at, state.replyHours);
+    const hourMaxShiftMs = Math.max(0, Number(config.hourMaxShiftMinutes ?? DEFAULT_PURPOSE_CONFIG.hourMaxShiftMinutes) || 0) * MINUTE;
+    const shift = bestReplyHourShift(at, state.replyHours, { maxShiftMs: hourMaxShiftMs });
     if (shift > 0) at += shift;
     if (inQuietHours(at, config)) at = quietEndAfter(at, config) + Math.round(random() * 20 * MINUTE);
     state.nextFireAt = at;
@@ -397,6 +401,7 @@ export function recordOwnerReplyHours(state, materials, now = Date.now()) {
  * 且只有某小时的回复密度明显更高（>1.1×）才移过去；样本 <5 条时不偏置。
  */
 export function bestReplyHourShift(at, replyHours = [], { maxShiftMs = 3 * HOUR } = {}) {
+  if (!Number.isFinite(maxShiftMs) || maxShiftMs <= 0) return 0;
   const hist = normalizeReplyHours(replyHours);
   const total = hist.reduce((s, v) => s + v, 0);
   if (total < 5) return 0;
@@ -468,7 +473,8 @@ export function planNextFire({
     at = now + Math.max(MINUTE, Math.min(config.initialDelayMinMs, min));
   }
   // 时段学习：主人常在几点回，就往那几点轻推一下（停在安静时段判定之前，之后还会被推离安静）。
-  const shift = bestReplyHourShift(at, replyHours);
+  const hourMaxShiftMs = Math.max(0, Number(config.hourMaxShiftMinutes ?? DEFAULT_PURPOSE_CONFIG.hourMaxShiftMinutes) || 0) * MINUTE;
+  const shift = bestReplyHourShift(at, replyHours, { maxShiftMs: hourMaxShiftMs });
   if (shift > 0) at += shift;
   // 星期学习：今天不是主人常回话的日子，就挪到下一个高回流日的同一时刻；
   // 位移上限看 config.weekdayMaxShiftHours（默认 1 天，0 = 关闭），别把人推到三天后。
@@ -581,19 +587,38 @@ export function applyPurposeOutcome(state, {
   if (state.lastOutcome === 'sent') {
     state.lastSentAt = now;
     state.attempts = 0;
-    // 发出去了但备忘标记待续：记一条「心里还惦记着」，下次优先接着问。
+    // 已经消费过的旧 pending 必须先消账：无论模型这次写了「完成」还是「待续」，
+    // 都不能把旧条目原封不动留在账本里反复循环。
+    let consumedText = '';
+    if (planned?.fromPending) {
+      const list = Array.isArray(state.pending) ? state.pending : [];
+      if (planned.id && list.some((p) => p?.id === planned.id)) {
+        const hit = list.find((p) => p?.id === planned.id);
+        consumedText = hit?.text || planned.text || '';
+        state.pending = list.filter((p) => p?.id !== planned.id);
+      } else if (planned.text) {
+        const hit = resolvePendingPurpose(state, planned.text);
+        consumedText = hit?.text || planned.text;
+      }
+    }
+    // 发出去了但备忘标记待续：只记真正新衍生的待续；与刚消费条目高度重复的不原地复活。
     if (memo?.status === '待续') {
-      addPendingPurpose(state, {
-        text: memo.followUp && memo.followUp !== '无' ? memo.followUp : (memo.purpose || ''),
-        kind: memo.kind || 'curiosity',
-        need: need || planned?.need || '',
-        action: action || planned?.action || '',
-        emotion: emotion || planned?.emotion || '',
-        now,
-        config,
-      });
+      const nextFollow = memo.followUp && memo.followUp !== '无' ? memo.followUp : (memo.purpose || '');
+      const sameAsConsumed = Boolean(consumedText && nextFollow && textSimilarity(consumedText, nextFollow) >= 0.7);
+      if (!sameAsConsumed) {
+        addPendingPurpose(state, {
+          text: nextFollow,
+          kind: memo.kind || 'curiosity',
+          need: need || planned?.need || '',
+          action: action || planned?.action || '',
+          emotion: emotion || planned?.emotion || '',
+          now,
+          config,
+        });
+      }
     } else if (memo?.status === '完成') {
       resolvePendingPurpose(state, memo.purpose || '');
+      if (planned?.text) resolvePendingPurpose(state, planned.text);
     } else if (planned?.fromPending && planned?.text) {
       // 没写备忘，但这次本来就是接着「惦记的事」说的：默认这件事已经推进过一轮。
       resolvePendingPurpose(state, planned.text);

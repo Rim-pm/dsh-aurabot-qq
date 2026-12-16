@@ -352,6 +352,7 @@ export function createWrapUpState({ now = () => Date.now(), noteTtlMs = DEFAULT_
         waitLeftMs: waiting ? Math.max(0, Number(s.waitUntil) - at) : 0,
         waitReason: waiting ? String(s.waitReason || 'wait') : '',
         closed,
+        closeAt: closed ? Number(s.closeAt) || 0 : 0,
         closeLeftMs: closed ? Math.max(0, Number(s.closeUntil) - at) : 0,
         summary: closed ? String(s.closeSummary || '') : '',
         resume: closed ? String(s.closeResume || '') : '',
@@ -534,6 +535,7 @@ export function createWrapUpController({
       waitSec: num(w.waitSec, 300, 1, 600),
       maxWaitSec: num(w.maxWaitSec, 1800, 1, 3600),
       closeSec: num(w.closeSec, 43200, 0, 86400),
+      proactiveMuteSec: num(w.proactiveMuteSec, 7200, 0, 86400),
       replyDelaySec: num(w.replyDelaySec, 1, 0, 60),
     }
   }
@@ -687,11 +689,14 @@ export function createWrapUpController({
     return fast
   }
 
-  /** 收尾后的主动静音：主动搭话 / 目的引擎不来找这个人（对方一开口就解除）。 */
+  /** 收尾后的主动静音：主动搭话 / 目的引擎不来找这个人（对方一开口或静音期满就解除）。 */
   function proactiveMuted(chatId) {
     const cfg = wrapCfg()
-    if (!cfg.enabled || !cfg.proactiveMute) return false
-    return wrapUp.peek(chatId).closed
+    if (!cfg.enabled || !cfg.proactiveMute || cfg.proactiveMuteSec <= 0) return false
+    const p = wrapUp.peek(chatId)
+    if (!p.closed) return false
+    if (!p.closeAt) return true
+    return now() < p.closeAt + cfg.proactiveMuteSec * 1000
   }
 
   /** 启动时把上次的状态读回来：等满的补一句兜底摘要，还在等的重新挂定时器。 */

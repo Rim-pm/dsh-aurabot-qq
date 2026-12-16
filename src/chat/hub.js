@@ -3760,8 +3760,11 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     assertActive(); opts.assertAuthorized?.()
     // 收尾后的主动静音：没人开口、是模块主动推的（主动搭话 / 目的引擎 / 扩展的早安问候），这段时间先不打扰。
     // 对方一开口，收尾状态就被消费掉，这里自然放行。
-    if (!senderId && !opts.steer && wrapCtrl.proactiveMuted(chat.chatId)) {
+    if (!senderId && !opts.steer && !opts.bypassProactiveMute && wrapCtrl.proactiveMuted(chat.chatId)) {
       log.info(`${chat.chatId}：这段她收过尾（主动静音中），这次主动推送先不发`)
+      if (typeof opts.onTurnEnd === 'function') {
+        try { opts.onTurnEnd({ ok: false, error: '收尾主动静音中', muted: true }) } catch {}
+      }
       return
     }
     const turnToken = opts.turnToken
