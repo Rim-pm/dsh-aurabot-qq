@@ -378,16 +378,17 @@ export const DEFAULTS = {
   // 状态落盘（wrap-up.json），重启后等待 / 收尾 / 摘要都还在。
   //   waitSec：<wait> 不带数字时等多久（默认 5 分钟）；maxWaitSec：<wait:9999> 这种最多等多久；
   //   closeSec：<close> 之后多久内算「这段已收尾」（默认 12 小时）；
+  //   proactiveMuteSec：收尾后主动静音持续多久（默认 2 小时，0 = 不静音）；与摘要保留时长解耦；
   //   replyDelaySec：等待中收到消息时，连发合并缩短到这么久；
   //   recap：等满没等到人说话时，给她记一句兜底摘要（下一轮带给她）；
   //   questionGuard：收尾那句是问句时，<close> 不生效，改成等一会儿（对方回的是答案，不是新话题）；
   //   proactiveMute：收尾后到对方再开口之前，主动搭话 / 目的引擎不来找这个人
-  wrapUp: { enabled: true, waitSec: 300, maxWaitSec: 1800, closeSec: 43200, replyDelaySec: 1, recap: true, questionGuard: true, proactiveMute: true },
+  wrapUp: { enabled: true, waitSec: 300, maxWaitSec: 1800, closeSec: 43200, proactiveMuteSec: 7200, replyDelaySec: 1, recap: true, questionGuard: true, proactiveMute: true },
   memory: {
     adaptStyle: true, // 允许从旧记忆注入说话方式/相处建议；关闭不删除记忆
     groupExtraction: {}, // 群长期记忆：未单独设置时只整理相关对话
     passiveGroups: [], // 非白名单群：仅记录文字供记忆整理，不开放聊天；留空不旁听
-    enabled: true, recallCount: 6, recallMinRelevance: 0, recallMode: 'always', recallTriggers: ['上次', '上回', '之前', '以前', '那天', '那次', '还记得', '记不记得', '说过', '提过', '答应', '约好', '那时候'],
+    enabled: true, recallCount: 6, recallMinRelevance: 0, recallMode: 'always', recallCooldownMinutes: 30, recallTriggers: ['上次', '上回', '之前', '以前', '那天', '那次', '还记得', '记不记得', '说过', '提过', '答应', '约好', '那时候'],
     dailyConsolidate: true, consolidateTimes: ['04:00', '16:00'], keepChatlogDays: 7, keepChatlogSet: false, mergeGroups: false, compress: true, compressAfterDays: 14, instantCommands: true, groupMemory: true, searchRrf: true,
     profileOnlyAcquainted: true, profileFieldChars: 40, profilePeople: 2, profileChars: 240, chatImpression: true, chatImpressionChars: 120, dislikeSilence: 0.85,
     followUp: true, // 惦记尚无结果的重要事，主动聊天时顺口问问
@@ -950,6 +951,7 @@ export function normalize(raw) {
   c.wrapUp.waitSec = num(c.wrapUp.waitSec, 300, 1, 600)
   c.wrapUp.maxWaitSec = Math.max(c.wrapUp.waitSec, num(c.wrapUp.maxWaitSec, 1800, 1, 3600))
   c.wrapUp.closeSec = num(c.wrapUp.closeSec, 43200, 0, 86400)
+  c.wrapUp.proactiveMuteSec = num(c.wrapUp.proactiveMuteSec, 7200, 0, 86400)
   c.wrapUp.replyDelaySec = num(c.wrapUp.replyDelaySec, 1, 0, 60)
   c.memory.recallCount = num(c.memory.recallCount, 6, 0, BIG)
   // 总数护栏：0 表示不限制（直接 recallCount + 联想 assoc.recall）；设了就封顶，防止上下文爆掉
@@ -957,6 +959,7 @@ export function normalize(raw) {
   // beta 侧新增：召回最低相关度门槛
   c.memory.recallMinRelevance = num(c.memory.recallMinRelevance, DEFAULTS.memory.recallMinRelevance, 0, 1)
   c.memory.recallMode = c.memory.recallMode === 'trigger' ? 'trigger' : 'always'
+  c.memory.recallCooldownMinutes = Math.round(num(c.memory.recallCooldownMinutes, 30, 0, 1440))
   // 遗忘基数：1~365 天。超出范围或非数字回默认 20，不让脏配置把记忆一夜清空。
   c.memory.retentionBase = Math.round(num(c.memory.retentionBase, 20, 1, 365))
   c.memory.recallTriggers = [...new Set((Array.isArray(c.memory.recallTriggers) ? c.memory.recallTriggers : String(c.memory.recallTriggers || '').split(/[\n,，;；]+/)).filter((x) => typeof x === 'string').map((x) => x.trim().slice(0, 40)).filter(Boolean))].slice(0, 100)
