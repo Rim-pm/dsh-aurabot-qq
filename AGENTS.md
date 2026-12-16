@@ -83,6 +83,16 @@ gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 
 例外：如果冲突解决时改动了上游原意（不只是机械合并），就退回走 PR，因为此时结果已经不是「上游审过的那份代码」了。
 
+### 常用口令
+
+对话中直接说以下简称，agent 按对应标准流程执行（严禁泄露私密信息、IP 或完整 token）：
+
+- **交仓 / 走流程合入**：跑 `npm run check` → 按上方规则自动选路（符合直推豁免则单提交推 `origin/main` 并触发 `PR Check`；否则切分支提 PR，等 `PR Check` 通过后用 merge commit 合入 `main` 并切回 `main` 拉最新）。
+- **走 PR 合入**：无视直推豁免，一律切分支 → `npm run check` → 开 PR → 等 `PR Check` 绿 → merge commit 合入 `main` → 切回 `main` 拉最新。
+- **发版 / 上线**：对已推到 `origin/main` 的提交执行 `npm run deploy`，完成后做只读状态/日志核对。
+- **收尾发版 / 合入并上线**（或 **走 PR 上线**）：先执行「交仓」（说「走 PR 上线」时强制走 PR 合入），完成后紧接着执行「发版 / 上线」。
+- **回滚**：执行 `npm run deploy -- --rollback` 并核对服务状态。
+
 ## fork 与上游的有意差异（改到这些地方先看这里）
 
 - **B 站只观察不写**：B 站在本 fork 是 `extensions/bili-gzr` 扩展（独立 `api.settings()` 与 `api.dataDir()`），内核没有 `src/bili/`、`src/modules/bili/`；不采用上游「内容平台」页签（`CONTENT_PLATFORMS` / `ContentTab` / `Bili` / `BiliDanmaku` / `ShotCell`），`/bili/*` 根路由不存在。
