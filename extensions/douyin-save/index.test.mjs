@@ -390,6 +390,27 @@ test('群聊下载失败要回一句，不悄悄吞掉', async () => {
   }
 })
 
+test('群聊多图：网关发送全返回 null 时必须报失败并回复群聊，不记历史', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-group-fail-'))
+  const data = mkdtempSync(join(tmpdir(), 'dy-group-fail-data-'))
+  const f = fakeService({ kind: 'image_album', images: 2 })
+  try {
+    const box = fakeApi({ settings: { groupAuto: true }, config: { workspaceDir: dir }, dataDir: data })
+    box.api.sendSegments = async () => null
+    box.api.sendImage = async () => null
+    await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/' }))
+    assert.equal(await box.onMessage(groupMsg({ text: '下载', mentioned: true })), true)
+    assert.equal(box.sent.length, 1)
+    assert.match(box.sent[0], /没转成/)
+    const hist = await box.routes['/history']()
+    assert.equal(hist.items.length, 0)
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(data, { recursive: true, force: true })
+  }
+})
+
 test('extractLinkFromOnebotMsg：从文本段、JSON 分享卡片和 raw_message 提取链接', () => {
   assert.equal(
     extractLinkFromOnebotMsg({ message: [{ type: 'text', data: { text: '快看 https://v.douyin.com/HjAA9vbAwZM/' } }] }),

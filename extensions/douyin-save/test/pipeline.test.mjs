@@ -13,7 +13,17 @@ import {
 } from '../lib/understand.mjs'
 import { createHistoryStore, todayKey } from '../lib/history.mjs'
 
-function makeMockApi({ dataRoot, workspaceDir, config = {}, vu = null, voiceErr = null } = {}) {
+function makeMockApi({
+  dataRoot,
+  workspaceDir,
+  config = {},
+  vu = null,
+  voiceErr = null,
+  sendSegmentsImpl = null,
+  sendImageImpl = null,
+  sendFileImpl = null,
+  onebotCallImpl = null,
+} = {}) {
   const sent = []
   const images = []
   const files = []
@@ -31,16 +41,28 @@ function makeMockApi({ dataRoot, workspaceDir, config = {}, vu = null, voiceErr 
       use: (id) => (id === 'video-understand' ? vu : null),
       log: { info() {}, warn() {}, error() {}, debug() {} },
       sendText: async (chatId, text) => sent.push({ chatId, text }),
-      sendImage: async (chatId, file) => images.push({ chatId, file }),
-      sendSegments: async () => {},
-      sendFile: async (chatId, file, name) => files.push({ chatId, file, name }),
+      sendImage: async (chatId, file) => {
+        if (sendImageImpl) return await sendImageImpl(chatId, file)
+        images.push({ chatId, file })
+      },
+      sendSegments: async (chatId, segs) => (sendSegmentsImpl ? await sendSegmentsImpl(chatId, segs) : undefined),
+      sendFile: async (chatId, file, name) => {
+        if (sendFileImpl) return await sendFileImpl(chatId, file, name)
+        files.push({ chatId, file, name })
+      },
       sendVoiceFile: async (chatId, file, note) => {
         if (voiceErr) throw voiceErr
         voices.push({ chatId, file, note })
       },
       core: {
         media: { ffmpegPath: () => '' },
-        onebot: { call: async (action, params) => { onebot.push({ action, params }); return {} } },
+        onebot: {
+          call: async (action, params) => {
+            onebot.push({ action, params })
+            if (onebotCallImpl) return await onebotCallImpl(action, params)
+            return {}
+          },
+        },
       },
     },
   }
@@ -372,6 +394,143 @@ test('history：最近 50 条淘汰、跨天计数与短时缓存 TTL', async ()
     assert.equal(store.getCached('https://v.douyin.com/1/')?.title, 'cached')
     await new Promise((resolve) => setTimeout(resolve, 45))
     assert.equal(store.getCached('https://v.douyin.com/1/'), null, '超过 TTL 后缓存过期')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------- 群聊多图 & 视频路径/base64 兜底 ----------
+
+test('deliver：群聊多图按路径 sendSegments 返回 null 时自动改用 base64 重试合并发送', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-p2-grp-b64-'))
+  const segCalls = []
+  const box = makeMockApi({
+    dataRoot: dir,
+    sendSegmentsImpl: async (_chatId, segs) => {
+      segCalls.push(segs)
+      return segCalls.length === 1 ? null : { message_id: 'ok-1' }
+    },
+  })
+  try {
+    const imgs = [{ urls: ['https://cdn.example/1.jpg'] }, { urls: ['https://cdn.example/2.jpg'] }]
+    const r = await deliver(
+      box.api,
+      { chatId: 'group:9', kind: 'group', groupId: '9' },
+      { platform: 'douyin', kind: 'image_album', title: '双图测试', media: { images: imgs } },
+      { maxImages: 9 },
+      { fetchImpl: async () => new Response(Buffer.from([0xff, 0xd8, 0xff, 1]), { status: 200, headers: { 'content-type': 'image/jpeg' } }) },
+    )
+    assert.equal(r.ok, true)
+    assert.equal(segCalls.length, 2)
+    assert.ok(segCalls[0].every((s) => s.data.file.startsWith('file://')))
+    assert.ok(segCalls[1].every((s) => s.data.file.startsWith('base64://')))
+    assert.equal(box.images.length, 0, 'base64 合并重试成功后不降级逐张刷屏')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('deliver：files.imageByPath=false 时群聊多图直接用 base64 合并发送', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-p2-grp-nobypath-'))
+  const segCalls = []
+  const box = makeMockApi({
+    dataRoot: dir,
+    config: { files: { imageByPath: false } },
+    sendSegmentsImpl: async (_chatId, segs) => {
+      segCalls.push(segs)
+      return { message_id: 'ok-2' }
+    },
+  })
+  try {
+    const imgs = [{ urls: ['https://cdn.example/1.jpg'] }, { urls: ['https://cdn.example/2.jpg'] }]
+    const r = await deliver(
+      box.api,
+      { chatId: 'group:9', kind: 'group', groupId: '9' },
+      { platform: 'douyin', kind: 'image_album', title: '直发base64', media: { images: imgs } },
+      { maxImages: 9 },
+      { fetchImpl: async () => new Response(Buffer.from([0xff, 0xd8, 0xff, 2]), { status: 200, headers: { 'content-type': 'image/jpeg' } }) },
+    )
+    assert.equal(r.ok, true)
+    assert.equal(segCalls.length, 1)
+    assert.ok(segCalls[0].every((s) => s.data.file.startsWith('base64://')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('deliver：群聊多图合并与逐张均返回 null 时返回 ok:false，不静默吞错', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-p2-grp-fail-'))
+  const segCalls = []
+  const imgCalls = []
+  const box = makeMockApi({
+    dataRoot: dir,
+    sendSegmentsImpl: async (_chatId, segs) => { segCalls.push(segs); return null },
+    sendImageImpl: async (chatId, file) => { imgCalls.push({ chatId, file }); return null },
+  })
+  try {
+    const imgs = [{ urls: ['https://cdn.example/1.jpg'] }, { urls: ['https://cdn.example/2.jpg'] }]
+    const r = await deliver(
+      box.api,
+      { chatId: 'group:9', kind: 'group', groupId: '9' },
+      { platform: 'douyin', kind: 'image_album', title: '全失败', media: { images: imgs } },
+      { maxImages: 9 },
+      { fetchImpl: async () => new Response(Buffer.from([0xff, 0xd8, 0xff, 3]), { status: 200, headers: { 'content-type': 'image/jpeg' } }) },
+    )
+    assert.equal(segCalls.length, 2)
+    assert.equal(imgCalls.length, 2)
+    assert.equal(r.ok, false)
+    assert.match(r.message, /失败/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('deliver：视频路径发送 ENOENT 时改用 base64 发视频消息；超时类错误不重复发 base64', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-p2-vid-b64-'))
+  try {
+    const box1 = makeMockApi({
+      dataRoot: dir,
+      onebotCallImpl: async (_action, params) => {
+        if (String(params.message?.[0]?.data?.file || '').startsWith('file://')) {
+          throw new Error('ENOENT: no such file or directory')
+        }
+        return { message_id: 'v-ok' }
+      },
+    })
+    const post = {
+      platform: 'douyin',
+      kind: 'video',
+      title: '视频兜底',
+      media: { video: { url: 'https://cdn.example/v.mp4' } },
+    }
+    const r1 = await deliver(
+      box1.api,
+      { chatId: 'group:9', kind: 'group', groupId: '9' },
+      post,
+      { videoMode: 'video', maxMB: 200 },
+      { fetchImpl: async () => new Response(Buffer.from([0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } }) },
+    )
+    assert.equal(r1.ok, true)
+    assert.match(r1.message, /视频发出去了/)
+    assert.equal(box1.onebot.length, 2)
+    assert.match(box1.onebot[0].params.message[0].data.file, /^file:\/\/\/(?!\/)/)
+    assert.match(box1.onebot[1].params.message[0].data.file, /^base64:\/\//)
+    assert.equal(box1.files.length, 0, 'base64 视频成功后不退回文件')
+
+    const box2 = makeMockApi({
+      dataRoot: dir,
+      onebotCallImpl: async () => { throw new Error('OneBot 请求超时（180000ms）') },
+    })
+    const r2 = await deliver(
+      box2.api,
+      { chatId: 'private:1', kind: 'private', userId: '1' },
+      post,
+      { videoMode: 'video', maxMB: 200 },
+      { fetchImpl: async () => new Response(Buffer.from([0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } }) },
+    )
+    assert.equal(r2.ok, true)
+    assert.equal(box2.onebot.length, 1, '超时类错误不再用 base64 重试 send_private_msg')
+    assert.equal(box2.files.length, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

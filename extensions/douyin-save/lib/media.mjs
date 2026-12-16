@@ -32,6 +32,23 @@ export const BGM_VOICE_MAX_MS = 180_000
 export const BGM_VOICE_MAX_BYTES = 10 * 1024 * 1024
 /** 连续这么久没收到新字节就判成节点卡死，尽快切备选线路或放弃。 */
 export const STALL_TIMEOUT_MS = 15_000
+/** 视频消息改走 base64:// 的体积上限（与宿主 hub.js FILE_BASE64_MAX 对齐）。 */
+const VIDEO_BASE64_MAX = 30 * 1024 * 1024
+
+function isSendFailed(res, cfg) {
+  return cfg?.enabled !== false && cfg?.dryRun !== true && (res === null || res === false)
+}
+
+function isUncertainError(error) {
+  return /timeout|超时|ETIMEDOUT|ECONNRESET|socket hang up|aborted/i.test(String(error?.message || error || ''))
+}
+
+function imageSegmentsOf(files, useBase64) {
+  return files.map((f) => ({
+    type: 'image',
+    data: { file: useBase64 ? 'base64://' + readFileSync(f).toString('base64') : pathToFileURL(f).href },
+  }))
+}
 
 /**
  * 多路径探测 ffmpeg：
@@ -347,6 +364,8 @@ export async function deliver(api, chat, data, settings, { fetchImpl = fetch, ru
   const cookie = cookieFor(platform, settings)
   const ffmpeg = detectFfmpegImpl(settings?.ffmpeg, api)
   const partNote = Array.isArray(data.parts) && data.parts.length > 1 ? `（第 ${data.partIndex || 1}/${data.parts.length} P）` : ''
+  const cfg = api.config?.() || {}
+  const byPath = cfg.files?.imageByPath !== false
   let sent = 0
 
   try {
@@ -369,18 +388,54 @@ export async function deliver(api, chat, data, settings, { fetchImpl = fetch, ru
         files.push(file)
       }
       if (!files.length) return { ok: false, message: '这个图集没取到图片' }
-      sent = files.length
-      if (chat.kind === 'group' && files.length > 1 && typeof api.sendSegments === 'function') {
-        const segs = files.map((f) => ({ type: 'image', data: { file: pathToFileURL(f).href } }))
-        try {
-          await api.sendSegments(chat.chatId, segs)
-        } catch (error) {
-          api.log.warn('多张图合并发送失败，改逐张发：', error.message)
-          for (const f of files) await api.sendImage(chat.chatId, f)
+
+      const sendImagesOneByOne = async () => {
+        let okCount = 0
+        for (const f of files) {
+          try {
+            const r = await api.sendImage(chat.chatId, f)
+            if (!isSendFailed(r, cfg)) okCount++
+          } catch (error) {
+            api.log.warn('单张图发送失败：', error.message)
+          }
         }
-      } else {
-        for (const f of files) await api.sendImage(chat.chatId, f)
+        return okCount
       }
+
+      if (chat.kind === 'group' && files.length > 1 && typeof api.sendSegments === 'function') {
+        const tryMerge = async (useBase64) => {
+          const r = await api.sendSegments(chat.chatId, imageSegmentsOf(files, useBase64))
+          if (isSendFailed(r, cfg)) throw new Error('网关拒收或发送失败')
+        }
+        let mergedOk = false
+        if (byPath) {
+          try {
+            await tryMerge(false)
+            mergedOk = true
+          } catch (error) {
+            api.log.warn('多张图按路径合并发送失败，改用 base64 重试：', error.message)
+            try {
+              await tryMerge(true)
+              mergedOk = true
+            } catch (error2) {
+              api.log.warn('多张图合并发送失败，改逐张发：', error2.message)
+            }
+          }
+        } else {
+          try {
+            await tryMerge(true)
+            mergedOk = true
+          } catch (error) {
+            api.log.warn('多张图合并发送失败，改逐张发：', error.message)
+          }
+        }
+        sent = mergedOk ? files.length : await sendImagesOneByOne()
+      } else {
+        sent = await sendImagesOneByOne()
+      }
+
+      if (sent === 0) return { ok: false, message: '图片发送到 QQ 失败（网关拒收或不可达）' }
+      if (sent < files.length) return { ok: true, message: `发了 ${sent}/${files.length} 张图${title ? `：《${title}》` : ''}` }
       return { ok: true, message: `发了 ${sent} 张图${title ? `：《${title}》` : ''}` }
     }
 
@@ -428,18 +483,39 @@ export async function deliver(api, chat, data, settings, { fetchImpl = fetch, ru
 
     if (String(settings.videoMode || 'video') === 'video') {
       const isGroup = chat.kind === 'group'
-      const uri = 'file:///' + file.replace(/\\/g, '/')
-      const params = isGroup
-        ? { group_id: Number(chat.groupId), message: [{ type: 'video', data: { file: uri } }] }
-        : { user_id: Number(chat.userId), message: [{ type: 'video', data: { file: uri } }] }
+      const action = isGroup ? 'send_group_msg' : 'send_private_msg'
+      const sendVideo = async (fileRef) => {
+        const params = isGroup
+          ? { group_id: Number(chat.groupId), message: [{ type: 'video', data: { file: fileRef } }] }
+          : { user_id: Number(chat.userId), message: [{ type: 'video', data: { file: fileRef } }] }
+        return await api.core.onebot.call(action, params, { timeoutMs: 180000 })
+      }
+      const videoOkMsg = () => ({ ok: true, message: `视频发出去了${title ? `：《${title}》` : ''}（${(fileBytes / 1024 / 1024).toFixed(1)} MB）${partNote}` })
+      const videoB64 = () => 'base64://' + readFileSync(file).toString('base64')
       try {
-        await api.core.onebot.call(isGroup ? 'send_group_msg' : 'send_private_msg', params, { timeoutMs: 180000 })
-        return { ok: true, message: `视频发出去了${title ? `：《${title}》` : ''}（${(fileBytes / 1024 / 1024).toFixed(1)} MB）${partNote}` }
+        if (!byPath && fileBytes <= VIDEO_BASE64_MAX) {
+          await sendVideo(videoB64())
+          return videoOkMsg()
+        }
+        try {
+          await sendVideo(pathToFileURL(file).href)
+          return videoOkMsg()
+        } catch (error) {
+          if (!isUncertainError(error) && fileBytes <= VIDEO_BASE64_MAX) {
+            api.log.warn('视频按路径发送失败，改用 base64 重试：', error.message)
+            await sendVideo(videoB64())
+            return videoOkMsg()
+          }
+          throw error
+        }
       } catch (error) {
         api.log.warn('视频消息发不出去，改当文件发：', error.message)
       }
     }
-    await api.sendFile(chat.chatId, file, (safeName(title) || 'video') + '.mp4')
+    const fileRes = await api.sendFile(chat.chatId, file, (safeName(title) || 'video') + '.mp4')
+    if (isSendFailed(fileRes, cfg)) {
+      return { ok: false, message: '视频文件发送到 QQ 失败（网关拒收或不可达）' }
+    }
     return { ok: true, message: `视频当文件发出去了${title ? `：《${title}》` : ''}（${(fileBytes / 1024 / 1024).toFixed(1)} MB）${partNote}` }
   } finally {
     try { rmSync(dir, { recursive: true, force: true }) } catch {}
