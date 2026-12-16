@@ -1,12 +1,18 @@
-// 检查更新：读 GitHub 的 Release（不是主分支 package.json）。
-// 只有真正发布过 Release / Tag 的版本才会提示，避免分支上提前写好的版本号被当成更新。
-
+import { mkdir, writeFile } from 'node:fs/promises'
+import { gunzipSync } from 'node:zlib'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { redact } from './redact.js'
+import { assertPublicUrl } from './net.js'
+import { preflightV2 } from './v2-preflight.js'
 
 const STAGE = { alpha: 1, beta: 2, rc: 3 }
 const PLATFORM_LABEL = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
-const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+const REPO = 'aureth-labs/dsh-aurabot'
+const MANIFEST = 'https://raw.githubusercontent.com/' + REPO + '/v2/package.json'
+const V2_VERSION = /^2\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+const FIRST_V2_AUTO_PROMPT = '2.0.1'
 
 /** 比较 x.y.z、x.y.z-beta.n、x.y.z-rc.n：a > b 返回正数；同一版本号里 beta < rc < 正式版。 */
 export function compareVersions(a, b) {
@@ -20,19 +26,6 @@ export function compareVersions(a, b) {
   const [sb, nb] = bb.split('.')
   if (sa !== sb) return (STAGE[sa] || 0) - (STAGE[sb] || 0)
   return (parseInt(na, 10) || 0) - (parseInt(nb, 10) || 0)
-}
-
-/** 测试版走 beta 分支，正式版走 main：互不打扰。 */
-export const channelOf = (version) => (String(version).includes('-') ? 'beta' : 'main')
-
-/** 订阅不稳定版本：主人选过就听主人的，没选过时正在用测试版的算已订阅，免得老测试用户收不到更新。 */
-export const wantsUnstable = (choice, version) => (typeof choice === 'boolean' ? choice : channelOf(version) === 'beta')
-
-/** 从 repository.url 拿 owner/repo。 */
-export function repoOf(pkg) {
-  const url = typeof pkg?.repository === 'string' ? pkg.repository : pkg?.repository?.url || ''
-  const m = String(url).match(/github\.com[/:]([^/]+)\/([^/.]+)/)
-  return m ? `${m[1]}/${m[2]}` : ''
 }
 
 /** 找 dsh CLI：桌面版优先用安装目录里的 cli，找不到就用 PATH 里的 dsh。 */
@@ -69,68 +62,38 @@ export function hostEnv(opts = {}) {
   }
 }
 
-/** 下载镜像预设：配置里可以填 id、域名，也可以填任意 http(s) 前缀；空 = 直连 GitHub。 */
+// 仅使用能直接给 DSH 传递 .tgz URL 的镜像。EdgeOne / 香港使用迁移后的域名，避免重定向。
 export const MIRROR_PRESETS = [
-  { id: 'gh-proxy', label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
+  { id: 'edgeone', label: 'EdgeOne', prefix: 'https://edgeone.gh-proxy.org/' },
+  { id: 'hk', label: '香港', prefix: 'https://hk.gh-proxy.org/' },
+  { id: 'ghproxy', label: 'GH Proxy', prefix: 'https://gh-proxy.com/' },
+  { id: 'llkk', label: 'LLKK', prefix: 'https://gh.llkk.cc/' },
   { id: 'ghfast', label: 'ghfast.top', prefix: 'https://ghfast.top/' },
 ]
 
-/** 把 config.update.mirror 的写法统一成「https://前缀/」；认不出或非法时返回空串（按直连处理）。 */
 export function resolveMirror(value) {
-  const raw = String(value || '').trim()
-  if (!raw) return ''
-  const key = raw.toLowerCase().replace(/\/+$/, '')
-  for (const preset of MIRROR_PRESETS) {
-    const names = [preset.id, preset.label, preset.prefix.replace(/\/+$/, '')]
-    if (preset.id === 'gh-proxy') names.push('ghproxy')
-    if (names.includes(key)) return preset.prefix
+  const raw = String(value || '').trim().replace(/\/+$/, '')
+  const key = raw.toLowerCase().replace(/^(https:\/\/(?:edgeone|hk)\.gh-proxy)\.com$/, '$1.org')
+  if (key === 'gh-proxy') return 'https://gh-proxy.com/'
+  const preset = MIRROR_PRESETS.find((p) => [p.id, new URL(p.prefix).host, p.prefix.slice(0, -1)].includes(key))
+  if (preset) return preset.prefix
+  // 自定义前缀也会作为 CLI 参数传递，只允许 HTTPS 主机和简单路径。
+  if (!/^https:\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+)*$/i.test(raw)) return ''
+  try {
+    const url = new URL(raw + '/')
+    if (/(^|\.)(github\.com|githubusercontent\.com|npmjs\.org|npmjs\.com)\.?$/i.test(url.hostname)) return ''
+    return url.href
+  } catch { return '' }
+}
+
+export function selectedMirrors({ mirror, proxies } = {}) {
+  // 保留旧版指定的单一镜像。空配置自动并行，错误配置不能降级为直连。
+  if (mirror) {
+    const prefix = resolveMirror(mirror)
+    if (!prefix) return []
+    return [MIRROR_PRESETS.find((p) => p.prefix === prefix) || { prefix, label: new URL(prefix).host }]
   }
-  if (!/^https?:\/\/[^\s]+$/i.test(raw)) return ''
-  return raw.replace(/\/+$/, '') + '/'
-}
-
-/** 镜像在面板上的短名字：预设用 label，自定义用域名。 */
-export function mirrorLabel(value) {
-  const prefix = resolveMirror(value)
-  if (!prefix) return ''
-  const preset = MIRROR_PRESETS.find((p) => p.prefix === prefix)
-  if (preset) return preset.label
-  try { return new URL(prefix).host } catch { return prefix }
-}
-
-/** 给 GitHub 地址套上镜像前缀；已经套过的不重复套。 */
-export function mirrorUrl(url, mirror) {
-  const prefix = resolveMirror(mirror)
-  const target = String(url || '')
-  if (!prefix || !target) return target
-  return target.startsWith(prefix) ? target : prefix + target
-}
-
-/**
- * GitHub 源码压缩包地址。`dsh plugin add` 的 plugin-manager 明确接受 http(s) 的
- * .tgz / .tar.gz（parseInstallSpec 的 tarball 分支），Release 没传资产时用 tag 的源码包最稳。
- */
-export function githubTarballUrl(repo, { ref = '', channel = 'main' } = {}) {
-  const kind = ref ? 'tags' : 'heads'
-  const name = String(ref || (channel === 'main' ? 'main' : channel) || 'main')
-  const safe = name.split('/').map((part) => encodeURIComponent(part)).join('/')
-  return `https://github.com/${String(repo || '').replace(/^\/+|\/+$/g, '')}/archive/refs/${kind}/${safe}.tar.gz`
-}
-
-/**
- * 更新时依次尝试的安装命令：配了镜像先走镜像 tarball，失败再回退原来的 github: 直连；
- * 没配镜像时和以前完全一样，只有一条 github: 命令。
- */
-export function updateAttempts({ repo, channel = 'main', ref = '', profile = 'desktop', mirror = '' } = {}) {
-  const directSpec = `github:${repo}${ref ? '#' + ref : channel === 'main' ? '' : '#' + channel}`
-  const direct = { kind: 'direct', spec: directSpec, args: ['plugin', '--profile', profile, 'add', directSpec] }
-  const prefix = resolveMirror(mirror)
-  if (!prefix) return [direct]
-  const url = mirrorUrl(githubTarballUrl(repo, { ref, channel }), prefix)
-  return [
-    { kind: 'mirror', mirror: prefix, mirrorLabel: mirrorLabel(prefix), url, spec: url, args: ['plugin', '--profile', profile, 'add', url] },
-    direct,
-  ]
+  return MIRROR_PRESETS.filter((p) => !proxies?.length || proxies.includes(p.id))
 }
 
 /**
@@ -149,171 +112,268 @@ export function linkInstallOf({ profileDir = '', packageName = '', readFile = re
   }
 }
 
-/**
- * 按顺序执行 updateAttempts 的安装尝试，直到一条成功；runAttempt 由宿主注入，
- * 真实实现会把它转成 dsh plugin add 子进程，单元测试可以直接模拟每条命令的结果。
- * 返回宿主 /update/apply 需要的 ok / message / output / usedMirror / fallback 字段。
- */
-export async function runUpdateAttempts({ attempts = [], runAttempt, plan = {}, env = {}, log } = {}) {
-  if (!Array.isArray(attempts) || attempts.length === 0) return { ok: false, message: '没有可执行的更新命令', usedMirror: false, fallback: false, failures: [] }
-  if (typeof runAttempt !== 'function') throw new TypeError('runUpdateAttempts 需要 runAttempt 函数')
-  const failures = []
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i]
-    const r = await runAttempt(attempt, i)
-    if (r && r.ok) {
-      if (i > 0) log?.warn?.('更新镜像失败，已回退直连 GitHub：' + (failures[0]?.message || '未知错误'))
-      const via = attempt.kind === 'mirror' ? `镜像 ${attempt.mirrorLabel}` : '直连 GitHub'
-      const fallback = i > 0 ? '镜像下载失败，已自动回退直连。' : ''
-      return {
-        ...r,
-        ok: true,
-        command: plan.command,
-        directCommand: plan.directCommand,
-        mirror: plan.mirror,
-        mirrorLabel: plan.mirrorLabel,
-        usedMirror: attempt.kind === 'mirror',
-        fallback: i > 0,
-        env,
-        message: fallback + r.message + `（本次走${via}）`,
+export function updatePlan({ latest, mirror, env = hostEnv() }) {
+  if (!V2_VERSION.test(latest) || !mirror || resolveMirror(mirror.prefix) !== mirror.prefix) throw Error('无效的 V2 更新目标')
+  if (!/^[\w.-]+$/.test(env.profile)) throw Error('无效的 DSH 配置名称')
+  const tag = 'v' + latest
+  const releaseUrl = 'https://github.com/' + REPO + '/releases'
+  const installUrl = mirror.prefix + releaseUrl + '/download/' + tag + '/aurabot-' + latest + '.tgz'
+  const args = ['plugin', '--profile', env.profile, 'add', installUrl, '--ignore-scripts']
+  const command = (env.platform === 'win32' ? '& ' : '') + '"' + env.cli + '" ' + args.join(' ')
+  return { tag, latest, mirror: mirror.prefix, mirrorLabel: mirror.label, installUrl, args, command, tagUrl: releaseUrl + '/tag/' + tag }
+}
+
+const transient = (error) => /fetch failed|terminated|network|timeout|timed out|EAI_AGAIN|ENOTFOUND|ECONN|ETIMEDOUT|ENET|EHOST|EPIPE|socket|(?:FETCH_|HTTP )(?:408|429|5\d\d)|下载中断/i.test(
+  [error?.name, error?.message, error?.code, error?.cause?.code, error?.output].join(' '),
+)
+
+// 仅重试当前联网步骤。版本变化、权限错误等须交还用户处理。
+async function retryStep(run, report = () => {}, wait = delay) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await run() } catch (error) {
+      if (attempt >= 3 || !transient(error)) throw error
+      report({ retry: attempt + 1 })
+      await wait(1000 * attempt)
+      report({ retry: 0 })
+    }
+  }
+}
+
+// 分支源码缺少 lib 和 dist。只在同一镜像既能识别 V2 清单、又能读取编译好的发布包时提示升级。
+async function readVersion(mirror, { pkg, env, fetchImpl, signal }) {
+  if (!mirror.id) await assertPublicUrl(mirror.prefix)
+  const options = { signal, redirect: 'error', headers: { 'Cache-Control': 'no-cache' } }
+  const response = await fetchImpl(mirror.prefix + MANIFEST, options)
+  if (!response.ok) throw Error('清单 HTTP ' + response.status)
+  const { name, version } = await response.json()
+  if (name !== pkg.name || typeof version !== 'string' || !V2_VERSION.test(version)) throw Error('无效的 V2 清单')
+  return updatePlan({ latest: version, mirror, env })
+}
+
+async function probe(plan, fetchImpl, signal) {
+  const options = { signal, redirect: 'error' }
+  const archive = await fetchImpl(plan.installUrl, { ...options, headers: { Range: 'bytes=0-2' } })
+  const reader = archive.body?.getReader()
+  try {
+    if (!archive.ok || !reader) throw Error('安装包 HTTP ' + archive.status)
+    const magic = [0x1f, 0x8b, 0x08]
+    let i = 0
+    while (i < magic.length) {
+      const { done, value } = await reader.read()
+      if (done) throw Error('安装包不完整')
+      for (const byte of value) {
+        if (byte !== magic[i++]) throw Error('镜像没有返回 gzip 安装包')
+        if (i === magic.length) break
       }
     }
-    failures.push({ kind: attempt.kind, message: r?.message || '更新命令没跑成功', output: r?.output })
-    if (i < attempts.length - 1) log?.warn?.(`更新${attempt.kind === 'mirror' ? '镜像' : '直连'}失败，尝试下一条命令：` + (r?.message || '未知错误'))
+  } finally {
+    // 镜像可能忽略 Range，探测阶段不要下载整个包。
+    await reader?.cancel()
   }
-  const last = failures[failures.length - 1] || { message: '更新命令没跑成功', output: '' }
-  const prefix = failures.length > 1 ? '镜像和直连都没成功：' : ''
-  return {
-    ok: false,
-    message: prefix + last.message,
-    output: failures.map((f) => `[${f.kind === 'mirror' ? '镜像' : '直连'}] ${String(f.output || '').slice(-1200)}`).join('\n'),
-    command: plan.command,
-    directCommand: plan.directCommand,
-    mirror: plan.mirror,
-    mirrorLabel: plan.mirrorLabel,
-    usedMirror: false,
-    fallback: false,
-    env,
-    failures,
-  }
+  return plan
 }
 
-function commandWithSpec(env, profile, spec) {
-  const platform = env.platform || process.platform
-  const cli = env.cli || (platform === 'win32' ? 'dsh.cmd' : 'dsh')
-  const arg = `plugin --profile ${profile} add ${spec}`
-  return platform === 'win32' ? `& "${cli}" ${arg}` : `"${cli}" ${arg}`
-}
-
-/** 更新命令：默认按分支；给 ref 时按具体 Release Tag 安装，避免装到分支上未发布的代码。 */
-export function updateCommand(repo, channel = 'main', opts = {}) {
-  const env = opts.env || hostEnv({ platform: opts.platform, cli: opts.cli, profile: opts.profile })
-  const profile = env.profile || opts.profile || 'desktop'
-  const attempt = updateAttempts({ repo, channel, ref: opts.ref || '', profile, mirror: opts.mirror }).at(0)
-  return commandWithSpec(env, profile, attempt.spec)
-}
-
-/** 更新计划：链接、命令、环境标签一次给全。 */
-export function updatePlan({ repo, channel = 'main', latest = '', tag = '', env = hostEnv(), mirror = '' } = {}) {
-  const profile = env.profile || 'desktop'
-  const attempts = updateAttempts({ repo, channel, ref: tag, profile, mirror })
-  const primary = attempts[0]
-  const direct = attempts[attempts.length - 1]
-  return {
-    platform: env.platform,
-    platformLabel: env.label,
-    mode: env.mode,
-    modeLabel: env.modeLabel,
-    profile: env.profile,
-    shell: env.shell,
-    cli: env.cli,
-    command: commandWithSpec(env, profile, primary.spec),
-    // 镜像失败时宿主会回退这条；面板上也能看到，方便手动执行。
-    directCommand: commandWithSpec(env, profile, direct.spec),
-    mirror: primary.kind === 'mirror' ? primary.mirror : '',
-    mirrorLabel: primary.kind === 'mirror' ? primary.mirrorLabel : '',
-    installUrl: primary.kind === 'mirror' ? primary.url : '',
-    releaseUrl: `https://github.com/${repo}/releases`,
-    tagUrl: tag ? `https://github.com/${repo}/releases/tag/${tag}` : latest ? `https://github.com/${repo}/releases/tag/v${latest}` : `https://github.com/${repo}/releases`,
-  }
-}
-
-/** 从 GitHub Releases Atom feed 里取 tag 和版本。 */
-function releasesFromAtom(xml) {
-  const out = []
-  for (const m of String(xml).matchAll(/<entry>([\s\S]*?)<\/entry>/gi)) {
-    const block = m[1]
-    const link = block.match(/href="https:\/\/github\.com\/[^"]+\/releases\/tag\/([^"]+)"/i) || block.match(/<id>[^<]*\/releases\/tag\/([^<]+)<\/id>/i)
-    if (!link) continue
-    let tag = link[1]
-    try { tag = decodeURIComponent(tag) } catch { /* 保留原样 */ }
-    const version = tag.replace(/^v/i, '')
-    if (VERSION_RE.test(version)) out.push({ tag, version })
-  }
-  return out
-}
-
-/** 从 GitHub Releases API 的 JSON 里取 tag 和版本（Atom 读不到时的后备）。 */
-function releasesFromApi(json) {
-  const out = []
-  for (const rel of Array.isArray(json) ? json : []) {
-    if (!rel || rel.draft) continue
-    const tag = String(rel.tag_name || '')
-    const version = tag.replace(/^v/i, '')
-    if (VERSION_RE.test(version)) out.push({ tag, version })
-  }
-  return out
-}
-
-/** 只认发布过的版本：先读 releases.atom，失败再读 GitHub API；绝不回退到分支上的 package.json。 */
-async function readReleases(repo, fetchImpl) {
-  let lastError = null
-  for (const url of [`https://github.com/${repo}/releases.atom`, `https://api.github.com/repos/${repo}/releases?per_page=30`]) {
+export function createUpdateChecker({ pkg, log, env = hostEnv(), fetchImpl = fetch, settings = () => ({}) }) {
+  let cache
+  async function lookup(mirrors, report, confirmedMirror) {
+    const stop = new AbortController()
     try {
-      const r = await fetchImpl(url, { headers: { 'user-agent': 'aurabot-panel' }, signal: AbortSignal.timeout(8000) })
-      if (!r.ok) throw new Error('HTTP ' + r.status)
-      const list = url.endsWith('.atom') ? releasesFromAtom(await r.text()) : releasesFromApi(await r.json())
-      if (list.length) return list
+      const plans = await retryStep(async () => {
+        const rows = []
+        const round = new AbortController()
+        const signal = AbortSignal.any([round.signal, AbortSignal.timeout(8000)])
+        let grace
+        const results = await Promise.allSettled(mirrors.map(async (mirror) => {
+          const plan = await readVersion(mirror, { pkg, env, fetchImpl, signal })
+          rows.push(plan)
+          // 给其他镜像留出响应时间，避免最快的旧缓存决定目标版本。
+          if (rows.length === 1) grace = setTimeout(() => round.abort(), 1500)
+        }))
+        clearTimeout(grace)
+        if (!rows.length) {
+          const errors = results.map((r) => r.reason)
+          throw errors.find(transient) || errors[0]
+        }
+        rows.sort((a, b) => compareVersions(b.latest, a.latest))
+        return rows.filter((r) => r.latest === rows[0].latest)
+      }, report)
+      const eligible = plans.filter((p) => !confirmedMirror || p.mirror === confirmedMirror)
+      if (!eligible.length) return { ok: false, message: '所选镜像未返回最新 V2，请重新检测并确认。' }
+      const plan = await retryStep(async () => {
+        const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(10000)])
+        try { return await Promise.any(eligible.map((item) => probe(item, fetchImpl, signal))) }
+        catch (error) { throw error.errors.find(transient) || error.errors[0] }
+      }, report)
+      const newer = compareVersions(plan.latest, pkg.version) > 0
+      const autoPrompt = newer && !plan.latest.includes('-') && compareVersions(plan.latest, FIRST_V2_AUTO_PROMPT) >= 0
+      return { ok: true, current: pkg.version, newer, autoPrompt, ...plan }
     } catch (error) {
-      lastError = error
+      log?.debug?.('V2 镜像检查失败', error.message)
+      return { ok: false, message: '无法通过所选 GitHub 镜像读取 V2 版本或安装包，请稍后重试或在「安全防护」更换镜像。' }
+    } finally {
+      stop.abort()
     }
   }
-  throw lastError || new Error('拿不到 Release 列表')
+  return async function check({ force = false, confirmedMirror, report } = {}) {
+    const mirrors = selectedMirrors(settings())
+    if (!mirrors.length || (confirmedMirror && !mirrors.some((m) => m.prefix === confirmedMirror))) return { ok: false, message: 'GitHub 镜像配置无效或已更改，请检查「安全防护」后重新检测。' }
+    if (confirmedMirror) return lookup(mirrors, report, confirmedMirror)
+    const key = mirrors.map((m) => m.prefix).join(',')
+    if (cache?.key === key && (cache.pending || (!force && cache.until > Date.now()))) return cache.value
+    const entry = { key, pending: true, value: lookup(mirrors) }
+    cache = entry
+    const result = await entry.value
+    entry.pending = false
+    entry.until = result.ok ? Date.now() + 60_000 : 0
+    return result
+  }
 }
 
-export function createUpdateChecker({ pkg, log, fetchImpl = fetch, unstable = () => null, mirror = () => '' }) {
-  let cache = null
-  return async function check({ force = false } = {}) {
-    const repo = repoOf(pkg)
-    if (!repo) return { ok: false, current: pkg.version, message: '不知道从哪检查更新' }
-    const subscribed = wantsUnstable(unstable(), pkg.version)
-    const mirrorValue = resolveMirror(typeof mirror === 'function' ? mirror() : mirror)
-    if (!force && cache && cache.subscribed === subscribed && cache.mirror === mirrorValue && Date.now() - cache.at < 6 * 3600_000) return cache.value
-    try {
-      const releases = await readReleases(repo, fetchImpl)
-      // 没订阅只看正式版；订阅了才把 beta/rc 也算进来
-      const candidates = releases.filter((r) => subscribed || !r.version.includes('-'))
-      const best = candidates.reduce((a, b) => (!a || compareVersions(b.version, a.version) > 0 ? b : a), null)
-      const latest = best?.version || ''
-      const channel = best ? (latest.includes('-') ? 'beta' : 'main') : 'main'
-      const value = {
-        ok: true,
-        current: pkg.version,
-        latest,
-        tag: best?.tag || '',
-        newer: Boolean(latest) && compareVersions(latest, pkg.version) > 0,
-        repo,
-        unstable: subscribed,
-        channel,
-        command: latest ? updateCommand(repo, channel, { ref: best.tag, mirror: mirrorValue }) : '',
+// 只转发当前发布包的字节和依赖计数。ndjson 还包含整份 manifest 和环境路径，不能直接交给面板。
+export function updateReporter(installUrl, report) {
+  let total = 0, packages = 0, added = 0, resolved = 0
+  let installing = false
+  return (line) => {
+    let event
+    try { event = JSON.parse(line) } catch { return }
+    if (event?.name === 'pnpm:fetching-progress' && event.packageId === installUrl) {
+      if (event.status === 'started') total = Number(event.size) || 0
+      report({ phase: 'download', received: Number(event.downloaded) || 0, total })
+    } else if (event?.name === 'pnpm:progress') {
+      if (event.status === 'resolved') resolved++
+      if (event.status === 'imported') added++
+      if (event.packageId === installUrl && ['fetched', 'found_in_store'].includes(event.status)) installing = true
+      if (installing) report({ phase: 'install', added, packages, resolved })
+    } else if (event?.name === 'pnpm:stats' && Number.isInteger(event.added)) {
+      installing = true
+      packages = event.added
+      report({ phase: 'install', added, packages, resolved })
+    } else if (event?.name === 'pnpm:stage' && event.stage === 'importing_done') {
+      report({ phase: 'verify' })
+    }
+  }
+}
+
+// 下载和安装分开，依赖下载失败时不重新拉取框架包。
+export async function downloadV2(plan, profileDir, report, fetchImpl = fetch) {
+  report({ phase: 'download', received: 0, total: 0 })
+  const res = await fetchImpl(plan.installUrl, { redirect: 'error', signal: AbortSignal.timeout(90000) })
+  if (!res.ok || !res.body) throw Error('下载 HTTP ' + res.status)
+  const total = Number(res.headers.get('content-length')) || 0
+  let received = 0
+  const chunks = []
+  for await (const chunk of res.body) {
+    received += chunk.length
+    if (received > 128 * 1024 * 1024) throw Error('安装包过大')
+    chunks.push(chunk)
+    report({ phase: 'download', received, total })
+  }
+  if (total && received !== total) throw Error('安装包下载中断')
+  const buf = Buffer.concat(chunks)
+  try { gunzipSync(buf, { maxOutputLength: 512 * 1024 * 1024 }) }
+  catch { throw Error('安装包下载中断或损坏') }
+  const cache = join(profileDir, '.aurabot-releases')
+  await mkdir(cache, { recursive: true })
+  const file = join(cache, 'aurabot-' + plan.latest + '.tgz')
+  await writeFile(file, buf)
+  return file
+}
+
+// 所有宿主都使用当前 DSH CLI。仅本次安装跳过依赖生命周期脚本，不修改全局构建授权。
+export async function installV2({ plan, pkg, manager, profileDir, runCli, report = () => {}, prepare = downloadV2, wait = delay, preflight = preflightV2 }) {
+  if (linkInstallOf({ profileDir, packageName: pkg.name }) || process.env.AURABOT_DEV === '1') {
+    return { ok: false, message: '当前为本地链接或开发模式，已保留源码，请在正式安装的 V1 中升级。' }
+  }
+  if (compareVersions(process.versions.node, '22.18.0') < 0) {
+    return { ok: false, message: 'V2 需要 Node.js 22.18.0 或更高版本，请先更新 DSH 运行环境。' }
+  }
+  if (manager?.listBundles) {
+    const bundle = (await manager.listBundles()).find((b) => b.name === pkg.name)
+    // 旧版命令可能在写入包以后才报 ERR_PNPM_IGNORED_BUILDS，允许对同一目标重试。
+    if (!bundle?.installed || bundle.availability !== 'profile' ||
+        (!bundle.version?.startsWith('1.') && bundle.version !== plan.latest)) {
+      return { ok: false, message: '当前 DSH 配置中没有可替换的 V1 安装，请检查插件管理。' }
+    }
+  }
+  // V2 起不来时 V1 已被替换，用户没有面板可用，所以先按 V2 的启动规则检查数据目录。
+  report({ phase: 'check' })
+  const ready = await preflight()
+  if (!ready.ok) return ready
+  const file = await retryStep(() => prepare(plan, profileDir, report), report, wait)
+  const args = plan.args.map((arg) => arg === plan.installUrl ? file : arg)
+  try {
+    await retryStep(async () => {
+      report({ phase: 'install', added: 0, packages: 0, resolved: 0 })
+      const result = await runCli([...args, '--reporter=ndjson'], updateReporter(file, report))
+      if (!result.ok) throw result
+    }, report, wait)
+  } catch (error) {
+    if (error?.ok === false) return error
+    throw error
+  }
+  report({ phase: 'verify' })
+  if (profileDir) {
+    const dir = join(profileDir, 'node_modules', pkg.name)
+    const actual = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
+    const files = ['index.mjs', 'lib/packages/app/index.js', 'dist/client.js', 'cordis.patch.yml']
+    if (actual.name !== pkg.name || actual.version !== plan.latest || files.some((f) => !existsSync(join(dir, f)))) {
+      return { ok: false, message: '安装包版本不符或缺少运行文件，请检查 DSH 插件管理。' }
+    }
+  }
+  return { ok: true }
+}
+
+// V1 → V2 更换了模块入口、预设和前端资源。仅 restart 当前 fiber 会再次执行旧模块。
+export async function reloadAuraBot(hmr) {
+  if (typeof hmr?.runExclusive !== 'function' || typeof hmr?.reconcileProfile !== 'function') {
+    throw Error('当前宿主未启用插件热重载')
+  }
+  const result = await hmr.runExclusive(() => hmr.reconcileProfile(['aurabot']))
+  const pending = result?.pending?.find((m) => m.url?.includes('/dsh-aurabot-qq/'))
+  if (result?.restartReason || pending) throw Error('宿主要求重启（' + (result.restartReason || pending.reason) + '）')
+}
+
+// 后台任务由宿主持有，刷新概览或关闭浏览器不会重复安装。只保留当前任务的最新快照。
+export function createUpdateApplier({ check, install, reload, log }) {
+  let state = { phase: 'idle', busy: false }
+  const report = (patch) => { state = { ...state, ...patch } }
+  async function run(body) {
+    const plan = await check({ force: true, confirmedMirror: body.mirror, report })
+    if (!plan.ok) return plan
+    if (!plan.newer || plan.latest !== body.version || plan.mirror !== body.mirror) return { ok: false, message: 'V2 版本或镜像已变化，请重新检测并确认。' }
+    report({ mirrorLabel: plan.mirrorLabel })
+    const result = await install(plan, report)
+    if (!result.ok) return result
+    const installed = '已通过 ' + plan.mirrorLabel + ' 镜像安装 v' + plan.latest + '。'
+    if (reload) {
+      report({ phase: 'reload' })
+      try {
+        await reload()
+        return { ok: true, reloading: true, message: installed + '正在切换到 V2…' }
+      } catch (error) {
+        log?.warn?.('V2 自动重载失败：' + redact(error.message))
       }
-      cache = { at: Date.now(), value, subscribed, mirror: mirrorValue }
-      return value
-    } catch (error) {
-      log?.debug('检查更新失败：', error.message)
-      return { ok: false, current: pkg.version, message: '检查更新失败：' + error.message }
     }
+    return { ok: true, restartRequired: true, message: installed + '自动重载不可用，请重启 DSH，在 V2 引导中选择「备份后迁移」。' }
   }
+  async function apply(body) {
+    // 旧版面板的单次点击只发送 confirm，不能直接开始大版本安装。
+    if (body?.confirm !== true || !Number.isSafeInteger(body.heldMs) || body.heldMs < 5000) {
+      return { ok: false, message: '请刷新概览，阅读升级风险并长按 5 秒确认升级。' }
+    }
+    if (typeof body.version !== 'string' || !V2_VERSION.test(body.version) || typeof body.mirror !== 'string' || !body.mirror) return { ok: false, message: '请先确认 V2 大版本升级和数据丢失风险。' }
+    if (state.busy) return { ok: false, message: '正在更新，请稍候。', progress: state }
+    if (state.phase === 'done') return state.result
+    state = { busy: true, phase: 'check', latest: body.version, startedAt: Date.now() }
+    const task = run(body).catch((error) => ({ ok: false, message: 'V2 更新失败：' + redact(error.message) }))
+      .then((result) => {
+        report({ busy: false, phase: result.ok ? 'done' : 'failed', result })
+        return result
+      })
+    return body.background === true ? { ok: true, progress: state } : task
+  }
+  apply.progress = () => state
+  return apply
 }
 
 /** CHANGELOG.md 里某个版本那一段（「## 0.3.0」到下一个「## 」）。 */

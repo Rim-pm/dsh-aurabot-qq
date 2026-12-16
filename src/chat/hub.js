@@ -1,3 +1,4 @@
+import { createArtworkDelivery, artworkMessageId, artworkSegmentsIntact } from './artwork-delivery.js'
 import { resolveReplyTargets } from './reply-targets.js'
 import { identityNote, flatHistory, requestIdentity } from './identity.js'
 import { ignoredGroupMember } from './member-filter.js'
@@ -1499,6 +1500,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
         }
         if (Array.isArray(next)) message = next
       } catch (error) {
+        if (opts.strictArtwork) return { artworkStatus: 'blocked', message: '发送钩子失败，作品未发送' }
         log.warn('扩展模块改写发送内容出错：', sensitive ? '敏感命令回执' : error.message)
       }
     }
@@ -1520,8 +1522,12 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       message = capped.message
     }
     if (!message.length || disposed || !replyCurrent() || (isCurrent && !isCurrent())) return settleOutboundFailed(verdict)
+    if (opts.strictArtwork && (typeof opts.strictArtwork.isAuthorized !== 'function' || !opts.strictArtwork.isAuthorized())) return { artworkStatus: 'blocked', message: '目的引擎策略已撤销或变化' }
+    if (opts.strictArtwork && (!getConfig().enabled || getConfig().dryRun || isMuted?.(chatId) || chatId !== 'private:' + getConfig().ownerQQ)) return { artworkStatus: 'blocked', message: '发送前配置或暂停状态变化' }
+    if (opts.strictArtwork && !artworkSegmentsIntact(message, opts.strictArtwork)) return { artworkStatus: 'blocked', message: '发送钩子修改了作品附件或移除了配文' }
     const cap = activeCapture()
     if (cap) {
+      if (opts.strictArtwork) return { artworkStatus: 'dry-run', message: '模拟捕获，未发送' }
       cap.push({ chatId, note, message })
       recordDeliveryTypes(chatId, message)
       if (outputScope.getStore()?.chatId === chatId) outputScope.getStore().sent++
@@ -1545,6 +1551,12 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       : null
     try {
       const r = await onebot.call(action, params, timeoutMs ? { timeoutMs } : undefined)
+      if (opts.strictArtwork) {
+        if (Number.isFinite(r?.retcode) && r.retcode !== 0) return { artworkStatus: 'failed', message: '网关明确拒绝发送' }
+        const id = artworkMessageId(r?.message_id)
+        if (id.startsWith('sim-')) return { artworkStatus: 'dry-run', message: '模拟回执，未确认真实发送' }
+        if (r?.queued || !id) return { artworkStatus: 'unknown', message: '网关未返回有效消息编号' }
+      }
       if (r && r.message_id !== undefined) {
         sentIds.add(String(r.message_id))
         if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value)
@@ -1918,6 +1930,11 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       return null
     }
   }
+
+  // Trusted engine transaction; no general-purpose caller-supplied policy objects.
+  const deliverArtwork = createArtworkDelivery({ getConfig, sendSegments, dataRoot: () => dataDir(), isMuted, isDisposed: () => disposed, isSimulation: () => Boolean(activeCapture()), isDefiniteFailure, log, resolvePurposePolicy: () => {
+    try { return outboundEngineResolver?.('purpose') || null } catch { return null }
+  } })
 
   /** 一轮回复落地：拆条、语音、表情。 */
   function deliver(chatId, text, opts = {}) {
@@ -4689,6 +4706,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     sendImage,
     checkSendableFile,
     sendSegments,
+    deliverArtwork,
     /** 补发队列成功后补记主动发言（#327）：宿主在 outbox.flush 的回执里调用。 */
     noteProactive,
     pushToSession,

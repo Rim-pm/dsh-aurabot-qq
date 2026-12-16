@@ -8,11 +8,11 @@
 
 [English](README_EN.md) · **简体中文**
 
-[![release](https://img.shields.io/github/v/release/aureth-labs/dsh-aurabot-qq?include_prereleases&label=release&color=4a7dff)](https://github.com/aureth-labs/dsh-aurabot-qq/releases)
-[![license](https://img.shields.io/github/license/aureth-labs/dsh-aurabot-qq?color=3fb950)](LICENSE)
+[![release](https://img.shields.io/github/v/release/aureth-labs/dsh-aurabot?include_prereleases&label=release&color=4a7dff)](https://github.com/aureth-labs/dsh-aurabot/releases)
+[![license](https://img.shields.io/github/license/aureth-labs/dsh-aurabot?color=3fb950)](LICENSE)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-6a5acd)](https://github.com/deepseek-ai/deepseek-harness)
 [![QQ](https://img.shields.io/badge/QQ-SnowLuma%20%2F%20OneBot%20v11-12b7f5)](https://github.com/SnowLuma/SnowLuma)
-[![stars](https://img.shields.io/github/stars/aureth-labs/dsh-aurabot-qq?color=f5b301)](https://github.com/aureth-labs/dsh-aurabot-qq/stargazers)
+[![stars](https://img.shields.io/github/stars/aureth-labs/dsh-aurabot?color=f5b301)](https://github.com/aureth-labs/dsh-aurabot/stargazers)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](#-参与贡献)
 
 </div>
@@ -64,18 +64,18 @@ QQ ⇄ SnowLuma（OneBot v11，你自己安装/已有机器人也行）⇄ Aurab
 
 **你需要：** 一台能跑 DeepSeek Harness 的电脑（Windows 最省事）、一个当机器人的 QQ 小号、一个让机器人号上线的 QQ 网关（Windows 用 SnowLuma 最方便，Linux/Docker 用任何 OneBot v11 实现）。
 
-### 1. 安装插件
+### 1. 安装 V1 插件（main 分支）
 
 **Windows 桌面版：**
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add github:aureth-labs/dsh-aurabot-qq
+& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add https://gh-proxy.com/https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/main.tar.gz
 ```
 
-**Linux / Docker（换成你在用的 profile；容器里就进容器执行）：**
+**Linux / Docker（把 `web` 换成你在用的 profile，在容器里安装时请进入容器执行）：**
 
 ```bash
-dsh plugin --profile <profile> add github:aureth-labs/dsh-aurabot-qq
+dsh plugin --profile web add https://gh-proxy.com/https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/main.tar.gz
 ```
 
 装好后重启 DSH，左侧栏「自动化任务」下面会出现 **Aurabot**。
@@ -90,9 +90,11 @@ dsh plugin --profile <profile> add github:aureth-labs/dsh-aurabot-qq
 
 > **Linux / Docker 注意：** 语音要 `python3-venv` 或 [uv](https://docs.astral.sh/uv/)；翻唱（RVC）目前只支持 Windows；容器连宿主机/别的容器上的 OneBot，地址用容器能访问到的主机名和端口，别填 `127.0.0.1`。
 
-### 3. 升级
+### 3. 从 V1 升级到 V2
 
-重新跑一遍安装命令，然后重启 DSH。设置、人格、记忆都会保留；有新版本面板里也会提示。想尝鲜可在面板打开「订阅不稳定版本」，会收到 beta/rc 更新提示。
+V1 只修复必要的错误，不再新增功能。检测到可安装的 V2 测试版时，「概览」只显示升级入口。点击版本标题或「立即更新」可查看测试说明和回退方式。从 **2.0.1** 起，只有正式版会自动弹出升级提示。
+
+**大版本迁移会丢失部分数据。** 建议先备份 V1 数据。点击「确定」后再次核对风险，长按红色按钮满 5 秒才会通过同一个 GitHub 镜像下载并安装 V2 发布包。安装完成后会自动重载插件并打开 V2。请在引导中选择「备份后迁移」并核对导入结果。详见[迁移范围和注意事项](docs/USER-MANUAL.md#从-v1-升级到-v2)。
 
 ## 🧩 模块系统
 
@@ -174,14 +176,14 @@ dsh plugin --profile <profile> add github:aureth-labs/dsh-aurabot-qq
 <details>
 <summary><b>装不上/报错怎么办？</b></summary>
 
-带上面板「日志」里的报错和版本号来 QQ 群问（见下方二维码），或到 [GitHub issue](https://github.com/aureth-labs/dsh-aurabot-qq/issues) 反馈。
+带上面板「日志」里的报错和版本号来 QQ 群问（见下方二维码），或到 [GitHub issue](https://github.com/aureth-labs/dsh-aurabot/issues) 反馈。
 </details>
 
 ## 🧑💻 开发
 
 ```bash
-git clone https://github.com/aureth-labs/dsh-aurabot-qq.git
-cd dsh-aurabot-qq
+git clone --branch main https://github.com/aureth-labs/dsh-aurabot.git
+cd dsh-aurabot
 npm test        # 单元测试 + 假 DSH 宿主/模拟 OneBot 的端到端测试
 ```
 
@@ -207,8 +209,8 @@ test/                  单元测试 + 端到端测试
 
 欢迎 issue 和 PR！
 
-- **报 bug / 提需求**：[新建 issue](https://github.com/aureth-labs/dsh-aurabot-qq/issues)（先翻一下有没有重复）
-- **提代码**：[fork → PR](https://github.com/aureth-labs/dsh-aurabot-qq/pulls)；修 bug 尽量带回归测试；模块请提给 [模块仓库](https://github.com/aureth-labs/dsh-aurabot-qq-mods)
+- **报 bug / 提需求**：[新建 issue](https://github.com/aureth-labs/dsh-aurabot/issues)（先翻一下有没有重复）
+- **提代码**：[fork → PR](https://github.com/aureth-labs/dsh-aurabot/pulls)；修 bug 尽量带回归测试；模块请提给 [模块仓库](https://github.com/aureth-labs/dsh-aurabot-qq-mods)
 - **写模块**：先从 [教程](docs/MODULE-TUTORIAL.md) 开始
 - 贡献者名单见版本说明和 PR 记录 💙
 
@@ -222,10 +224,10 @@ QQ 交流群：安装踩坑、用法讨论、想法都在这（提问尽量带�
 
 ## 📈 Star 趋势
 
-<a href="https://www.star-history.com/?repos=aureth-labs%2Fdsh-aurabot-qq&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=aureth-labs%2Fdsh-aurabot&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot-qq&type=date&theme=dark&legend=top-left" />
-    <img alt="Star 趋势" src="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot-qq&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot&type=date&theme=dark&legend=top-left" />
+    <img alt="Star 趋势" src="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot&type=date&legend=top-left" />
   </picture>
 </a>
 

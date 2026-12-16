@@ -373,6 +373,52 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-deep:#9cc4f5;--ab-sea:#6
 .ab-seg.off{opacity:.45}
 .ab-seg.off button{cursor:not-allowed}
 .ab-note{padding:10px 12px;border-radius:10px;background:var(--ab-foam);color:var(--ab-text);font-size:12.5px;border:1px solid var(--ab-foam-2)}
+.ab-update{padding:16px 18px;border:1px solid var(--ab-foam-2);border-radius:16px;background:linear-gradient(105deg,var(--ab-foam),transparent 62%),var(--ab-card);color:var(--ab-text);min-width:0}
+.ab-update .ab-update-icon{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:12px;background:var(--ab-foam-2);color:var(--ab-sea)}
+.ab-update-head{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px}
+.ab-update-title{font-size:14px;line-height:1.5;font-weight:650}
+.ab-update-review{border:0;background:none;color:inherit;font-family:inherit;text-align:left;padding:0;cursor:pointer}
+.ab-update-review:hover,.ab-update-review:focus-visible{color:var(--ab-sea);text-decoration:underline}
+.ab-update-meta{color:var(--ab-sub);font-size:12px;line-height:1.6}
+.ab-update-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}
+.ab-update-meter{margin-left:auto;text-align:right;color:var(--ab-deep);font-variant-numeric:tabular-nums}
+.ab-update-meter strong{font-size:18px;font-weight:650;line-height:1.25}
+.ab-update-track,.ab-update-steps{display:grid;grid-template-columns:minmax(56px,1fr) minmax(68px,5fr) minmax(56px,3fr) minmax(56px,1fr);gap:5px}
+.ab-update-track{margin:14px 0 8px}
+.ab-update-track>span{height:8px;border-radius:8px;background:var(--ab-foam-2);overflow:hidden}
+.ab-update-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(95deg,var(--ab-sky),var(--ab-sea));transition:width .35s ease}
+.ab-update-track .current i{background:linear-gradient(95deg,var(--ab-sea),#7165e8)}
+.ab-update-track .pending i{animation:ab-update-flow 1.35s ease-in-out infinite}
+@keyframes ab-update-flow{from{transform:translateX(-105%)}to{transform:translateX(290%)}}
+.ab-update-steps{text-align:center;font-size:12px;color:var(--ab-sub)}
+.ab-update-steps span{white-space:nowrap}
+.ab-update-steps .active{color:var(--ab-deep);font-weight:650}
+.ab-update-steps .passed{color:var(--ab-sea)}.ab-update-steps .passed:before{content:'✓ '}
+.ab-update-failure{padding-top:12px;margin-top:12px;border-top:1px solid var(--ab-line);color:var(--ab-err)}
+.ab-update-failure details{color:var(--ab-sub);margin-top:6px;font-size:12px}
+.ab-update-failure summary{cursor:pointer}
+.ab-update-failure pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;background:var(--ab-card-2);padding:10px;border-radius:8px}
+.ab-update.done{background:var(--ab-card);border-color:color-mix(in srgb,var(--ab-ok) 30%,transparent)}
+.ab-update.done .ab-update-icon{color:var(--ab-ok);background:color-mix(in srgb,var(--ab-ok) 10%,transparent)}
+@media(max-width:560px){.ab-update{padding:13px}.ab-update-actions{margin-left:0}.ab-update-meter{display:flex;align-items:center;gap:10px;width:100%;justify-content:space-between}.ab-update-steps{font-size:11px}}
+@media(max-width:435px){.ab-update-track,.ab-update-steps{grid-template-columns:1fr 1.35fr 1fr 1fr}.ab-update-steps .passed:before{display:none}}
+@media(prefers-reduced-motion:reduce){.ab-update-track i{transition:none}.ab-update-track .pending i{animation:none}}
+.ab-upgrade{box-sizing:border-box;width:min(460px,calc(100vw - 32px));max-height:calc(100dvh - 40px);overflow:auto;margin:auto;padding:22px;border:1px solid var(--ab-line);border-radius:18px;background:var(--ab-card);color:var(--ab-text);box-shadow:0 18px 64px rgba(10,30,65,.2);font:inherit;line-height:1.7}
+.ab-upgrade::backdrop{background:rgba(10,24,45,.46)}
+.ab-upgrade h2{font-size:19px;line-height:1.4;margin:0 0 4px;color:inherit}
+.ab-upgrade p{margin:12px 0}
+.ab-upgrade .ab-flex{justify-content:flex-end;margin-top:18px;gap:10px;flex-wrap:wrap}
+.ab-upgrade-final .ab-upgrade-heading{display:flex;align-items:center;gap:13px}
+.ab-upgrade-alert{display:grid;place-items:center;width:46px;height:46px;flex:none;border-radius:15px;color:var(--ab-err);background:color-mix(in srgb,currentColor 10%,transparent)}
+.ab-upgrade-final .ab-upgrade-risk{padding:12px 14px;border-radius:12px;background:color-mix(in srgb,var(--ab-err) 7%,transparent);border:1px solid color-mix(in srgb,var(--ab-err) 25%,transparent)}
+.ab-upgrade-risk strong{display:block;color:var(--ab-err);margin-bottom:3px}
+.ab-upgrade-final .ab-btn{min-height:46px;justify-content:center;padding-inline:20px}
+.ab-hold{position:relative;isolation:isolate;overflow:hidden;flex:1 1 190px;min-height:46px;border:0;border-radius:12px;padding:10px 14px;background:#cc2539;color:#fff;box-shadow:0 4px 12px #b5122726;cursor:pointer;font:inherit;font-weight:650;font-variant-numeric:tabular-nums;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.ab-hold:focus-visible{outline:3px solid var(--ab-err);outline-offset:3px}
+.ab-hold-fill{position:absolute;inset:0;transform-origin:left;z-index:-1;background:linear-gradient(105deg,#890e27,#a91125);box-shadow:inset -2px 0 #ffffff9c}
+.ab-hold-label{display:flex;align-items:center;justify-content:center;gap:8px}
+.ab-hold>*{pointer-events:none}
+@media(max-width:380px){.ab-upgrade-final .ab-flex{flex-direction:column-reverse;align-items:stretch}.ab-upgrade-final .ab-hold{flex:auto}}
 .ab-note.warn{background:rgba(191,135,0,.08);border-color:rgba(191,135,0,.25)}
 .ab-note.err{background:rgba(207,34,46,.07);border-color:rgba(207,34,46,.25)}
 .ab-steps{counter-reset:s;display:flex;flex-direction:column;gap:10px}
@@ -1056,7 +1102,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       overview: '首页 状态', manage: '管理功能 开关 启用 停用 可选功能', connect: 'qq 网关 snowluma onebot 登录 工作区', character: '人设 性格 设定 头像', access: '主人 白名单 权限 群管 改资料',
       group: '群聊 发言 白名单 仅模块 主动 窗口 插话 旁听 静默 合并 不回应 不理 屏蔽 黑名单 通用设置 继续回应 回复方式 权限与限制 投放 投放群 信息投放', model: 'ai 大模型 视觉 思考强度 预算 熔断 降级 费用', voice: '语音 tts 说话 音色 edge 语音识别 听语音 转文字 asr 语音转文本', stickers: '表情 小黄脸 gif 商城表情',
       imagegen: '画图 图片', video: '视频 生视频 拍视频', diary: '空间 说说 日记', speakup: '搭话 主动 目的引擎 目的 素材 立目标 小闹钟 追问', autotelic: '自驱 自主 后台 账本 审计 做梦 立项', mood: '心情', memory: '记忆 星图 联想 翻一翻 向量 重排 人物 画像 小档案 群印象 梗概 时间轴 相处经验 说话方式', song: '唱歌 翻唱 rvc 点歌',
-      douyin: '抖音 短视频 私信', heybox: '小黑盒', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
+      douyin: '抖音 短视频 私信', heybox: '小黑盒', pet: '桌宠 宠物 悬浮窗 气泡 electron', local: '本地 接口 sd sovits', browser: '浏览器 侧边 侧边栏 ego 共享 独立窗口', security: '安全 防护 ssrf 内网 图片 下载 更新 镜像 github', modules: '扩展 自己写 模板 安全模式', market: '模块 市场 插件 社区 下载 安装 桌宠 抖音 小黑盒 群管', logs: '日志 报错', about: '关于 关于我们 版本 许可 鸣谢 开源', backup: '备份 恢复 换电脑 迁移 导入 导出',
     }
     const navIcon = (d) => h('svg', { viewBox: '0 0 24 24', 'aria-hidden': true }, h('path', { d }))
     // connections 是平台连接快照数组（平台/实例/连接阶段）；推不出 QQ 网关状态时返回 null、保留旧值不动。
@@ -1168,46 +1214,281 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
           h(Btn, { small: true, onClick: () => go('connect') }, '去连接页看看')))
     }
 
-    /** 更新提示：GitHub 上有新版本时给「跟当前系统/形态对应」的命令、链接和更新按钮；刚更新完显示一次这次更新了什么。 */
-    function UpdateNotes({ st, toast }) {
+    function UpdateIcon({ done }) {
+      return h('span', { className: 'ab-update-icon', 'aria-hidden': true },
+        h('svg', { width: 21, height: 21, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: done ? 'M5 12l4 4L19 6' : 'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3' })))
+    }
+
+    // 重载后旧进度路由会消失。确认新版已响应，再让 DSH 加载新版本的客户端资源。
+    function openV2(boot) {
+      const url = new URL(location.href)
+      // 即使宿主仍返回旧前端，也不要对同一个实例循环刷新。
+      if (url.searchParams.get('aurabotBoot') === boot.bootId) return false
+      url.searchParams.set('aurabotBoot', boot.bootId)
+      url.searchParams.set('aurabotTab', 'overview')
+      try { localStorage.setItem('aurabot.tab', 'overview') } catch {}
+      location.replace(url.href)
+      return true
+    }
+
+    function UpdateProgress({ progress: p }) {
+      const steps = ['核对版本', '下载安装包', '安装依赖', '加载新版']
+      const step = p.phase === 'reload' ? 3 : ['check', 'download', 'install', 'verify'].indexOf(p.phase)
+      const mb = (n) => (n / 1048576).toFixed(1)
+      const seconds = Math.max(0, Math.floor((Date.now() - p.startedAt) / 1000))
+      const percent = step === 1 && p.total > 0 ? Math.min(100, Math.floor(p.received * 100 / p.total)) : null
+      const ratio = step === 1 ? percent : step === 2 && p.packages ? Math.min(100, Math.floor(p.added * 100 / p.packages)) : null
+      const detail = step === 1 && (p.total || p.received)
+        ? mb(p.received) + (p.total ? ' / ' + mb(p.total) : '') + ' MiB'
+        : step === 2 && p.packages ? '已安装 ' + p.added + ' / ' + p.packages + ' 个依赖'
+        : step === 2 && p.resolved ? '已解析 ' + p.resolved + ' 个依赖'
+        : p.phase === 'reload' ? '正在重载 AuraBot，等待 V2 就绪…'
+        : ['正在核对版本与镜像', '正在连接下载镜像', '正在准备依赖', '正在核对安装文件'][step]
+      return h('div', { className: 'ab-update' },
+        h('div', { className: 'ab-update-head' },
+          h(UpdateIcon),
+          h('div', null, h('div', { className: 'ab-update-title' }, '正在升级到 AuraBot v' + p.latest),
+            h('div', { className: 'ab-update-meta' }, 'GitHub 镜像' + (p.mirrorLabel ? ' · ' + p.mirrorLabel : '') + '　已用时 ' + seconds + ' 秒')),
+          h('div', { className: 'ab-update-meter' },
+            h('strong', null, percent === null ? steps[step] : '下载 ' + percent + '%'),
+            h('div', { className: 'ab-update-meta' }, p.disconnected ? '连接中断，正在重新获取进度…' : p.retry ? '网络中断，准备第 ' + p.retry + ' / 3 次尝试…' : detail))),
+        h('div', { className: 'ab-update-track', role: 'progressbar', 'aria-label': steps[step],
+          'aria-valuenow': ratio ?? undefined, 'aria-valuetext': detail },
+          steps.map((label, i) => h('span', { key: label,
+            className: i === step ? (ratio === null ? 'current pending' : 'current') : '' },
+            h('i', { style: { width: (i < step ? 100 : i === step ? ratio ?? 38 : 0) + '%' } })))),
+        h('div', { className: 'ab-update-steps' }, steps.map((label, i) =>
+          h('span', { key: label, className: i === step ? 'active' : i < step ? 'passed' : '', 'aria-current': i === step ? 'step' : undefined },
+            label))))
+    }
+
+    // 只有一次连续按住才能升级。填充和提交共用单调时钟，普通 click 无法触发。
+    function HoldToUpgrade({ onConfirm }) {
+      const duration = 5000
+      const active = useRef(null)
+      const [elapsed, setElapsed] = useState(null)
+      const cancel = () => {
+        if (!active.current) return
+        clearTimeout(active.current.timer)
+        active.current = null
+        setElapsed(null)
+      }
+      useEffect(() => {
+        window.addEventListener('blur', cancel)
+        document.addEventListener('visibilitychange', cancel)
+        return () => {
+          window.removeEventListener('blur', cancel)
+          document.removeEventListener('visibilitychange', cancel)
+          cancel()
+        }
+      }, [])
+      // 从原始输入事件计时，独立于绘制帧率。计时器延迟时，松手也会核对截止时间。
+      const stamp = (event) => {
+        const now = performance.now()
+        return event.timeStamp > 0 && event.timeStamp <= now ? event.timeStamp : now
+      }
+      const finishHold = (ms) => {
+        cancel()
+        return onConfirm(Math.floor(ms))
+      }
+      const start = (input, event) => {
+        if (active.current || document.hidden) return
+        const hold = { input, start: stamp(event), button: event.currentTarget }
+        active.current = hold
+        const tick = () => {
+          if (active.current !== hold) return
+          if (document.hidden || !hold.button.isConnected) return cancel()
+          const ms = performance.now() - hold.start
+          if (ms >= duration) return finishHold(ms)
+          setElapsed(ms)
+          hold.timer = setTimeout(tick, Math.min(100, duration - ms))
+        }
+        tick()
+      }
+      const release = (input, event) => {
+        const hold = active.current
+        if (!hold || hold.input !== input) return
+        const ms = stamp(event) - hold.start
+        if (ms >= duration && !document.hidden && hold.button.isConnected) return finishHold(ms)
+        cancel()
+      }
+      const stopPointer = (e) => { if (active.current?.input === e.pointerId) cancel() }
+      const inside = (e) => {
+        const rect = e.currentTarget.getBoundingClientRect()
+        return e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom
+      }
+      return h('button', {
+        type: 'button', className: 'ab-hold', 'aria-label': '长按 5 秒确认升级', 'aria-describedby': 'ab-hold-tip',
+        onPointerDown: (e) => {
+          if (e.button !== 0 || !e.isPrimary || active.current) return
+          e.currentTarget.setPointerCapture(e.pointerId)
+          start(e.pointerId, e)
+        },
+        onPointerMove: (e) => {
+          if (active.current?.input !== e.pointerId) return
+          // 捕获指针后移出元素也会继续收到移动事件，触屏同样检查边界。
+          if (!(e.buttons & 1) || !inside(e)) cancel()
+        },
+        onPointerUp: (e) => inside(e) ? release(e.pointerId, e) : stopPointer(e),
+        onPointerCancel: stopPointer, onPointerLeave: stopPointer, onLostPointerCapture: stopPointer,
+        onContextMenu: (e) => e.preventDefault(), onBlur: cancel,
+        onKeyDown: (e) => {
+          if (e.key !== ' ' && e.key !== 'Enter') return
+          e.preventDefault()
+          if (!e.repeat && !e.isComposing) start(e.key, e)
+        },
+        onKeyUp: (e) => release(e.key, e),
+      },
+      h('span', { className: 'ab-hold-fill', style: { transform: 'scaleX(' + (elapsed / duration) + ')', transition: elapsed ? 'transform 100ms linear' : 'none' } }),
+      h('span', { className: 'ab-hold-label' },
+        h('svg', { width: 17, height: 17, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true },
+          h('rect', { x: 5, y: 10, width: 14, height: 11, rx: 3 }), h('path', { d: 'M8 10V7a4 4 0 0 1 8 0v3M12 14v3' })),
+        elapsed === null ? '长按 5 秒确认升级' : '继续按住 · ' + (Math.ceil((duration - elapsed) / 100) / 10).toFixed(1) + ' 秒'))
+    }
+
+    // 每次进入概览重新挂载。仅更新日志使用已读标记，取消升级不影响下一次提示。
+    function UpdateNotes({ st, toast, go }) {
       const [upd, setUpd] = useState(null)
       const [notes, setNotes] = useState(null)
-      const [busy, setBusy] = useState(false)
+      const [progress, setProgress] = useState(null)
+      const busy = !!progress?.busy
+      const polling = busy && !progress.starting
       const [result, setResult] = useState(null)
+      const [prompt, setPrompt] = useState(null)
+      const dialog = useRef(null)
+      const check = async (force, promptOnUpdate = true) => {
+        setUpd(null)
+        setResult(null)
+        const r = await get('/update/check' + (force ? '?force=1' : ''))
+        setUpd(r)
+        if (r.progress?.result?.reloading) {
+          setProgress({ ...r.progress, busy: true, phase: 'reload' })
+        } else {
+          setProgress(r.progress || null)
+          if (r.progress?.result && !force) setResult(r.progress.result)
+        }
+        setPrompt(promptOnUpdate && r.ok && r.newer && r.autoPrompt && !r.progress?.busy && r.progress?.phase !== 'done' ? 'review' : null)
+      }
       useEffect(() => {
-        get('/update/check').then(setUpd).catch(() => {})
+        check(false)
         let seen = null
         try { seen = localStorage.getItem('aurabot.seenVersion') } catch (e) {}
         if (seen && seen !== st.version) get('/changelog').then((r) => r.notes && setNotes(r.notes))
-        // 第一次打开（新安装）不弹更新说明，直接记下当前版本
         else if (!seen) { try { localStorage.setItem('aurabot.seenVersion', st.version) } catch (e) {} }
       }, [st.version])
+      useEffect(() => {
+        const modal = dialog.current
+        if (!prompt || !modal) return
+        modal.showModal()
+        return () => modal.close()
+      }, [prompt])
       const dismiss = () => { try { localStorage.setItem('aurabot.seenVersion', st.version) } catch (e) {} setNotes(null) }
-      const copy = (text) => { try { navigator.clipboard.writeText(text); toast('复制好了', 'ok') } catch (e) { toast('复制失败，手动选中复制吧', 'err') } }
-      const apply = async () => {
-        if (!upd || busy) return
-        if (!confirm('现在更新到 v' + upd.latest + '？更新完需要重启 DSH 才会生效，设置、人格、记忆都会保留。')) return
-        setBusy(true)
-        setResult(null)
-        const r = await post('/update/apply')
-        setBusy(false)
+      const finish = (r) => {
+        setProgress(null)
         setResult(r)
-        toast(r.message || (r.ok ? '更新好了，重启 DSH 生效' : '更新没成功'), r.ok ? 'ok' : 'err')
+        toast(r.message || (r.ok ? 'V2 安装完成' : '更新失败'), r.ok ? 'ok' : 'err')
       }
-      const envText = upd && upd.platform ? (upd.platformLabel || upd.platform) + ' · ' + (upd.modeLabel || upd.mode) + '（profile: ' + upd.profile + '）' : ''
+      useEffect(() => {
+        if (!polling) return
+        let stopped = false, timer, waitingSince
+        const poll = async () => {
+          const { progress: next } = await panelGet('/update/progress')
+          if (stopped) return
+          if (!next || next.phase === 'reload' || next.result?.reloading) {
+            waitingSince ??= Date.now()
+            if (next) setProgress({ ...next, busy: true, phase: 'reload' })
+            const boot = await panelGet('/panel/bootstrap')
+            if (stopped) return
+            if (boot.ok && boot.bootId && boot.version === progress.latest && openV2(boot)) return
+            if (Date.now() - waitingSince >= 60000) {
+              finish({ ok: false, unknown: true, message: '暂时无法确认 V2 是否已启动。请刷新页面查看当前版本，若仍是 V1，请重启 DSH 后核对。' })
+              return
+            }
+            if (!next) setProgress((prev) => boot.code === 'BOOTSTRAPPING' || prev.phase === 'reload'
+              ? { ...prev, phase: 'reload', disconnected: false } : { ...prev, disconnected: true })
+            timer = setTimeout(poll, 800)
+            return
+          }
+          waitingSince = undefined
+          if (next.result) {
+            if (!next.result.ok && !upd?.newer) await check(false, false)
+            if (!stopped) finish(next.result)
+            return
+          }
+          if (next.phase === 'idle') return check(false)
+          setProgress(next)
+          timer = setTimeout(poll, 400)
+        }
+        timer = setTimeout(poll, 350)
+        return () => { stopped = true; clearTimeout(timer) }
+      }, [polling])
+      const apply = async (heldMs) => {
+        if (prompt !== 'hold' || !upd?.newer || busy) return
+        setPrompt(null)
+        setResult(null)
+        setProgress({ phase: 'check', latest: upd.latest, mirrorLabel: upd.mirrorLabel, startedAt: Date.now(), busy: true, starting: true })
+        const r = await post('/update/apply', { confirm: true, heldMs, version: upd.latest, mirror: upd.mirror, background: true })
+        if (r.progress?.busy) setProgress(r.progress)
+        else finish(r)
+      }
+      const retry = h(Btn, { small: true, onClick: () => check(true) }, '重新检测')
+      const preview = upd?.latest?.includes('-')
+      const version = upd?.latest && 'v' + upd.latest + (preview ? '（测试版）' : '')
+      const review = () => setPrompt('review')
       return h(Fragment, null,
         notes ? h('div', { className: 'ab-note' },
           h('div', { className: 'ab-flex' }, h('b', null, '已更新到 v' + st.version), h('div', { className: 'ab-spacer' }), h(Btn, { small: true, kind: 'ghost', onClick: dismiss }, '知道了')),
           h('div', { style: { whiteSpace: 'pre-wrap', marginTop: 6 } }, notes)) : null,
-        upd && upd.newer ? h('div', { className: 'ab-note warn' },
-          h('div', null, h('b', null, '有新版本 v' + upd.latest), '（现在是 v' + upd.current + '）。', envText ? '当前环境：' + envText + '。' : '', upd.mirrorLabel ? '下载镜像：' + upd.mirrorLabel + '（下载失败会自动回退直连）。' : '', '更新后重启 DSH，设置、人格、记忆都会保留。'),
-          h('div', { className: 'ab-flex', style: { marginTop: 6 } },
-            h('code', { style: { flex: '1 1 240px', fontSize: 11.5, wordBreak: 'break-all' } }, upd.command),
-            h(Btn, { small: true, onClick: () => copy(upd.command) }, '复制'),
-            h(Btn, { small: true, kind: 'primary', disabled: busy, onClick: apply }, busy ? '更新中…' : '立即更新'),
-            h('a', { key: 'release', className: 'ab-btn sm', href: upd.tagUrl || upd.releaseUrl, target: '_blank', rel: 'noreferrer' }, '打开发布页')),
-          result ? h('div', { className: 'ab-small', style: { marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', color: result.ok ? 'var(--dsw-alias-text-success, #2e7d32)' : 'var(--dsw-alias-text-danger, #c62828)' } },
-            result.message, result.output ? '\n' + String(result.output).slice(-1200) : '') : null) : null)
+        busy ? h(UpdateProgress, { progress })
+          : !upd ? h('div', { className: 'ab-small ab-muted', role: 'status' }, '正在通过 GitHub 镜像检测 V2 更新…')
+          : !upd.ok ? h('div', { className: 'ab-note warn ab-flex' }, upd.message, retry, h(Btn, { small: true, onClick: () => go('security') }, '设置镜像'))
+          : result?.unknown ? h('div', { className: 'ab-note warn ab-flex', role: 'alert' }, result.message,
+            h(Btn, { small: true, onClick: () => location.reload() }, '刷新页面'))
+          : result?.ok ? h('div', { className: 'ab-update done ab-update-head', role: 'status' },
+            h(UpdateIcon, { done: true }), h('div', null, h('div', { className: 'ab-update-title' }, 'V2 安装完成'),
+              h('div', { className: 'ab-update-meta' }, result.message)))
+          : upd.newer ? h('div', { className: 'ab-update' },
+            h('div', { className: 'ab-update-head' }, h(UpdateIcon),
+              h('div', null, h('button', { type: 'button', className: 'ab-update-title ab-update-review', 'aria-haspopup': 'dialog', onClick: review }, '发现 AuraBot ' + version),
+                h('div', { className: 'ab-update-meta' }, '当前 v' + upd.current + '　GitHub 镜像 · ' + upd.mirrorLabel)),
+              h('div', { className: 'ab-update-actions' },
+                result ? retry : null,
+                h('a', { className: 'ab-btn sm', href: upd.tagUrl, target: '_blank', rel: 'noreferrer' }, '查看发布说明'),
+                h(Btn, { small: true, kind: 'primary', onClick: review }, result ? '重试更新' : '立即更新'))),
+            result ? h('div', { className: 'ab-update-failure', role: 'alert' },
+              result.message, result.output ? h('details', null, h('summary', null, '查看错误详情'), h('pre', null, result.output)) : null) : null) : null,
+        prompt === 'hold' && upd ? h('dialog', { key: 'hold', className: 'ab-upgrade ab-upgrade-final', ref: dialog,
+          'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(null) },
+          h('div', { className: 'ab-upgrade-heading' },
+            h('span', { className: 'ab-upgrade-alert', 'aria-hidden': true },
+              h('svg', { width: 26, height: 26, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' },
+                h('path', { d: 'M10.3 4a2 2 0 0 1 3.4 0l8 14A2 2 0 0 1 20 21H4a2 2 0 0 1-1.7-3zM12 9v4M12 17h.01' }))),
+            h('div', null, h('h2', { id: 'ab-upgrade-title' }, '再次确认升级到 V2'),
+              h('div', { className: 'ab-muted ab-small' }, 'v' + upd.current + ' → ' + version))),
+          h('p', { id: 'ab-upgrade-risk', className: 'ab-upgrade-risk' },
+            h('strong', null, '迁移会丢失部分数据，请先备份。'),
+            '短期状态、日记等不会导入。升级后请选择「备份后迁移」，再核对人格、记忆和人物印象。'),
+          h('p', { id: 'ab-hold-tip', className: 'ab-muted ab-small' },
+            '按住红色按钮 5 秒，填满后立即下载并安装。提前松开或移出按钮，进度会清零。'),
+          h('div', { className: 'ab-flex' },
+            h(Btn, { onClick: () => setPrompt(null) }, '取消'),
+            h(HoldToUpgrade, { onConfirm: apply })))
+        : prompt && upd ? h('dialog', { className: 'ab-upgrade', ref: dialog, 'aria-labelledby': 'ab-upgrade-title', 'aria-describedby': 'ab-upgrade-risk', onCancel: () => setPrompt(null) },
+          h('h2', { id: 'ab-upgrade-title' }, '升级到 AuraBot V2？'),
+          h('div', { className: 'ab-muted' }, 'v' + upd.current + ' → ' + version),
+          preview ? h('p', { className: 'ab-note' },
+            h('strong', null, '当前 V2 版本仍处于测试阶段，尚未正式发布。'),
+            '你可以现在升级体验，也可以等正式版发布后再升级。') : null,
+          h('p', null, '升级后可在 V2「全局设置」底部选择「回退到 V1 版本」，重新安装 V1 最新正式版。V2 新增的记忆和设置不会同步到 V1，已清除的 V1 数据也无法通过回退恢复。'),
+          h('p', { className: 'ab-note warn', id: 'ab-upgrade-risk' },
+            h('strong', null, '这是大版本更新，迁移时会丢失部分数据。'),
+            '建议先备份 V1 数据。V2 会尽量保留机器人的人格、长期记忆、人物和群印象，短期状态、日记等不会导入。'),
+          h('p', null, '点击「确定」进入第二步。长按 5 秒确认后，将通过 ' + upd.mirrorLabel + ' 镜像下载并安装 V2。安装后将自动重载插件并打开新版。请在迁移向导中选择「备份后迁移」，核对人格和目标 QQ 机器人。'),
+          h('p', null, '点击「取消」将继续使用 V1。V1 仅修复必要的错误，不再新增功能。'),
+          h('div', { className: 'ab-flex' },
+            h(Btn, { onClick: () => setPrompt(null) }, '取消'),
+            h(Btn, { kind: 'primary', onClick: () => setPrompt('hold') }, '确定'))) : null)
     }
 
     // 老用户升级后：根目录里攒下的记忆和会话还没认领给哪个人格。认领前所有人格照旧共用这一份
@@ -1341,7 +1622,7 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       if (budget && budget.blockChat) budgetActions.push('已暂停新对话回复')
       const quick = (p, body) => async () => { const r = await post(p, body); toast(r.message || (r.ok ? '好了' : '没成功')) }
       return h('div', { className: 'ab-grid' },
-        h(UpdateNotes, { st, toast }),
+        h(UpdateNotes, { st, toast, go }),
         h(ClaimBanner, { st, toast }),
         budget && budget.enabled && (budget.level === 'warn' || budget.level === 'hard')
           ? h('div', { className: budget.level === 'hard' ? 'ab-note err' : 'ab-note warn' },
@@ -9621,48 +9902,38 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
       )
     }
 
-    /** 更新下载镜像：默认直连 GitHub；国内可选 gh-proxy / ghfast，也能填自己的前缀（空 = 直连）。 */
     function UpdateMirrorRow({ draft, setDraft }) {
-      const [presets, setPresets] = useState([])
-      const [customMode, setCustomMode] = useState(false)
-      useEffect(() => { get('/update/mirror').then((r) => { if (r && r.ok && Array.isArray(r.presets) && r.presets.length) setPresets(r.presets) }).catch(() => {}) }, [])
-      // 后端拿不到预设时用内置的同名兜底，输入框仍然能填自定义前缀
-      const list = presets.length ? presets : [
-        { id: 'gh-proxy', label: 'gh-proxy.com', prefix: 'https://gh-proxy.com/' },
-        { id: 'ghfast', label: 'ghfast.top', prefix: 'https://ghfast.top/' },
-      ]
-      const raw = String((draft.update && draft.update.mirror) || '').trim()
-      const clean = raw.replace(/\/+$/, '')
-      const matched = list.find((p) => p.prefix.replace(/\/+$/, '') === clean || p.id === clean || p.label === clean)
-      const mode = matched ? matched.id : customMode || clean ? 'custom' : 'direct'
-      const pick = (id) => {
-        if (id === 'direct') { setCustomMode(false); return setDraft(setPath(draft, 'update.mirror', '')) }
-        if (id === 'custom') { setCustomMode(true); return setDraft(setPath(draft, 'update.mirror', matched ? '' : raw)) }
-        setCustomMode(false)
-        const p = list.find((x) => x.id === id)
-        setDraft(setPath(draft, 'update.mirror', p ? p.prefix : ''))
-      }
-      const bad = mode === 'custom' && raw && !/^https?:\/\/[^\s]+$/i.test(raw)
+      const [info, setInfo] = useState(null)
+      useEffect(() => { get('/update/mirror').then(setInfo) }, [])
+      if (!info?.presets) return h('div', { className: 'ab-muted' }, info?.message || '正在读取镜像线路…')
+      const { presets } = info
+      const update = draft.update || {}
+      const raw = (update.mirror || '').trim()
+      const prefix = raw === info.mirror ? info.resolved : raw
+      const single = presets.find((p) => p.prefix === prefix)
+      const selected = single ? [single.id] : raw ? [] : update.proxies?.length ? update.proxies : presets.map((p) => p.id)
+      const save = (mirror, proxies) => setDraft(setPath(draft, 'update', { ...update, mirror, proxies }))
+      const toggle = (id, on) => save('', on ? [...selected, id] : selected.filter((v) => v !== id))
       return h(Fragment, null,
-        h(Row, { label: '下载镜像', hint: '默认直连 GitHub。国内连不上时可选 gh-proxy.com / ghfast.top，或填自己的镜像前缀；下载失败会自动回退直连' },
-          h('div', { className: 'ab-flex', style: { gap: 8, flexWrap: 'wrap', width: '100%' } },
-            h('select', { className: 'ab-select', 'aria-label': '更新下载镜像', value: mode, onChange: (e) => pick(e.target.value) },
-              h('option', { value: 'direct' }, '直连 GitHub（默认）'),
-              list.map((p) => h('option', { key: p.id, value: p.id }, p.label)),
-              h('option', { value: 'custom' }, '自定义镜像')),
-            mode === 'custom' ? h('input', { className: 'ab-input', style: { flex: '1 1 300px' }, value: raw, placeholder: 'https://gh-proxy.com/', onChange: (e) => { setCustomMode(true); setDraft(setPath(draft, 'update.mirror', e.target.value)) } }) : null)),
-        bad ? h('div', { className: 'ab-note warn', style: { marginTop: 6 } }, '地址要以 http(s):// 开头；格式不对时更新会按直连处理。') : null)
+        h(Row, { label: '镜像线路', hint: '可多选。并行检测，使用首个能读取版本和安装包的镜像。' },
+          h('div', { className: 'ab-flex', style: { gap: 10, flexWrap: 'wrap' } },
+            presets.map((p) => h('label', { key: p.id, title: p.prefix },
+              h('input', { type: 'checkbox', checked: selected.includes(p.id),
+                disabled: selected.length === 1 && selected[0] === p.id,
+                onChange: (e) => toggle(p.id, e.target.checked) }), ' ' + p.label)),
+            h(Btn, { small: true, onClick: () => save('', []) }, '恢复默认'))),
+        h(Row, { label: '自定义镜像', hint: '仅填写可信的 HTTPS 前缀。填写后只使用此镜像，清空后恢复预设线路。' },
+          h('input', { className: 'ab-input', 'aria-label': '自定义 GitHub 镜像', value: single ? '' : update.mirror || '', placeholder: 'https://mirror.example.com/', onChange: (e) => save(e.target.value, []) })),
+        raw && !single && !/^https:\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+)*\/?$/i.test(raw)
+          ? h('div', { className: 'ab-note warn' }, '镜像地址无效，请使用 HTTPS 前缀或恢复默认。') : null)
     }
 
     /** 安全防护：SSRF 这类内置防护的强度。 */
     function Security({ st, draft, setDraft }) {
       const f = useField(draft, setDraft)
       const mode = (draft.security && draft.security.ssrfMode) || 'strict'
-      const picked = draft.update && draft.update.unstable
-      const unstable = typeof picked === 'boolean' ? picked : String(st.version).includes('-')
       return h('div', { className: 'ab-grid' },
-        h(Card, { title: '更新推送', desc: '插件有新版本时，面板会提示并给出更新命令。' },
-          h(Row, { label: '订阅不稳定版本', hint: '打开后也会收到 beta 和 rc 测试版，能早点用上新功能，但可能有问题；关掉只收正式版' }, h(Switch, { on: unstable, onChange: (v) => setDraft(setPath(draft, 'update.unstable', v)) })),
+        h(Card, { title: 'GitHub 更新镜像', desc: '概览可手动升级到 V2 测试版。仅 V2.0.1 及以上正式版会自动弹窗。检测和安装均使用所选镜像，失败时不会回退直连。' },
           h(UpdateMirrorRow, { draft, setDraft })),
         h(Card, { title: '危险命令确认', right: f.sw('security.dangerConfirm'), desc: '打开后，ta在私聊里要执行终端危险命令（删根目录、格式化、关机、下载后直接执行等）之前，会先发 QQ 私聊问你；你回复「确认」才执行，回复「取消」或 60 秒没回就拦下。默认开；只拦真正致命的命令，普通删除/构建/改文件不受影响。' }),
         h(Card, { title: 'SSRF 防护', desc: '限制 ta 下载图片、语音时能访问哪些地址 —— 防止有人用一条链接诱导 ta 去访问你电脑或内网里的服务（路由器管理页、云服务器的 169.254.169.254、本机端口之类）。' },
@@ -10054,6 +10325,11 @@ body[data-ds-dark-theme] .ab-root,.ab-root.ab-dark{--ab-shadow:0 1px 2px rgba(0,
             if ((r && r.code) === 'AUTH') return // 权限受限：自动重试没有意义，等用户/管理员处理
             delay = Math.min(delay * 2, 15000)
             timer = setTimeout(attempt, delay)
+            return
+          }
+          // 用户可能在更新时离开概览，此时由根轮询接管切换。
+          if (r.bootId && /^2\./.test(r.version)) {
+            if (!openV2(r)) setBootErr({ code: 'STALE', message: 'V2 已启动，请强制刷新页面以加载新版界面。' })
             return
           }
           bootRef.current = r

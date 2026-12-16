@@ -79,7 +79,7 @@ export const DEFAULTS = {
     blockChatAtHard: false,
     notifyOwner: true,
   },
-  update: { unstable: null, mirror: '' }, // 订阅不稳定版本（beta、rc）；mirror = 下载镜像前缀（空 = 直连 GitHub）
+  update: { unstable: null, mirror: '', proxies: [] }, // 兼容旧配置。V2 迁移独立于 V1 测试版订阅，空选项自动并行检测。
   snowluma: {
     dir: 'C:\\Aurabot\\snowluma', // 主人自己下载解压到这里（EULA 不允许自动部署）
     autoStart: true, // 随 DSH 启动它（只启动主人已安装并同意过协议的副本）
@@ -646,7 +646,11 @@ export function normalize(raw) {
   c.budget.pauseBackgroundAtHard = bool(c.budget.pauseBackgroundAtHard, true)
   c.budget.blockChatAtHard = bool(c.budget.blockChatAtHard, false)
   c.budget.notifyOwner = bool(c.budget.notifyOwner, true)
-  c.update = { unstable: typeof c.update?.unstable === 'boolean' ? c.update.unstable : null, mirror: String(c.update?.mirror || '').trim().slice(0, 300) }
+  c.update = {
+    unstable: typeof c.update?.unstable === 'boolean' ? c.update.unstable : null,
+    mirror: String(c.update?.mirror || '').trim().slice(0, 300),
+    proxies: Array.isArray(c.update?.proxies) ? c.update.proxies.filter((v) => typeof v === 'string').slice(0, 10) : [],
+  }
   c.files.enabled = bool(c.files.enabled, true)
   c.files.maxMB = num(c.files.maxMB, 50, 1, BIG)
   c.files.imageByPath = bool(c.files.imageByPath, true)

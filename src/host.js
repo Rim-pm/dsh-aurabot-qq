@@ -14,6 +14,7 @@ import { readFileSync, existsSync, writeFileSync, unlinkSync, statSync, mkdirSyn
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import net from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
@@ -39,11 +40,11 @@ import { mimeOf } from './chat/inbound.js'
 import { createMediaAccess } from './core/media.js'
 import { buildFaceIndex } from './chat/faces.js'
 import { FACE_TABLE } from './chat/face-table.js'
-import { dataDir, ensureDir } from './core/store.js'
+import { dataDir, dshHome, ensureDir } from './core/store.js'
 import { createUsageFx } from './core/usage-fx.js'
 import { initUsage, usageReport, closeUsage, setUsageListener } from './core/usage.js'
 import { createBudgetGuard } from './core/budget.js'
-import { createUpdateChecker, changelogSection, hostEnv, updatePlan, updateAttempts, runUpdateAttempts, linkInstallOf, resolveMirror, mirrorLabel, MIRROR_PRESETS, repoOf } from './core/update.js'
+import { createUpdateChecker, createUpdateApplier, installV2, reloadAuraBot, changelogSection, hostEnv, resolveMirror, MIRROR_PRESETS } from './core/update.js'
 import { parseCommand, runCommand, createMutes, commandList } from './chat/commands.js'
 import { isOwner, groupResponseMode } from './chat/access.js'
 import { changePermissions, changePrivateWhitelist, privatePermissionCatalog } from './chat/permission-policy.js'
@@ -83,6 +84,10 @@ const PREFIX = '/aurabot/api'
  * - 网页版：PATH 里的 dsh（Windows 上 .cmd 要过 shell）。
  */
 function updateExec(env, args) {
+  // 用 node .../dsh/lib/bin.js 启动的网页版不一定把 dsh 加入了 PATH。
+  if (/[\\/]dsh[\\/]lib[\\/]bin\.js$/.test(process.argv[1] || '')) {
+    return { cmd: process.execPath, cmdArgs: [process.argv[1], ...args], env: process.env, shell: false }
+  }
   if (env.mode === 'desktop' && env.resourcesPath) {
     const cliJs = join(env.resourcesPath, 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh-desktop-host', 'lib', 'cli.js')
     if (existsSync(cliJs)) {
@@ -112,7 +117,7 @@ function tcpOpen(port, host = '127.0.0.1', timeoutMs = 800) {
 }
 
 /** 跑更新命令，收集输出；3 分钟没结束就杀掉。 */
-function runUpdate(cmd, args, env, shell = false) {
+function runUpdate(cmd, args, env, shell, onLine) {
   return new Promise((resolve) => {
     let out = ''
     let done = false
@@ -127,14 +132,29 @@ function runUpdate(cmd, args, env, shell = false) {
       try { child.kill() } catch (error) {}
       finish({ ok: false, message: '更新超时（3 分钟），可能网络不通', output: out.slice(-4000) })
     }, 180000)
-    child.stdout?.on('data', (b) => { out += String(b) })
-    child.stderr?.on('data', (b) => { out += String(b) })
+    for (const stream of [child.stdout, child.stderr]) {
+      if (!stream) continue
+      createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => {
+        if (done) return
+        if (line.startsWith('{')) {
+          onLine(line)
+          if (!line.includes('"level":"error"')) return
+          try {
+            const event = JSON.parse(line)
+            line = [event.err?.code || event.code, event.err?.message || event.message].filter(Boolean).join(' ')
+          } catch { return }
+        }
+        if (line) out = (out + redact(line) + '\n').slice(-4000)
+      })
+    }
     child.on('error', (error) => { clearTimeout(timer); finish({ ok: false, message: '更新失败：' + error.message }) })
-    child.on('exit', (code) => {
+    child.on('close', (code) => {
       clearTimeout(timer)
       finish(code === 0
-        ? { ok: true, message: '更新命令跑完了，重启 DSH 生效', output: out.slice(-4000) }
-        : { ok: false, message: '更新命令退出码 ' + code, output: out.slice(-4000) })
+        ? { ok: true, message: '更新命令已完成', output: out.slice(-4000) }
+        : { ok: false, message: out.includes('ERR_PNPM_IGNORED_BUILDS')
+          ? '依赖的构建脚本被拦截，请检查 DSH 的插件安装配置。'
+          : 'DSH 安装未完成（退出码 ' + code + '），请检查错误详情后重试。', output: out.trim() })
     })
   })
 }
@@ -2281,64 +2301,46 @@ export function apply(ctx) {
       return { ok: false, message: `读取 QQ 好友失败：${error.message || String(error)}` }
     }
   })
-  // 更新：检查 GitHub 上有没有新版本；这次更新了什么
-  const checkUpdate = createUpdateChecker({ pkg: PKG, log, unstable: () => getConfig().update.unstable, mirror: () => getConfig().update.mirror })
-  // 宿主环境（Windows/macOS/Linux + 桌面版/网页版）决定更新命令怎么写、发布页指向哪
-  const updateEnv = hostEnv()
-  const updatePlanOf = (result) => updatePlan({ repo: result.repo || repoOf(PKG), channel: result.channel || 'main', latest: result.latest || '', tag: result.tag || '', env: updateEnv, mirror: getConfig().update.mirror })
+  // V1 → V2：优先使用当前 DSH profile，由服务端锁定确认过的镜像和版本。
+  const profile = ctx.get?.('profileContext', false)
+  const updateEnv = hostEnv({ profile: profile?.name })
+  const checkUpdate = createUpdateChecker({ pkg: PKG, log, env: updateEnv, settings: () => getConfig().update })
+  const applyUpdate = createUpdateApplier({
+    check: checkUpdate,
+    log,
+    reload: async () => {
+      await reloadAuraBot(ctx.get?.('hmr', false))
+      if (!unloaded) throw Error('宿主仍在运行 V1')
+    },
+    install: (plan, report) => installV2({
+      plan, report, pkg: PKG, profileDir: profile?.dir || process.env.DSH_PROFILE_DIR || join(dshHome(), 'profiles', updateEnv.profile),
+      manager: ctx.get?.('pluginManager', false),
+      runCli: (args, onLine) => {
+        const exec = updateExec(updateEnv, args)
+        return runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell, onLine)
+      },
+    }),
+  })
+  route('/update/progress', () => ({ ok: true, progress: applyUpdate.progress() }))
   route('/update/check', async (req) => {
-    const r = await checkUpdate({ force: query(req).force === '1' })
-    if (!r || !r.ok) return { ...r, env: updateEnv }
-    const plan = updatePlanOf(r)
-    return { ...r, ...plan, env: updateEnv, plan }
+    const progress = applyUpdate.progress()
+    if (progress.busy || progress.phase === 'done') return { ok: true, progress }
+    const result = await checkUpdate({ force: query(req).force === '1' })
+    return { ...result, progress: applyUpdate.progress() }
   })
-  let applyingUpdate = false
-  route('/update/apply', async () => {
-    if (applyingUpdate) return { ok: false, message: '正在更新，稍等一下' }
-    const repo = repoOf(PKG)
-    if (!repo) return { ok: false, message: '不知道插件从哪安装的，没法自动更新' }
-    const checked = await checkUpdate({ force: true })
-    if (!checked || !checked.ok || !checked.tag) return { ok: false, message: checked?.message || '还没有发布过可安装的版本，等作者发 Release 后再试' }
-    if (!checked.newer) return { ok: false, message: '当前没有比已安装版本更新的 Release' }
-    const channel = checked.channel === 'beta' ? 'beta' : 'main'
-    const mirror = getConfig().update.mirror
-    const plan = updatePlan({ repo, channel, latest: checked.latest, tag: checked.tag, env: updateEnv, mirror })
-    // 本地 link 安装（开发模式）不能被 CLI 覆盖，否则会把链接换成仓库副本
-    const linkDep = linkInstallOf({ profileDir: process.env.DSH_PROFILE_DIR || '', packageName: String(PKG.name) })
-    if (linkDep) {
-      return { ok: false, message: '当前是本地链接安装（开发模式），自动更新会把它换成仓库副本；请用 git 更新，或手动执行下面这条命令。', command: plan.command }
-    }
-    applyingUpdate = true
-    try {
-      // 配了镜像先走镜像 tarball；失败自动回退到原来的 github: 直连，默认（没配镜像）只有直连一条。
-      const attempts = updateAttempts({ repo, channel, ref: checked.tag, profile: updateEnv.profile, mirror })
-      return await runUpdateAttempts({
-        attempts,
-        plan,
-        env: updateEnv,
-        log,
-        runAttempt: (attempt) => {
-          const exec = updateExec(updateEnv, attempt.args)
-          return runUpdate(exec.cmd, exec.cmdArgs, exec.env, exec.shell)
-        },
-      })
-    } finally {
-      applyingUpdate = false
-    }
+  route('/update/apply', async (req) => {
+    if (req.method !== 'POST') return { ok: false, message: '请在概览页确认升级到 V2。' }
+    return applyUpdate(await readBody(req))
   })
-  // 更新下载镜像：面板设置里读预设；POST 可直接保存（空 = 直连 GitHub）。
   route('/update/mirror', async (req) => {
-    if (String(req?.method || 'GET').toUpperCase() === 'POST') {
-      const body = await readBody(req)
-      const raw = String(body?.mirror ?? '').trim().slice(0, 300)
-      const resolved = resolveMirror(raw)
-      if (raw && !resolved) return { ok: false, message: '镜像要填 http(s):// 开头的完整前缀，或选 gh-proxy / ghfast 预设' }
-      setConfig(mergeFromPanel(cfg, { update: { mirror: resolved } }))
-      log.info(`更新下载镜像已保存｜${resolved || '（直连 GitHub）'}`)
-      return { ok: true, mirror: resolved, resolved, mirrorLabel: mirrorLabel(resolved), message: resolved ? `已启用下载镜像 ${mirrorLabel(resolved)}` : '已恢复直连 GitHub' }
+    if (req.method === 'POST') {
+      const raw = String((await readBody(req))?.mirror ?? '').trim().slice(0, 300)
+      const mirror = resolveMirror(raw)
+      if (raw && !mirror) return { ok: false, message: '请选择预设或可信的 HTTPS 镜像前缀。' }
+      setConfig(mergeFromPanel(cfg, { update: { mirror, proxies: [] } }))
     }
-    const current = resolveMirror(getConfig().update.mirror)
-    return { ok: true, mirror: current, resolved: current, mirrorLabel: mirrorLabel(current), presets: MIRROR_PRESETS }
+    const { mirror, proxies } = getConfig().update
+    return { ok: true, mirror, resolved: resolveMirror(mirror), proxies, presets: MIRROR_PRESETS }
   })
   route('/changelog', async () => {
     let text = ''
