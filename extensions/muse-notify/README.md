@@ -26,6 +26,7 @@ Aurabot 社区化扩展：通过本机回环服务 `http://127.0.0.1:18447` 实�
 
 - `baseUrl` 仅允许本机回环地址（`127.0.0.1`、`localhost`、`::1`），禁止跨机配置与公网请求。
 - 面板接口（`/status`、`/reminders`、`/control`、`/poll`、`/preview`）全部保持默认本机管理面权限，不开放 `access: 'open'`。
+- 可选通过 `mobile-console` 反向挂载手机控制台接口（`/aurabot/api/ext/mobile-console/muse-notify/overview`、`/reminders`、`/control`），并在 `GET /overview` 附带脱敏轻量摘要；`POST /poll`、`GET /preview`、`POST /ack` 不向手机端开放。
 
 ## 安装与开发测试
 

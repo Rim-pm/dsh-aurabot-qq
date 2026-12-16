@@ -21,7 +21,7 @@
 ### 1. 基础通信与核心聚合（10 条）
 - `GET /info`：运行状态、在线、登录号、模块清单与 `startedAt`
 - `POST /send`：发送消息到主人或白名单目标，返回稳定 `status: 'sent' | 'dryrun' | 'disabled'`
-- `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`；向后兼容附带轻量 `budget` 摘要）
+- `GET /overview`：心情摘要、今日统计（`outbox` 返回 `{ count: 0, oldestAt: 0, unavailable: true }`；向后兼容按需附带轻量 `budget`、`magpie`、`museNotify` 摘要）
 - `GET /self`：当前人格摘要（无 `raw`）、语音偏好与记忆数
 - `GET /memory`：记忆总量、归档、向量状态与联想统计
 - `GET /expression`：表情包数、翻唱状态、生图就绪度、Edge 语音状态
@@ -77,14 +77,21 @@
 - `POST /magpie/quota/refresh`（`max: 6/分`）：限流触发 Magpie 刷新额度并返回最新脱敏快照
 - `POST /magpie/model/toggle`（`max: 20/分`）：严格参数白名单 + `rev` 409 乐观锁 + `requestId` 幂等 + 槽位引用保护，经 `execFile` 数组传参调用 `magpie provider models <provider> <+|->model` 仅做模型级启停（`prevEnabled` 供 App 撤销；不做 Provider 开关、进程控制与 Web UI 透传）
 
+### 11. Muse 提醒反向挂载（3 条，由 `muse-notify` 挂载）
+- `GET /muse-notify/overview`（`max: 60/分`）：带 2 秒短缓存并发拉取本机回环 `muse-notify` 服务 `/health`、`/v1/controls`、`/v1/reminders/pending`，输出服务连通态、SSE 状态、当前生效控制、待发提醒、`lastReminder` 与脱敏 `settingsSummary`（不含 `baseUrl` 与原始 QQ/群号）；本机服务离线/超时时优雅降级返回 `200`（`degraded: true`）；消费开关 `enabled: false` 时返回 `moduleOff: true`。
+- `GET /muse-notify/reminders`（`max: 60/分`，`?state=pending|delivered|cancelled|expired&limit=30`）：在线代理 `/v1/reminders` 并按 `reminderId` 合并 `store.recentDelivered` 的 `sentText`/`style`；离线降级回退本地已投递记录并补齐 `state: 'delivered'`。
+- `POST /muse-notify/control`（`max: 30/分`）：严格字段白名单与控制字符校验 + `requestId` 60 秒内存幂等（同 `requestId` 改参数回 `400`），调用 `consumer.applyControl` 执行 `snooze` / `mute_today` / `complete` / `resume`（传 `game` 时强制映射 `scope: "game:<游戏名>"` 不误用汇总 `reminderId`）；上游 `400` / `404`、断连 `502`、超时 `504` 语义映射。
+- `POST /poll`、`GET /preview`、`POST /ack` 仅保留在 `muse-notify` 桌面面板与内部消费链路使用，不开放给手机端。
+
 ---
 
 ## 三、扩展反向挂载协议（`registerNamespace`）
 
 `mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
 1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`、`usage`、`budget`、`models`、`magpie`）。
-2. **乱序启动与热卸载**：挂载方（如 `oas-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
-3. **OAS 休眠预占位**：`mobile-console` 预先注册 `/oas/*` 10 条精确路径槽位；`oas-notify` 未装/停用时先验 Bearer，再回 `moduleOff: true` 与脱敏休眠默认态。
+2. **乱序启动与热卸载**：挂载方（如 `oas-notify`、`muse-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
+3. **OAS 与 Muse 休眠预占位**：`mobile-console` 预先注册 `/oas/*`（10 条）与 `/muse-notify/*`（3 条：`/overview`、`/reminders`、`/control`）精确路径槽位；`oas-notify` 或 `muse-notify` 未装/停用时先验 Bearer（无密钥回 `401`），再回 `moduleOff: true` 与脱敏休眠默认态（`/muse-notify/overview` 返回 `{ ok: true, moduleOff: true, ... }`，其余两条返回 `{ ok: false, moduleOff: true, message }`），避免误落宿主管理面返回 HTTP `403`。
+4. **总览轻量摘要联动**：`GET /overview` 通过 `try { await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}` 可选附带 `museNotify` 轻量摘要（4 秒短 TTL 缓存 + 1.5 秒超时探测 `/health` 与 `/v1/controls`，结合 `store` 过滤已静音/完成的 `uncheckedGames` 并按 `pending > unchecked > snoozed > offline > null` 计算 `activeAlert`）；扩展未运行/已关闭或返回 `undefined` 时自动省略该键。
 
 ---
 

@@ -8,7 +8,7 @@
 - **双模式 Bearer 鉴权**：留空默认复用宿主「扩展 → 联动」的 `bridge` Bearer 密钥；也可在扩展设置中填写独立 `token` 脱离联动开关单独鉴权。
 - **反代感知限流**：开启 `security.trustedProxy` 时自动从 `X-Forwarded-For` 解析真实客户端 IP 进行滑窗限流，适配 Nginx / Caddy / Tunnel 部署。
 - **表情包内容哈希乐观锁 + 透明缩略图**：缩略图优先用 `sharp`（WebP），兜底用 `ffmpeg`（WebP/PNG），缓存在扩展自有数据目录 `thumbs/`，支持 `ETag` 与 `304`。
-- **扩展反转挂载协议**：通过 `api.use('mobile-console').registerNamespace(ns, defs, meta)` 允许其他扩展（如 `oas-notify`）动态挂载手机端接口，并在停用时自动回退休眠兜底。
+- **扩展反转挂载协议**：通过 `api.use('mobile-console').registerNamespace(ns, defs, meta)` 允许其他扩展（如 `oas-notify`、`muse-notify`）动态挂载手机端接口，并在停用时自动回退休眠兜底。
 - **组网拓扑透明代理（可选）**：在扩展设置填写本机回环 `tsTopoUrl`（仅允许 `127.0.0.1` / `localhost` / `::1` 防 SSRF）后，自动透传拓扑查询、按需测速与设备别名写入，并按客户端 IP 做 2 秒缓震。
 
 ## 安装
@@ -33,6 +33,7 @@ node extensions/mobile-console/scripts/install.mjs
 - **消耗统计与预算护栏**：`GET /usage`、`GET /budget`、`POST /budget/patch`
 - **模型选择与整套方案**：`GET /models/overview`、`POST /models/slot`、`POST /models/overrides`、`POST /models/presets/save`、`POST /models/presets/apply`、`POST /models/presets/restore`、`POST /models/presets/delete`、`POST /models/ping`
 - **Magpie 额度与模型开关（默认指向回环 `127.0.0.1:3425`）**：`GET /magpie/overview`、`GET /magpie/history`、`POST /magpie/quota/refresh`、`POST /magpie/model/toggle`
+- **Muse 提醒（由 `muse-notify` 挂载，停用时返回休眠默认态）**：`GET /muse-notify/overview`、`GET /muse-notify/reminders`、`POST /muse-notify/control`
 
 ## 测试
 

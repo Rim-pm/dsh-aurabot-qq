@@ -6,12 +6,14 @@
 //   lib/client.mjs     —— 回环 HTTP + SSE 客户端（强校验 loopback 防 SSRF）
 //   lib/format.mjs     —— 提醒直发/人设提示词、04:00 日切上下文与 /提醒 解析
 //   lib/consumer.mjs   —— SSE 消费、断线续传、兜底轮询、投递门控与 Ack
+//   lib/app-routes.mjs —— 可选 /ext/mobile-console/muse-notify/* 反向挂载与总览摘要
 //   lib/handlers.mjs   —— 宿主上下文、规则、工具、命令与面板路由适配
 
 import { defaults, settingFields } from './lib/constants.mjs'
 import { createNotifyStore } from './lib/store.mjs'
 import { createMuseNotifyClient, parseLoopbackUrl } from './lib/client.mjs'
 import { createNotifyConsumer } from './lib/consumer.mjs'
+import { mountMuseAppRoutes } from './lib/app-routes.mjs'
 import { registerMuseNotifyHandlers } from './lib/handlers.mjs'
 import {
   buildPersonaPrompt,
@@ -85,11 +87,19 @@ export default {
       consumer,
     })
 
+    const appRoutes = mountMuseAppRoutes(api, {
+      settings,
+      store,
+      client,
+      consumer,
+    })
+
     return {
       ...handlers,
       client,
       store,
       consumer,
+      getMobileSummary: appRoutes.getMobileSummary,
       parseLoopbackUrl,
       formatDirectReminder,
       buildPersonaPrompt,

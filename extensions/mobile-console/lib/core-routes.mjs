@@ -148,6 +148,8 @@ export function mountCoreRoutes(kit, api, {
     const s = api.core?.hub?.stats?.() || {}
     const budget = typeof getBudgetSummary === 'function' ? getBudgetSummary() : undefined
     const magpie = typeof getMagpieSummary === 'function' ? await getMagpieSummary() : undefined
+    let museNotify
+    try { museNotify = await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}
     return {
       ok: true,
       mood: { value: m.value ?? 0, label: m.label ?? '', reason: m.reason ?? '', emotionTop: m.emotionTop ?? null },
@@ -155,6 +157,7 @@ export function mountCoreRoutes(kit, api, {
       stats: { received: s.received ?? 0, sent: s.sent ?? 0, voice: s.voice ?? 0, stickers: s.stickers ?? 0, errors: s.errors ?? 0, day: s.day ?? '' },
       ...(budget ? { budget } : {}),
       ...(magpie ? { magpie } : {}),
+      ...(museNotify ? { museNotify } : {}),
     }
   })
 

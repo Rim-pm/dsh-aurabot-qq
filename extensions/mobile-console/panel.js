@@ -65,6 +65,7 @@ return function MobileConsolePanel({ settings, toast }) {
             ' · 记忆：', st.modules?.memory ? '开' : '关',
             ' · 生图：', st.modules?.imagegen ? '开' : '关',
             ' · 小本本：', st.modules?.littleNotes ? '开' : '关',
+            ' · Muse 提醒：', st.modules?.museNotify ? '开' : '关',
             ' · 组网拓扑：', st.networkState === 'configured'
               ? '开'
               : st.networkState === 'invalid'
@@ -112,11 +113,11 @@ return function MobileConsolePanel({ settings, toast }) {
 
     h(ui.Card, {
       title: '已挂载扩展命名空间',
-      desc: '其他扩展（如 oas-notify）可通过 api.use(\'mobile-console\').registerNamespace(...) 挂载到这里。',
+      desc: '其他扩展（如 oas-notify、muse-notify）可通过 api.use(\'mobile-console\').registerNamespace(...) 挂载到这里。',
     },
       !st ? h(ui.Empty, { icon: '⏳', text: '加载中…' })
         : !(st.namespaces || []).length
-          ? h(ui.Empty, { icon: '🧩', text: '暂无额外扩展挂载（/oas/* 未运行且请求时会返回休眠默认态）。' })
+          ? h(ui.Empty, { icon: '🧩', text: '暂无额外扩展挂载（/oas/* 与 /muse-notify/* 未运行且请求时会返回休眠默认态）。' })
           : h('div', { className: 'ab-list' }, st.namespaces.map((ns) => h('div', { key: ns.namespace, className: 'ab-li' },
             h('div', { className: 'meta' }, '/' + ns.namespace),
             h('div', { className: 'body' },

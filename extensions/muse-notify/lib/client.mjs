@@ -90,9 +90,13 @@ export function createMuseNotifyClient({ settings, fetchImpl, log = NOOP_LOG } =
       res = await fetchFn(`${base}${path}`, init)
     } catch (err) {
       if (err?.name === 'AbortError') {
-        throw new Error(`请求 muse-notify 超时（${timeoutMs}ms）`)
+        const timeoutErr = new Error(`请求 muse-notify 超时（${timeoutMs}ms）`)
+        timeoutErr.isTimeout = true
+        throw timeoutErr
       }
-      throw new Error(`无法连接 muse-notify（${err?.message || err}）`)
+      const netErr = new Error(`无法连接 muse-notify（${err?.message || err}）`)
+      netErr.isNetwork = true
+      throw netErr
     } finally {
       clearTimeout(timer)
     }
@@ -116,22 +120,22 @@ export function createMuseNotifyClient({ settings, fetchImpl, log = NOOP_LOG } =
     return data || { ok: true }
   }
 
-  const getHealth = () => requestJson('/health')
-  const getPending = () => requestJson('/v1/reminders/pending')
+  const getHealth = ({ timeoutMs } = {}) => requestJson('/health', timeoutMs ? { timeoutMs } : undefined)
+  const getPending = ({ timeoutMs } = {}) => requestJson('/v1/reminders/pending', timeoutMs ? { timeoutMs } : undefined)
 
-  const listReminders = ({ state, limit = 30 } = {}) => {
+  const listReminders = ({ state, limit = 30, timeoutMs } = {}) => {
     const params = new URLSearchParams()
     if (state) params.set('state', String(state))
     if (limit !== undefined) params.set('limit', String(limit))
     const qs = params.toString()
-    return requestJson(`/v1/reminders${qs ? '?' + qs : ''}`)
+    return requestJson(`/v1/reminders${qs ? '?' + qs : ''}`, timeoutMs ? { timeoutMs } : undefined)
   }
 
-  const getControls = ({ cycleDate } = {}) => {
+  const getControls = ({ cycleDate, timeoutMs } = {}) => {
     const params = new URLSearchParams()
     if (cycleDate) params.set('cycleDate', String(cycleDate))
     const qs = params.toString()
-    return requestJson(`/v1/controls${qs ? '?' + qs : ''}`)
+    return requestJson(`/v1/controls${qs ? '?' + qs : ''}`, timeoutMs ? { timeoutMs } : undefined)
   }
 
   const ackReminder = (reminderId, payload = {}) => {

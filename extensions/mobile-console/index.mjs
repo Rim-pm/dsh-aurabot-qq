@@ -14,7 +14,7 @@
 //   lib/usage.mjs             —— 消耗统计、预算护栏监控、峰谷状态与预算应急调节
 //   lib/models.mjs            —— 全仓模型槽位单选、按会话例外与整套方案切换/撤销
 //   lib/magpie.mjs            —— Magpie 回环额度监控、趋势历史、手动刷新与模型级启停
-//   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS 休眠兜底
+//   lib/registry.mjs          —— 扩展命名空间反转挂载与 OAS/Muse 休眠兜底
 
 import { dirname } from 'node:path'
 import { createMobileKit, isTrustedProxyEnabled } from './lib/kit.mjs'
@@ -163,6 +163,7 @@ export default {
           imagegen: Boolean(api.has?.('imagegen')),
           littleNotes: Boolean(api.has?.('little-notes')),
           oasNotify: Boolean(api.has?.('oas-notify')),
+          museNotify: Boolean(api.has?.('muse-notify')),
           network: networkCtrl.isConfigured(),
           magpie: magpieCtrl.isConfigured(),
           usage: true,
