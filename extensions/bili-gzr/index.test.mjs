@@ -32,6 +32,8 @@ test('模块定义：id / version / api / defaults / settings / panel', () => {
   assert.equal(typeof mod.setup, 'function')
   assert.equal(mod.defaults.enabled, false)
   assert.equal(mod.defaults.autoBrowse, true)
+  assert.equal(mod.defaults.aiFilterLink, 'long')
+  assert.equal(mod.defaults.aiFilterMaxChars, 3600)
   assert.equal('posture' in mod.defaults, false, '彻底清理 posture 死字段')
   assert.ok(mod.settings.some((s) => s.key === 'sessdata' && s.type === 'password'))
   assert.ok(mod.settings.some((s) => s.key === 'biliJct' && s.type === 'password'))
@@ -55,9 +57,9 @@ test('judge：parseVerdicts / salvage / pickImages / formatSummary / formatDiges
   assert.equal(salvaged[0].title, '第一条')
 
   const item = { text: '正文', images: ['a.jpg', 'b.jpg', 'c.jpg'], url: 'https://www.bilibili.com/opus/1' }
-  const text = judge.formatSummary(item, { name: '官号' }, { title: '新活动', points: ['送十连'], images: [3] })
-  assert.match(text, /【B站动态】官号/)
-  assert.doesNotMatch(text, /图1/, '单图不写图号')
+  const text = judge.formatSummary(item, { name: '官号' }, { tag: '活动公告', title: '新活动', points: ['送十连'], images: [3] })
+  assert.match(text, /^🎉 官号 · 活动公告\n新活动\n\n• 送十连$/)
+  assert.doesNotMatch(text, /^\s*图1/m, '单条不再写图1占位行')
 
   const digest = judge.formatDigest({ name: '官号' }, [
     { item: { id: '10', images: ['a.jpg', 'b.jpg'], text: 'A' }, verdict: { level: 1, title: '普通' } },
@@ -65,6 +67,8 @@ test('judge：parseVerdicts / salvage / pickImages / formatSummary / formatDiges
   ])
   assert.equal(digest.images.length, 3, 'digest 最多 3 张图')
   assert.deepEqual(digest.images, ['a.jpg', 'c.jpg', 'd.jpg'], '高 level 占 2 个名额，图按正文顺序排')
+  assert.match(digest.text, /^📢 官号 · 2 条新动态\n\n1\. 普通（附图1）\n\n2\. 重要（附图2–3）$/)
+  assert.doesNotMatch(digest.text, /^\s*图\d+/m)
 })
 
 test('dynamics：parseTarget / resolveFilters / keepDynamic / compareId / formatDynamic', () => {

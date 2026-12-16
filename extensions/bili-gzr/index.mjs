@@ -48,9 +48,9 @@ export const DEFAULTS = {
   aiFilterModel: { provider: '', model: '' },
   aiFilterMinLevel: 2,
   aiFilterVision: false,
-  aiFilterMaxChars: 800,
+  aiFilterMaxChars: 3600,
   aiFilterTimeoutSec: 120,
-  aiFilterLink: false,
+  aiFilterLink: 'long',
 }
 
 export default {
@@ -94,8 +94,17 @@ export default {
     { key: 'aiFilterMinLevel', label: '推送重要度门槛（1–3）', type: 'number', min: 1, max: 3, step: 1 },
     { key: 'aiFilterVision', label: '纯图动态也看图', type: 'switch' },
     { key: 'aiFilterTimeoutSec', label: '判定超时（秒）', type: 'number', min: 30, max: 600, step: 10 },
-    { key: 'aiFilterLink', label: '摘要末尾带原动态链接', type: 'switch' },
-    { key: 'subDigest', label: '一轮多条合成一条 digest', type: 'switch' },
+    {
+      key: 'aiFilterLink',
+      label: '摘要末尾带原动态链接',
+      type: 'select',
+      options: [
+        { value: 'long', label: '仅长公告 / 专栏（推荐）' },
+        { value: 'always', label: '每条都附链接' },
+        { value: 'never', label: '不附链接' },
+      ],
+    },
+    { key: 'subDigest', label: '一轮多条合成一条 digest', type: 'switch', hint: '一轮有多条短动态时合成一条；长公告 / 专栏始终独立成条' },
     { key: 'aiFilterPrompt', label: '全局判定提示词', type: 'textarea', placeholder: '额外要求（可空）' },
   ],
 
@@ -111,6 +120,17 @@ export default {
       defaults: DEFAULTS,
       log: api.log,
     })
+
+    // 平滑升级旧布尔 aiFilterLink 与旧默认 800 字上限
+    {
+      const cur = settings() || {}
+      const upgradePatch = {}
+      if (typeof cur.aiFilterLink === 'boolean') upgradePatch.aiFilterLink = cur.aiFilterLink ? 'always' : 'long'
+      if (cur.aiFilterMaxChars === 800) upgradePatch.aiFilterMaxChars = 3600
+      if (Object.keys(upgradePatch).length && typeof api.saveSettings === 'function') {
+        api.saveSettings(upgradePatch)
+      }
+    }
 
     const getCookie = () => {
       const s = settings()

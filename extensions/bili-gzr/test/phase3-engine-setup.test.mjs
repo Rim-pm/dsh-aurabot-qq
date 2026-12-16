@@ -262,3 +262,136 @@ test('judge：超时立即 abort 底层请求，不空等', async () => {
   assert.equal(out[0].by, 'fail')
   assert.equal(out[0].keep, true, 'fail-open 保留不吞动态')
 })
+
+test('dynamics：hasMore 长动态自动调用 opusDetail 展开全文，且与短动态分流独立成条', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aurabot-gzr-long-'))
+  const dataDir = (...p) => { mkdirSync(dir, { recursive: true }); return join(dir, ...p) }
+  const sent = []
+  let detailCalls = 0
+  let askedItemsText = ''
+  let feed = [{ id: '100', kind: 'word', text: '旧动态', author: '官号', images: [] }]
+  const fakeApi = {
+    card: async (mid) => ({ mid, name: '嘟嘟脸恶作剧' }),
+    dynamicFeed: async () => feed,
+    opusDetail: async (id) => {
+      detailCalls++
+      return {
+        title: '《嘟嘟脸恶作剧》活动更新一览',
+        text: '一、主题活动\n' + '二、新★3使徒欧珀卡池\n'.repeat(40),
+        images: ['https://i/full1.jpg', 'https://i/full2.jpg'],
+      }
+    },
+  }
+  const settings = { ...mod.defaults, enabled: true, aiFilter: true, subDigest: true, subForwardImages: false, aiFilterLink: 'long' }
+  const subs = dynMod.createSubs({
+    dataDir,
+    getSettings: () => settings,
+    getConfig: () => ({ enabled: true, dryRun: false, ownerQQ: '10000001', ownerName: '主人' }),
+    sendText: async (to, text) => { sent.push({ to, text }); return { message_id: String(sent.length) } },
+    sendImage: async () => ({ message_id: 'img' }),
+    ask: async ({ text }) => {
+      askedItemsText = text
+      return JSON.stringify([
+        { i: 1, keep: true, level: 3, tag: '版本更新', title: '12/17（周四）10:00 维护更新，开启新主题活动与欧珀卡池', points: ['维护后开启祝福与慰藉的派对', '新★3使徒欧珀概率提升', '日常任务送洛涅冬日便装', '12/24（周四）开放五选一精选池'], why: '版本大更新' },
+        { i: 2, keep: true, level: 2, tag: '限时福利', title: '12/18（周五）18:00起每日邮件领招募券与扭蛋券', points: ['特定日期还将发限时兑换码'], why: '福利' },
+      ])
+    },
+    log: { info() {}, debug() {}, warn() {} },
+    api: fakeApi,
+  })
+
+  await subs.subscribe('3537117026191454')
+  feed = [
+    { id: '100', kind: 'word', text: '旧动态', author: '嘟嘟脸恶作剧', images: [] },
+    { id: '101', kind: 'article', title: '', text: '前200字摘要\n...', hasMore: true, author: '嘟嘟脸恶作剧', pubTs: Date.UTC(2026, 11, 15, 8, 59), images: ['https://i/s.jpg'], url: 'https://www.bilibili.com/opus/101' },
+    { id: '102', kind: 'draw', title: '新年签到', text: '活动内容：每日送券', hasMore: false, author: '嘟嘟脸恶作剧', pubTs: Date.UTC(2026, 11, 15, 9, 1), images: [], url: 'https://www.bilibili.com/opus/102' },
+  ]
+  const res = await subs.poll({ force: true })
+  assert.equal(detailCalls, 1, '只对 hasMore 长动态拉一次 opusDetail')
+  assert.match(askedItemsText, /二、新★3使徒欧珀卡池/, '传给 AI 的是展开后的完整正文')
+  assert.match(askedItemsText, /pub="/, '动态带 pub 发布时间')
+  assert.equal(res.pushed, 2)
+  assert.equal(sent.length, 2, '长公告独立发一条，短动态另发一条')
+  assert.match(sent[0].text, /^📢 嘟嘟脸恶作剧 · 版本更新/)
+  assert.match(sent[0].text, /12\/24（周四）开放五选一精选池/)
+  assert.match(sent[0].text, /原文：https:\/\/www\.bilibili\.com\/opus\/101/)
+  assert.doesNotMatch(sent[1].text, /原文：/, '短动态在 long 模式下不附链接')
+})
+
+test('dynamics：opusDetail 失败降级沿用摘要，两条短动态仍合并为一条 digest', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aurabot-gzr-short-'))
+  const dataDir = (...p) => { mkdirSync(dir, { recursive: true }); return join(dir, ...p) }
+  const sent = []
+  let feed = [{ id: '100', kind: 'word', text: '旧', author: '官号', images: [] }]
+  const subs = dynMod.createSubs({
+    dataDir,
+    getSettings: () => ({ ...mod.defaults, enabled: true, aiFilter: true, subDigest: true, subForwardImages: false, aiFilterLink: 'long' }),
+    getConfig: () => ({ enabled: true, dryRun: false, ownerQQ: '10000001' }),
+    sendText: async (to, text) => { sent.push({ to, text }); return { message_id: '1' } },
+    sendImage: async () => ({ message_id: '2' }),
+    ask: async () => JSON.stringify([
+      { i: 1, keep: true, level: 2, tag: '维护通知', title: '12/17（周四）维护已结束', points: [] },
+      { i: 2, keep: true, level: 2, tag: '限时福利', title: '兑换码 ABC 可领招募券', points: ['截止 12/20 23:59'] },
+    ]),
+    log: { info() {}, debug() {}, warn() {} },
+    api: {
+      card: async (mid) => ({ mid, name: '官号' }),
+      dynamicFeed: async () => feed,
+      opusDetail: async () => { throw new Error('412') },
+    },
+  })
+  const subRes = await subs.subscribe('10001')
+  assert.equal(subRes.ok, true)
+  feed = [
+    { id: '100', kind: 'word', text: '旧', author: '官号', images: [] },
+    { id: '101', kind: 'word', text: '维护结束通知', hasMore: true, author: '官号', images: [], url: 'https://www.bilibili.com/opus/101' },
+    { id: '102', kind: 'word', text: '兑换码通知', hasMore: false, author: '官号', images: [], url: 'https://www.bilibili.com/opus/102' },
+  ]
+  await subs.poll({ force: true })
+  // 101 因 hasMore=true 仍算长公告独立成条，102 为短动态；再测两条纯短动态合并
+  assert.equal(sent.length, 2)
+
+  sent.length = 0
+  feed = [
+    ...feed,
+    { id: '103', kind: 'word', text: '停服通知', hasMore: false, author: '官号', images: [], url: 'https://www.bilibili.com/opus/103' },
+    { id: '104', kind: 'word', text: '兑换码通知2', hasMore: false, author: '官号', images: [], url: 'https://www.bilibili.com/opus/104' },
+  ]
+  await subs.poll({ force: true })
+  assert.equal(sent.length, 1, '两条短动态应合并为一条 digest')
+  assert.match(sent[0].text, /📢 官号 · 2 条新动态/)
+})
+
+test('judge：clipSmart 自然断句、多要点支持与提示词规则', () => {
+  assert.equal(judgeMod.clipSmart('后天上午10点开始停服维护，新活动《祝福与慰藉》同步开启', 32), '后天上午10点开始停服维护，新活动《祝福与慰藉》同步开启')
+  const cut = judgeMod.clipSmart('12/17（周四）10:00 停服维护更新，全新主题活动《祝福与慰藉的派对》同步开启，新使徒欧珀概率提升', 48)
+  assert.ok(cut.length <= 49 && cut.endsWith('…'))
+  assert.equal(cut.endsWith('同步开启…'), true)
+
+  const parsed = judgeMod.parseVerdicts(JSON.stringify([{
+    i: 1, keep: true, level: 3, tag: '版本更新',
+    title: '12/17（周四）10:00 维护更新，《祝福与慰藉的派对》开启',
+    points: ['要1', '要2', '要3', '要4', '要5', '要6', '要7'],
+  }]), 1)
+  assert.equal(parsed[0].tag, '版本更新')
+  assert.equal(parsed[0].points.length, 6, '长公告最多保留 6 条要点')
+
+  const req = judgeMod.buildJudgeRequest({
+    sub: { name: '官号' },
+    items: [{ kind: 'article', text: '内容', pubTs: Date.UTC(2026, 11, 15, 9, 0), images: [] }],
+  })
+  assert.match(req.system, /禁止任何 Markdown/)
+  assert.match(req.system, /具体月日与星期/)
+  assert.match(req.system, /忽略动态末尾固定的游戏下载导流脚标/)
+  assert.match(req.text, /pub="/)
+})
+
+test('index.mjs：setup 自动把旧布尔 aiFilterLink 与 800 字上限平滑升级', () => {
+  const h1 = mkHarness({ settingsOver: { aiFilterLink: false, aiFilterMaxChars: 800 } })
+  assert.equal(h1.settings.aiFilterLink, 'long')
+  assert.equal(h1.settings.aiFilterMaxChars, 3600)
+
+  const h2 = mkHarness({ settingsOver: { aiFilterLink: true, aiFilterMaxChars: 2000 } })
+  assert.equal(h2.settings.aiFilterLink, 'always')
+  assert.equal(h2.settings.aiFilterMaxChars, 2000)
+})

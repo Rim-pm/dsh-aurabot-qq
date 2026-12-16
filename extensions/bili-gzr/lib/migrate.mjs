@@ -120,6 +120,10 @@ export function migrateLegacy({ dataDir, legacyRoot, getConfig, getSettings, sav
           if (m && typeof m === 'object' && (m.provider || m.model)) {
             settingsPatch[key] = { provider: String(m.provider || ''), model: String(m.model || '') }
           }
+        } else if (key === 'aiFilterLink' && typeof legacyBili.aiFilterLink === 'boolean') {
+          settingsPatch.aiFilterLink = legacyBili.aiFilterLink ? 'always' : 'long'
+        } else if (key === 'aiFilterMaxChars' && legacyBili.aiFilterMaxChars === 800) {
+          continue
         } else {
           settingsPatch[key] = legacyBili[key]
         }

@@ -312,3 +312,84 @@ test('bili-api：dynamicFeed 遇到 HTTP 412 刷新指纹与登录态后重试�
   await assert.rejects(() => client.dynamicFeed('3537117026191454'), /412/)
   assert.equal(feedAttempts, 2)
 })
+
+test('bili-api：parseDynamic 读取 opus.title、hasMore、图片去重，parseOpusDetail 与 opusDetail 正常解析及 412 重试', async () => {
+  const dyn = apiMod.parseDynamic({
+    id_str: '1281990928384393219',
+    type: 'DYNAMIC_TYPE_ARTICLE',
+    modules: {
+      module_author: { name: '嘟嘟脸恶作剧', mid: 3537117026191454, pub_ts: 1797325173 },
+      module_dynamic: {
+        major: {
+          opus: {
+            title: '《嘟嘟脸恶作剧》活动更新一览',
+            summary: { text: '圣团长们大家好\n...', has_more: true },
+            pics: [{ url: 'https://i/1.jpg' }, { url: 'https://i/1.jpg' }],
+          },
+        },
+      },
+    },
+  })
+  assert.equal(dyn.title, '《嘟嘟脸恶作剧》活动更新一览')
+  assert.equal(dyn.hasMore, true)
+  assert.deepEqual(dyn.images, ['https://i/1.jpg'])
+
+  const parsed = apiMod.parseOpusDetail({
+    item: {
+      modules: [
+        { module_type: 'MODULE_TYPE_TITLE', module_title: { text: '《更新一览》&amp; 福利' } },
+        { module_type: 'MODULE_TYPE_TOP', module_top: { display: { album: { pics: [{ url: 'https://i/top.jpg' }] } } } },
+        {
+          module_type: 'MODULE_TYPE_CONTENT',
+          module_content: {
+            paragraphs: [
+              { para_type: 1, text: { nodes: [{ word: { words: '第一段' } }] } },
+              { para_type: 2, pic: { pics: [{ url: 'https://i/top.jpg' }, { url: 'https://i/body.jpg' }] } },
+              { para_type: 1, heading: { nodes: [{ word: { words: '二、卡池' } }] } },
+              { para_type: 1, list: { items: [{ nodes: [{ rich: { text: '角色A' } }] }] } },
+            ],
+          },
+        },
+      ],
+    },
+  })
+  assert.equal(parsed.title, '《更新一览》& 福利')
+  assert.equal(parsed.text, '第一段\n二、卡池\n角色A')
+  assert.deepEqual(parsed.images, ['https://i/top.jpg', 'https://i/body.jpg'])
+
+  let opusCalls = 0
+  const wbiImg = {
+    img_url: 'https://i.example/7cd084941338484aae1ad9425b84077c.png',
+    sub_url: 'https://i.example/4932caff0ff746eab6f01bf08b70ac45.png',
+  }
+  const client = apiMod.createBiliApi({
+    getCookie: () => 'SESSDATA=s; bili_jct=j',
+    fetchImpl: async (url) => {
+      const u = String(url)
+      if (u.includes('/finger/spi')) return { json: async () => ({ code: 0, data: { b_3: 'b3', b_4: 'b4' } }) }
+      if (u.includes('/web-interface/nav')) return { json: async () => ({ data: { isLogin: true, mid: 1, wbi_img: wbiImg } }) }
+      if (u.includes('/opus/detail')) {
+        opusCalls++
+        if (opusCalls === 1) return { ok: false, status: 412, json: async () => { throw new Error('412') } }
+        return {
+          json: async () => ({
+            code: 0,
+            data: {
+              item: {
+                modules: [
+                  { module_type: 'MODULE_TYPE_TITLE', module_title: { text: '完整标题' } },
+                  { module_type: 'MODULE_TYPE_CONTENT', module_content: { paragraphs: [{ para_type: 1, text: { nodes: [{ word: { words: '完整正文' } }] } }] } },
+                ],
+              },
+            },
+          }),
+        }
+      }
+      return { json: async () => ({ code: 0, data: {} }) }
+    },
+  })
+  const detail = await client.opusDetail('1281990928384393219')
+  assert.equal(opusCalls, 2)
+  assert.equal(detail.title, '完整标题')
+  assert.equal(detail.text, '完整正文')
+})

@@ -78,24 +78,26 @@ test('golden：正常判出的批次按模型输出走，摘要用的是模型�
   assert.equal(v[0].by, 'ai')
   assert.equal(v[0].level, 3)
   const text = judge.formatSummary(items[0], SUB, v[0])
+  assert.match(text, /^🔧 嘟嘟脸恶作剧 · 维护通知/)
   assert.match(text, /服务器已开始维护，完成后发600水晶叶/)
   assert.doesNotMatch(text, /亲爱的圣团长大人/, '推摘要就不该再糊一遍原文')
-  assert.match(text, /· 维护时间为昨天（11月19日）10点至16点/)
+  assert.match(text, /• 维护时间为昨天（11月19日）10点至16点/)
 })
 
-test('golden：双条批次走 digest，两条都在、图号只标真正发出去的那张', async () => {
+test('golden：双条批次走 digest，两条都在、内联标注附图且无孤立图号行', async () => {
   const b = batch('15:44 维护结束 + 兑换码')
   const run = b.runs[0]
   const items = b.items.map(toItem)
   const verdicts = judge.parseVerdicts(run.raw, items.length)
   assert.equal(verdicts.length, 2, '两条都要解析出来')
   const d = judge.formatDigest(SUB, items.map((item, i) => ({ item, verdict: verdicts[i] })))
-  assert.match(d.text, /【B站动态】嘟嘟脸恶作剧 · 2 条/)
+  assert.match(d.text, /📢 嘟嘟脸恶作剧 · 2 条新动态/)
   assert.match(d.text, /1\. 维护已结束，600水晶叶补偿发到邮箱/)
-  assert.match(d.text, /2\. 斯皮奇登场纪念礼，兑换码JOWAYOMAID可领/)
-  assert.match(d.text, /· 奖励含使徒招募券\*10、南瓜炖菜\*3/)
+  assert.match(d.text, /2\. 斯皮奇登场纪念礼，兑换码JOWAYOMAID可领（见附图）/)
+  assert.match(d.text, /• 奖励含使徒招募券\*10、南瓜炖菜\*3/)
+  assert.ok(d.text.includes('\n\n1. ') && d.text.includes('\n\n2. '), '条目之间要有空行分隔')
+  assert.doesNotMatch(d.text, /^\s*图\d+/m, '不再单独一行写图1/图2')
   assert.deepEqual(d.images, ['img1.jpg'], '两条都只点了图1，合计一张')
-  assert.match(d.text, /2\. 斯皮奇[\s\S]*图1/)
 })
 
 test('golden：模型换一种写法（同批第二次）解析照样稳，标题细节允许不同', () => {

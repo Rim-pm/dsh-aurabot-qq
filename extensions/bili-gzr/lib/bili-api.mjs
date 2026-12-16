@@ -77,14 +77,58 @@ export function parseDynamic(it = {}) {
     author: author.name || '',
     mid: String(author.mid || ''),
     pubTs: (Number(author.pub_ts) || 0) * 1000,
-    title: stripHtml(archive.title || article.title || '').trim(),
-    images: [...(opus.pics || []).map((p) => p && p.url), ...(draw.items || []).map((p) => p && p.src)].filter((u) => typeof u === 'string' && u),
+    title: stripHtml(archive.title || article.title || opus.title || '').trim(),
+    images: [...new Set([...(opus.pics || []).map((p) => p && p.url), ...(draw.items || []).map((p) => p && p.src)].filter((u) => typeof u === 'string' && u))],
     bvid,
     live: kind === 'live' ? { title: stripHtml(live.title || '').trim(), status: Number(live.live_state) || 0 } : null,
     forward: kind === 'forward',
     lottery: additional.type === 'ADDITIONAL_TYPE_UPOWER_LOTTERY' || /抽奖/.test(text),
+    hasMore: Boolean(opus.summary?.has_more),
     url: bvid ? `https://www.bilibili.com/video/${bvid}` : id ? `https://www.bilibili.com/opus/${id}` : '',
   }
+}
+
+function opusNodesText(nodes) {
+  return (nodes || []).map((n) => n?.word?.words || n?.rich?.text || n?.rich?.orig_text || '').join('')
+}
+
+/** 专栏 / 图文详情（opus/detail）→ 完整标题、正文与图片列表。 */
+export function parseOpusDetail(data = {}) {
+  const mods = data?.item?.modules || []
+  let title = ''
+  const texts = []
+  const images = []
+  for (const m of mods) {
+    if (m.module_type === 'MODULE_TYPE_TITLE') {
+      title = stripHtml(m.module_title?.text || '').trim()
+      continue
+    }
+    if (m.module_type === 'MODULE_TYPE_TOP') {
+      for (const p of m.module_top?.display?.album?.pics || []) {
+        if (typeof p?.url === 'string' && p.url) images.push(p.url)
+      }
+      continue
+    }
+    if (m.module_type !== 'MODULE_TYPE_CONTENT') continue
+    for (const p of m.module_content?.paragraphs || []) {
+      if (p.para_type === 2 && p.pic?.pics) {
+        for (const pic of p.pic.pics) {
+          if (typeof pic?.url === 'string' && pic.url) images.push(pic.url)
+        }
+        continue
+      }
+      const line = opusNodesText(p.text?.nodes || p.heading?.nodes || p.blockquote?.nodes)
+      if (line) texts.push(stripHtml(line).trim())
+      if (p.list?.items) {
+        for (const item of p.list.items) {
+          const li = opusNodesText(item?.nodes)
+          if (li) texts.push(stripHtml(li).trim())
+        }
+      }
+    }
+  }
+  const text = texts.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  return { title, text, images: [...new Set(images)] }
 }
 
 /** 解压弹幕 XML：兼容 deflate raw / zlib / 明文。 */
@@ -418,6 +462,17 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
     return { mid: String(a.mid), name: String(a.name || '') }
   }
 
+  /** 拉取长专栏 / 图文动态完整正文与配图。 */
+  async function opusDetail(id) {
+    const d = await signedWith412Retry('https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/detail', {
+      id: String(id),
+      features: 'itemOpusStyle,opusBigCover',
+    }, {
+      headers: { referer: `https://www.bilibili.com/opus/${encodeURIComponent(String(id))}` },
+    })
+    return parseOpusDetail(d)
+  }
+
   /** b23.tv 短链跳转。 */
   async function resolveShort(url) {
     const r = await fetchImpl(url, { redirect: 'manual', headers: { 'user-agent': UA }, signal: AbortSignal.timeout(10000) })
@@ -426,6 +481,6 @@ export function createBiliApi({ getCookie, log, fetchImpl = fetch } = {}) {
 
   return {
     nav, search, popular, recommend, view, playurl, subtitle, comments, danmakuText,
-    favFolders, likeVideo, favVideo, dynamicFeed, card, searchUser, dynamicAuthor, resolveShort,
+    favFolders, likeVideo, favVideo, dynamicFeed, card, searchUser, dynamicAuthor, opusDetail, resolveShort,
   }
 }

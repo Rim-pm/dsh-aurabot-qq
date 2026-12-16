@@ -3,7 +3,7 @@
 
 import { createBiliApi, UA } from './bili-api.mjs'
 import { cleanExamples } from './examples.mjs'
-import { createJudge, formatDigest, formatSummary, pickImages } from './judge.mjs'
+import { createJudge, formatDigest, formatSummary, isLongNotice, pickImages } from './judge.mjs'
 import { inHourWindow, readJson, writeJson } from './util.mjs'
 
 const MAX_SUBS = 50
@@ -77,17 +77,30 @@ function bodyOf(text, lines = 0) {
   return all.slice(0, lines).join('\n') + '…'
 }
 
+const RAW_KIND_LABEL = { video: '视频投稿', live: '直播动态', article: '专栏公告' }
+
 export function formatDynamic(item, sub, { bodyLines = 0 } = {}) {
   const who = (sub && sub.name) || item.author || 'UP主'
-  const lines = [`【B站动态】${who}`]
-  if (item.kind === 'video' && item.title) lines.push(`投稿了视频《${item.title}》`)
-  else if (item.kind === 'live') lines.push(item.live?.status === 1 ? `开播了${item.live.title ? '：' + item.live.title : ''}` : `下播了${item.live?.title ? '：' + item.live.title : ''}`)
+  const kindLabel = RAW_KIND_LABEL[item.kind] || '新动态'
+  const headLines = [`📢 ${who} · ${kindLabel}`]
+  if (item.kind === 'video' && item.title) headLines.push(`投稿了视频《${item.title}》`)
+  else if (item.kind === 'live') headLines.push(item.live?.status === 1 ? `开播了${item.live.title ? '：' + item.live.title : ''}` : `下播了${item.live?.title ? '：' + item.live.title : ''}`)
+  else if (item.title) headLines.push(`《${item.title}》`)
+
+  const blocks = [headLines.join('\n')]
   const body = bodyOf(item.text, bodyLines)
-  if (body) lines.push(body)
-  if (!body && item.kind !== 'video' && item.kind !== 'live') lines.push(item.title || '（这条没有正文）')
-  if (item.images.length) lines.push(`（配图 ${item.images.length} 张）`)
-  if (item.url) lines.push(item.url)
-  return lines.filter(Boolean).join('\n')
+  if (body) blocks.push(body)
+  else if (item.kind !== 'video' && item.kind !== 'live' && !item.title) blocks.push('（这条没有正文）')
+
+  const tail = []
+  if (item.images?.length) tail.push(`（配图 ${item.images.length} 张）`)
+  if (item.url) tail.push(`原文：${item.url}`)
+  if (tail.length) blocks.push(tail.join('\n'))
+  return blocks.filter(Boolean).join('\n\n')
+}
+
+function needsExpand(item) {
+  return Boolean(item && item.id && (item.hasMore || (item.kind === 'article' && /(?:\.\.\.|…)$/.test(String(item.text || '').trim()))))
 }
 
 async function grabImage(url, fetchImpl = fetch) {
@@ -169,7 +182,7 @@ export function createSubs({
     let text = ai
       ? formatSummary(item, sub, verdict, { images: c.subForwardImages, link: c.aiFilterLink })
       : formatDynamic(item, sub, { bodyLines: failed ? 2 : 0 })
-    if (failed) text += '\n（AI 没判成，原样转给你）'
+    if (failed) text += '\n\n（AI 没判成，原样转给你）'
     if (g.dryRun) {
       log?.info?.(`试运行：本来要推送 B 站动态（${sub.name || item.author || sub.mid}）${clip(item.text || item.title, 40)}${ai ? `（AI 判 ${verdict.level} 级）` : ''}`)
       return false
@@ -179,7 +192,6 @@ export function createSubs({
     if (ai && withImages && typeof sendSegments === 'function') {
       const urls = pickImages(item, verdict).slice(0, 9)
       const bufs = urls.length ? (await Promise.all(urls.map((url) => grabImage(url, fetchImpl)))).filter(Boolean) : []
-      if (urls.length) text = formatSummary(item, sub, verdict, { images: true, link: c.aiFilterLink, count: bufs.length })
       if (bufs.length) {
         const segs = [
           { type: 'text', data: { text } },
@@ -358,14 +370,41 @@ export function createSubs({
         for (const it of pending.slice(0, pending.length - batch.length)) done.add(it.id)
         const deliverable = !g.dryRun && Boolean(ownerChat())
         if (batch.length) {
-          const verdicts = await judge.judge(sub, batch).catch((error) => {
+          const expandedBatch = []
+          for (const it of batch) {
+            if (!needsExpand(it) || typeof api.opusDetail !== 'function') {
+              expandedBatch.push(it)
+              continue
+            }
+            try {
+              const detail = await api.opusDetail(it.id)
+              if (detail && detail.text && detail.text.length > String(it.text || '').length) {
+                expandedBatch.push({
+                  ...it,
+                  title: it.title || detail.title || '',
+                  text: detail.text,
+                  images: detail.images?.length ? detail.images : it.images,
+                  hasMore: false,
+                  expanded: true,
+                })
+              } else if (detail && !it.title && detail.title) {
+                expandedBatch.push({ ...it, title: detail.title })
+              } else {
+                expandedBatch.push(it)
+              }
+            } catch (error) {
+              log?.debug?.(`展开长动态 ${it.id} 失败（沿用摘要）：`, error.message)
+              expandedBatch.push(it)
+            }
+          }
+          const verdicts = await judge.judge(sub, expandedBatch).catch((error) => {
             log?.debug?.('整批判定出错（原样转）：', error.message)
             return []
           })
           const byId = new Map(verdicts.map((v) => [v.id, v]))
           const floor = judge.minLevelOf(sub)
           const kept = []
-          for (const it of batch) {
+          for (const it of expandedBatch) {
             const v = byId.get(it.id) || { id: it.id, keep: true, level: 2, by: 'fail', why: '没拿到判定，照转' }
             const keep = v.by === 'ai' ? v.keep !== false && v.level >= floor : v.keep !== false
             if (!keep) { recordJudged(s, sub, it, v, false); done.add(it.id); continue }
@@ -373,11 +412,14 @@ export function createSubs({
           }
           const aiKept = kept.filter((e) => e.verdict.by === 'ai')
           const rawKept = kept.filter((e) => e.verdict.by !== 'ai')
+          const standalone = aiKept.filter((e) => isLongNotice(e.item, e.verdict))
+          const digestable = aiKept.filter((e) => !isLongNotice(e.item, e.verdict))
           const sentIds = new Set()
-          if (c.subDigest && judge.modeOf(sub) === 'ai' && aiKept.length > 1) {
-            for (const id of await pushDigest(sub, aiKept)) sentIds.add(id)
+          for (const e of standalone) if (await pushOne(sub, e.item, e.verdict)) sentIds.add(e.item.id)
+          if (c.subDigest && judge.modeOf(sub) === 'ai' && digestable.length > 1) {
+            for (const id of await pushDigest(sub, digestable)) sentIds.add(id)
           } else {
-            for (const e of aiKept) if (await pushOne(sub, e.item, e.verdict)) sentIds.add(e.item.id)
+            for (const e of digestable) if (await pushOne(sub, e.item, e.verdict)) sentIds.add(e.item.id)
           }
           for (const e of rawKept) if (await pushOne(sub, e.item, e.verdict)) sentIds.add(e.item.id)
           for (const e of kept) {
