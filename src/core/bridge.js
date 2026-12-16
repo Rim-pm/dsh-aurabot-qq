@@ -10,19 +10,177 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { defineTool } from '../tools/tools.js'
 import { selfName } from '../persona/personas.js'
+import { dataDir, readJson, writeJson } from './store.js'
+import { redact } from './redact.js'
 
 const RING = 300
+const DEFAULT_PERSIST_MS = 300
+const MAX_META_LEN = 200
+const MAX_TEXT_LEN = 4000
+const MAX_DATA_STR = 1000
+const MAX_DATA_JSON = 4096
+const SENSITIVE_KEY = /^(?:token|secret|password|passwd|pwd|authorization|cookie|api[-_]?key|sessdata|bili[_-]?jct|music_u|p_skey|skey|clientkey)$/i
+const SENSITIVE_SUFFIX = /(?:[_-](?:token|secret|password|passwd|pwd|authorization|cookie|api[-_]?key)|[a-z0-9](?:Token|Secret|Password|ApiKey))$/
+const SKIP_RAW_KEY = /^(?:raw|rawEvent|rawMessage|session|agent|socket|req|res)$/i
 
-export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, version, apiVersion, overview }) {
-  const events = [] // 最近发生的事（收到的消息、她发出去的话、模块发的事件），别的程序轮询用
-  let seq = 0
+function clipText(value, maxLen) {
+  const s = redact(String(value ?? ''))
+  return s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s
+}
+
+function sanitizeDataValue(value, depth = 0, seen = new WeakSet()) {
+  if (value == null || typeof value === 'boolean') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (typeof value === 'string') return clipText(value, MAX_DATA_STR)
+  if (typeof value === 'bigint') return clipText(value.toString(), MAX_DATA_STR)
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return `[Buffer ${value.byteLength ?? value.length ?? 0}]`
+  if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : null
+  if (value instanceof Error) return { name: clipText(value.name || 'Error', 80), message: clipText(value.message || '', MAX_DATA_STR) }
+  if (typeof value !== 'object') return clipText(value, MAX_DATA_STR)
+  if (seen.has(value)) return '[Circular]'
+  if (depth >= 3) return Array.isArray(value) ? `[Array(${value.length})]` : '[Object]'
+  seen.add(value)
+  if (Array.isArray(value)) {
+    const out = []
+    for (const item of value.slice(0, 24)) {
+      const next = sanitizeDataValue(item, depth + 1, seen)
+      if (next !== undefined) out.push(next)
+    }
+    return out
+  }
+  const out = {}
+  let count = 0
+  for (const [k, v] of Object.entries(value)) {
+    if (count >= 24) break
+    const key = clipText(k, 80)
+    if (!key) continue
+    if (SENSITIVE_KEY.test(key) || SENSITIVE_SUFFIX.test(key)) {
+      out[key] = '***'
+      count++
+      continue
+    }
+    // 跳过框架/网关原样附带的超大对象，防止整包序列化进事件盘
+    if (SKIP_RAW_KEY.test(key) && v && typeof v === 'object') continue
+    const next = sanitizeDataValue(v, depth + 1, seen)
+    if (next !== undefined) {
+      out[key] = next
+      count++
+    }
+  }
+  return out
+}
+
+function sanitizeEventData(data) {
+  const clean = sanitizeDataValue(data)
+  if (clean === undefined) return undefined
+  try {
+    const json = JSON.stringify(clean)
+    if (json.length <= MAX_DATA_JSON) return clean
+    return clipText(json, MAX_DATA_STR)
+  } catch {
+    return undefined
+  }
+}
+
+function compactEvent(entry, fallbackSeq, fallbackAt) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+  const itemSeq = Number.isSafeInteger(entry.seq) && entry.seq > 0 ? entry.seq : fallbackSeq
+  const type = clipText(entry.type, MAX_META_LEN).trim()
+  if (!Number.isSafeInteger(itemSeq) || itemSeq <= 0 || !type) return null
+  const at = Number.isFinite(entry.at) && entry.at >= 0 ? entry.at : fallbackAt
+  const out = { seq: itemSeq, at, type }
+  if (entry.chatId !== undefined && entry.chatId !== null) out.chatId = clipText(entry.chatId, MAX_META_LEN)
+  if (entry.userId !== undefined && entry.userId !== null) out.userId = clipText(entry.userId, MAX_META_LEN)
+  if (entry.nickname !== undefined && entry.nickname !== null) out.nickname = clipText(entry.nickname, MAX_META_LEN)
+  if (entry.text !== undefined && entry.text !== null) out.text = clipText(entry.text, MAX_TEXT_LEN)
+  if (entry.data !== undefined) {
+    const cleanData = sanitizeEventData(entry.data)
+    if (cleanData !== undefined) out.data = cleanData
+  }
+  return out
+}
+
+function loadPersistedEvents(file, log) {
+  if (!file) return { seq: 0, list: [] }
+  const saved = readJson(file, null)
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    if (saved !== null) log?.debug?.('联动事件持久化格式异常，按空缓冲初始化')
+    return { seq: 0, list: [] }
+  }
+  const savedSeq = Number.isSafeInteger(saved.seq) && saved.seq >= 0 ? saved.seq : 0
+  const rawList = Array.isArray(saved.list) ? saved.list : []
+  const bySeq = new Map()
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    if (!Number.isSafeInteger(item.seq) || item.seq <= 0) continue
+    if (typeof item.type !== 'string' || !item.type.trim()) continue
+    const at = Number.isFinite(item.at) && item.at >= 0 ? item.at : 0
+    const ev = compactEvent(item, item.seq, at)
+    if (ev) bySeq.set(ev.seq, ev)
+  }
+  const list = [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-RING)
+  const maxListSeq = list.length ? list[list.length - 1].seq : 0
+  // 即使历史缓冲为空或被裁剪，seq 也要单调续接，避免重启后与客户端旧游标冲突
+  return { seq: Math.max(savedSeq, maxListSeq), list }
+}
+
+export function createBridge({
+  ctx, getConfig, setConfig, hub, mods, log, version, apiVersion, overview,
+  file = dataDir('bridge-events.json'),
+  persistMs = DEFAULT_PERSIST_MS,
+} = {}) {
+  const flushDelayMs = Number.isFinite(Number(persistMs)) && Number(persistMs) >= 0 ? Number(persistMs) : DEFAULT_PERSIST_MS
+  const initial = loadPersistedEvents(file, log)
+  const events = initial.list // 最近发生的事（收到的消息、她发出去的话、模块发的事件），别的程序轮询用
+  let seq = initial.seq
   let disposed = false
+  let dirty = false
+  let saveTimer = null
   let toolOffs = []
   let toolNames = []
+  let eventOffs = []
+
+  function flush() {
+    if (saveTimer) {
+      clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (!file || !dirty) return false
+    try {
+      writeJson(file, { version: 1, seq, list: events })
+      dirty = false
+      return true
+    } catch (error) {
+      log?.debug?.('联动事件落盘失败：', error?.message || error)
+      return false
+    }
+  }
+
+  function scheduleSave() {
+    if (!file || disposed || saveTimer) return
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      flush()
+    }, flushDelayMs)
+    saveTimer.unref?.()
+  }
+
+  const onExit = () => { flush() }
+  if (file) process.once('exit', onExit)
 
   function record(type, data) {
-    events.push({ seq: ++seq, at: Date.now(), type, ...data })
-    if (events.length > RING) events.shift()
+    if (disposed) return
+    const cleanType = typeof type === 'string' ? type.trim() : String(type ?? '').trim()
+    if (!cleanType) return
+    const payload = data && typeof data === 'object' ? data : {}
+    const next = compactEvent({ ...payload, seq: seq + 1, at: Date.now(), type: cleanType }, seq + 1, Date.now())
+    if (!next) return
+    seq = next.seq
+    events.push(next)
+    while (events.length > RING) events.shift()
+    dirty = true
+    scheduleSave()
   }
 
   // ---------- 能发给谁 ----------
@@ -75,7 +233,11 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
       const r = await fn.apply(m, Array.isArray(args) ? args : args === undefined ? [] : [args])
       return { ok: true, result: safeJson(r) }
     },
-    events: ({ after = 0, limit = 100 } = {}) => ({ ok: true, seq, list: events.filter((e) => e.seq > Number(after || 0)).slice(0, Math.min(300, Number(limit) || 100)) }),
+    events: ({ after = 0, limit = 100 } = {}) => {
+      const afterSeq = Number.isFinite(Number(after)) ? Number(after) : 0
+      const maxItems = Math.min(RING, Number(limit) > 0 ? Number(limit) : 100)
+      return { ok: true, seq, list: events.filter((e) => e.seq > afterSeq).slice(0, maxItems) }
+    },
   }
 
   // ---------- 1. 给别的 DSH 插件的服务 ----------
@@ -90,9 +252,9 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
     hub,
   }
   try {
-    if (typeof ctx.provide === 'function') ctx.provide('aurabot', service)
+    if (typeof ctx?.provide === 'function') ctx.provide('aurabot', service)
   } catch (error) {
-    log.debug('没能登记 aurabot 服务：', error.message)
+    log?.debug?.('没能登记 aurabot 服务：', error.message)
   }
 
   // ---------- 2. 给 DSH 别的会话的全局工具 ----------
@@ -128,14 +290,20 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
     toolNames = []
   }
   function dispose() {
+    if (disposed) return
     disposed = true
+    for (const off of eventOffs) { try { off() } catch {} }
+    eventOffs = []
+    if (file) process.off('exit', onExit)
+    flush()
+    dirty = false
     clearTools()
   }
   function refresh() {
     if (disposed) return
     clearTools()
     if (!getConfig().bridge.dshTools) return
-    const tools = ctx.get?.('tools')
+    const tools = ctx?.get?.('tools')
     if (!tools || typeof tools.register !== 'function') {
       log.warn('DSH 没有提供全局工具注册，联动工具挂不上')
       return
@@ -181,14 +349,22 @@ export function createBridge({ ctx, getConfig, setConfig, hub, mods, log, versio
   }
 
   // 记事件：收到的消息、她发出去的话
-  mods.listen('activity', (a) => {
-    if (a.kind === 'in') record('message', { chatId: a.chatId, userId: a.userId, nickname: a.nickname, text: a.text })
-    else if (a.kind === 'out') record('reply', { chatId: a.chatId, text: a.reply })
-  })
-  mods.listen('open/event', (type, data) => record(String(type), data && typeof data === 'object' ? { data } : { data: String(data) }))
+  if (typeof mods?.listen === 'function') {
+    const offActivity = mods.listen('activity', (a) => {
+      if (!a || typeof a !== 'object') return
+      if (a.kind === 'in') record('message', { chatId: a.chatId, userId: a.userId, nickname: a.nickname, text: a.text })
+      else if (a.kind === 'out') record('reply', { chatId: a.chatId, text: a.reply })
+    })
+    if (typeof offActivity === 'function') eventOffs.push(offActivity)
+    const offOpenEvent = mods.listen('open/event', (type, data) => {
+      const payload = data === undefined ? {} : { data: typeof data === 'object' ? data : String(data) }
+      record(String(type ?? ''), payload)
+    })
+    if (typeof offOpenEvent === 'function') eventOffs.push(offOpenEvent)
+  }
 
   return {
-    ops, service, refresh, dispose, ensureToken, resetToken, authorized,
+    ops, service, refresh, dispose, flush, ensureToken, resetToken, authorized,
     deniedTools: () => toolNames.slice(),
     examples: (base) => examples(base, getConfig().bridge.token),
   }
