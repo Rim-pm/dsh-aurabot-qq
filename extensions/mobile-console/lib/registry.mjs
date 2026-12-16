@@ -25,6 +25,13 @@ const OAS_SLOTS = [
   { subpath: '/actions', opts: {} },
 ]
 
+const MUSE_ID = 'muse-notify'
+const MUSE_SLOTS = [
+  { subpath: '/overview', opts: { max: 60, bucket: 'muse-notify:overview' } },
+  { subpath: '/reminders', opts: { max: 60, bucket: 'muse-notify:reminders' } },
+  { subpath: '/control', opts: { write: true, json: true, max: 30, bucket: 'muse-notify:control' } },
+]
+
 export function oasOverviewDefaults(config = {}) {
   const ext = config.ext?.[OAS_ID] || {}
   const mode = ['paused', 'off'].includes(ext.mainMode) ? ext.mainMode : 'on'
@@ -72,15 +79,19 @@ function normSubpath(subpath) {
 
 export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
   const rootDir = dataRoot || dirname(dirname(api.dataDir()))
-  const activeNamespaces = new Map() // ns -> { moduleId, offs, slotHandlers }
-  const oasSlots = new Map() // subpath -> { handler, opts } | null
+  const activeNamespaces = new Map() // ns -> { moduleId, offs, routes }
 
-  const oasOffResponse = (subpath) => {
+  const moduleState = (moduleId) => {
     const config = api.config?.() || {}
     const list = api.core?.modules?.status?.() || []
-    const mod = list.find((item) => item.id === OAS_ID)
-    const enabled = config.modules?.[OAS_ID]?.enabled !== false && mod?.enabled !== false
-    const installed = Boolean(mod) || ['index.mjs', 'index.js'].some((entry) => existsSync(join(rootDir, 'modules', OAS_ID, entry)))
+    const mod = list.find((item) => item.id === moduleId)
+    const enabled = config.modules?.[moduleId]?.enabled !== false && mod?.enabled !== false
+    const installed = Boolean(mod) || ['index.mjs', 'index.js'].some((entry) => existsSync(join(rootDir, 'modules', moduleId, entry)))
+    return { config, enabled, installed }
+  }
+
+  const oasOffResponse = (subpath) => {
+    const { config, enabled, installed } = moduleState(OAS_ID)
     const reason = 'OAS 联动模块' + (!enabled ? '没加载' : installed ? '没在运行' : '没装')
     if (subpath !== '/overview') return { ok: false, moduleOff: true, message: reason }
     return {
@@ -95,24 +106,57 @@ export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
     }
   }
 
-  // 预先注册 OAS 精确槽位（模块路由器是精确匹配，提前占位才能在停用时返回带鉴权的 moduleOff 休眠态）。
-  for (const slot of OAS_SLOTS) {
-    oasSlots.set(slot.subpath, null)
-    kit.open(`/oas${slot.subpath}`, async (req, res) => {
-      const live = oasSlots.get(slot.subpath)
-      if (!live) return oasOffResponse(slot.subpath)
-      const guarded = kit.guard(live.handler, { ...slot.opts, ...(live.opts || {}), bucket: live.opts?.bucket || `oas:${slot.subpath}` })
-      return guarded(req, res)
-    }, {}) // 鉴权在 kit.open 统一先过，写参数与限流由实时槽位或透传处理
+  const museOffResponse = (subpath) => {
+    const { enabled, installed } = moduleState(MUSE_ID)
+    const reason = 'Muse 提醒模块' + (!enabled ? '没加载' : installed ? '没在运行' : '没装')
+    if (subpath !== '/overview') return { ok: false, moduleOff: true, message: reason }
+    return {
+      ok: true,
+      moduleOff: true,
+      reason,
+      online: false,
+      degraded: false,
+      sseConnected: false,
+      lastError: '',
+      cycleDate: null,
+      health: null,
+      controls: [],
+      pendingReminders: [],
+      lastReminder: null,
+      updatedAt: Date.now(),
+    }
+  }
+
+  const slottedNamespaces = new Map([
+    ['oas', { slots: new Map(), defs: OAS_SLOTS, offResponse: oasOffResponse }],
+    ['muse-notify', { slots: new Map(), defs: MUSE_SLOTS, offResponse: museOffResponse }],
+  ])
+
+  // 预先注册精确槽位（模块路由器是精确匹配，提前占位才能在停用时返回带鉴权的 moduleOff 休眠态）。
+  for (const [ns, group] of slottedNamespaces.entries()) {
+    for (const slot of group.defs) {
+      group.slots.set(slot.subpath, null)
+      kit.open(`/${ns}${slot.subpath}`, async (req, res) => {
+        const live = group.slots.get(slot.subpath)
+        if (!live) return group.offResponse(slot.subpath)
+        const guarded = kit.guard(live.handler, {
+          ...slot.opts,
+          ...(live.opts || {}),
+          bucket: live.opts?.bucket || `${ns}:${slot.subpath}`,
+        })
+        return guarded(req, res)
+      }, {}) // 鉴权在 kit.open 统一先过，写参数与限流由实时槽位或透传处理
+    }
   }
 
   const unregisterNamespace = (ns) => {
     const key = String(ns || '').trim()
+    const slotted = slottedNamespaces.get(key)
+    if (slotted) {
+      for (const subpath of slotted.slots.keys()) slotted.slots.set(subpath, null)
+    }
     const entry = activeNamespaces.get(key)
     if (!entry) return false
-    if (key === 'oas') {
-      for (const subpath of oasSlots.keys()) oasSlots.set(subpath, null)
-    }
     for (const off of entry.offs) {
       try { off() } catch {}
     }
@@ -130,14 +174,15 @@ export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
     const moduleId = String(meta.moduleId || key)
     const offs = []
 
-    if (key === 'oas') {
+    const slotted = slottedNamespaces.get(key)
+    if (slotted) {
       for (const def of defs) {
         const sub = normSubpath(def.path || def.subpath)
-        if (!oasSlots.has(sub)) {
-          const off = kit.open(`/oas${sub}`, def.handler, { ...(def.opts || {}), bucket: def.opts?.bucket || `${moduleId}:${sub}` })
+        if (!slotted.slots.has(sub)) {
+          const off = kit.open(`/${key}${sub}`, def.handler, { ...(def.opts || {}), bucket: def.opts?.bucket || `${moduleId}:${sub}` })
           if (typeof off === 'function') offs.push(off)
         } else {
-          oasSlots.set(sub, { handler: def.handler, opts: def.opts || {} })
+          slotted.slots.set(sub, { handler: def.handler, opts: def.opts || {} })
         }
       }
       activeNamespaces.set(key, { moduleId, offs, routes: defs.map((d) => normSubpath(d.path || d.subpath)) })

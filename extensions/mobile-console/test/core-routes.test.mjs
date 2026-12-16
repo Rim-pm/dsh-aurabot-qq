@@ -37,6 +37,7 @@ function makeEnv(t, overrides = {}) {
 
   let busy = Boolean(overrides.busy)
   const routes = new Map()
+  const listeners = new Map()
   const now = new Date()
   const modsMap = {
     mood: { state: () => ({ value: 75, label: '开心', reason: '聊天开心', emotionTop: { name: 'joy', val: 0.9 }, history: [1, 2], emotions: { a: 1 } }), label: () => '开心' },
@@ -57,6 +58,7 @@ function makeEnv(t, overrides = {}) {
       }),
     },
     'douyin-save': { stats: async () => ({ todaySaved: 4, queue: 1, queueAt: 12345 }) },
+    ...(overrides.mods || {}),
   }
 
   const fakeBackupLib = overrides.backupLib || {
@@ -81,7 +83,12 @@ function makeEnv(t, overrides = {}) {
     log: { info() {}, warn() {}, error() {}, debug() {} },
     use: (id) => modsMap[id] || null,
     has: (id) => Boolean(modsMap[id]),
-    on: () => () => {},
+    on: (ev, fn) => {
+      const list = listeners.get(ev) || []
+      list.push(fn)
+      listeners.set(ev, list)
+      return () => {}
+    },
     onDispose: () => () => {},
     route: (path, handler, options) => { routes.set(path, { handler, options }); return () => routes.delete(path) },
     core: {
@@ -113,15 +120,22 @@ function makeEnv(t, overrides = {}) {
   }
 
   const exports = mod.setup(api, { startedAt: 123456789, dataRoot: dir, modulesDataRoot: join(dir, 'modules-data'), backupLib: fakeBackupLib })
-  const call = (path, { method = 'GET', body, url } = {}) => routes.get(path).handler({
+  const call = (path, { method = 'GET', body, url, auth = 'Bearer tok' } = {}) => routes.get(path).handler({
     method,
     url: url || path,
-    headers: { authorization: 'Bearer tok', ...(method === 'POST' ? { 'content-type': 'application/json' } : {}) },
+    headers: {
+      ...(auth ? { authorization: auth } : {}),
+      ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+    },
     socket: { remoteAddress: '198.51.100.2' },
     body,
   }, { setHeader() {}, end() {} })
 
-  return { call, getCfg: () => cfg, setBusy: (v) => { busy = v }, exports }
+  const emit = (ev, ...args) => {
+    for (const fn of listeners.get(ev) || []) fn(...args)
+  }
+
+  return { call, getCfg: () => cfg, setBusy: (v) => { busy = v }, exports, modsMap, emit }
 }
 
 test('核心只读与聚合接口：字段完整且不泄敏感信息', async (t) => {
@@ -196,4 +210,81 @@ test('写接口：/send 返回稳定 status，/persona/use 校验忙碌态，/ba
   await new Promise((r) => setTimeout(r, 20))
   const sys = await call('/system')
   assert.equal(sys.backup.running, false)
+})
+
+test('muse-notify 休眠占位槽位、/overview 轻量摘要与 status().modules.museNotify', async (t) => {
+  const sampleSummary = {
+    available: true,
+    online: true,
+    sseConnected: true,
+    cycleDate: '2026-12-16',
+    pendingCount: 0,
+    snoozedCount: 1,
+    activeControlCount: 1,
+    nextSnoozeUntil: '2026-12-16T23:00:00+08:00',
+    uncheckedGames: ['绝区零'],
+    activeAlert: null,
+    updatedAt: 1700000000000,
+  }
+  let summaryMode = 'ok'
+  const env = makeEnv(t, {
+    mods: {
+      'muse-notify': {
+        getMobileSummary: async () => {
+          if (summaryMode === 'throw') throw new Error('boom')
+          if (summaryMode === 'undef') return undefined
+          return sampleSummary
+        },
+      },
+    },
+  })
+
+  // 未加载时：/overview 正常附带或省略，status().modules.museNotify 反映真实存在状态
+  assert.equal(env.exports.status().modules.museNotify, true)
+  const ovWith = await env.call('/overview')
+  assert.deepEqual(ovWith.museNotify, sampleSummary)
+
+  summaryMode = 'undef'
+  const ovUndef = await env.call('/overview')
+  assert.equal('museNotify' in ovUndef, false)
+
+  summaryMode = 'throw'
+  const ovThrow = await env.call('/overview')
+  assert.equal('museNotify' in ovThrow, false)
+
+  delete env.modsMap['muse-notify']
+  assert.equal(env.exports.status().modules.museNotify, false)
+
+  // 休眠占位槽位：无 Bearer 回 401；有 Bearer 回 moduleOff 默认态
+  const unauthOv = await env.call('/muse-notify/overview', { auth: '' })
+  assert.equal(unauthOv.code, 401)
+  const dormOv = await env.call('/muse-notify/overview')
+  assert.equal(dormOv.ok, true)
+  assert.equal(dormOv.moduleOff, true)
+  assert.equal(dormOv.online, false)
+  assert.equal(dormOv.cycleDate, null)
+  assert.deepEqual(dormOv.controls, [])
+
+  const dormRem = await env.call('/muse-notify/reminders')
+  assert.equal(dormRem.ok, false)
+  assert.equal(dormRem.moduleOff, true)
+
+  const dormCtrl = await env.call('/muse-notify/control', { method: 'POST', body: { action: 'resume' } })
+  assert.equal(dormCtrl.ok, false)
+  assert.equal(dormCtrl.moduleOff, true)
+
+  // 注册实时槽位并由 module/stop 清理回休眠态
+  env.exports.registerNamespace('muse-notify', [
+    { path: '/overview', opts: { max: 60 }, handler: async () => ({ ok: true, moduleOff: false, online: true }) },
+    { path: '/reminders', opts: { max: 60 }, handler: async () => ({ ok: true, items: [] }) },
+    { path: '/control', opts: { write: true, json: true, max: 30 }, handler: async () => ({ ok: true, action: 'resume' }) },
+  ], { moduleId: 'muse-notify' })
+
+  assert.equal((await env.call('/muse-notify/overview')).moduleOff, false)
+  assert.equal((await env.call('/muse-notify/control', { method: 'GET' })).code, 400)
+  assert.equal((await env.call('/muse-notify/control', { method: 'POST', body: {} })).action, 'resume')
+
+  env.emit('module/stop', 'muse-notify')
+  assert.equal((await env.call('/muse-notify/overview')).moduleOff, true)
+  assert.equal((await env.call('/muse-notify/control', { method: 'POST', body: {} })).moduleOff, true)
 })

@@ -61,6 +61,7 @@ before(async () => {
   }))
   installExt('mobile-console', dataDir)
   installExt('oas-notify', dataDir)
+  installExt('muse-notify', dataDir)
 
   const { createFakeDsh } = await import('../../../test/helpers/fake-dsh.js')
   const { savePainting } = await import('../../../src/features/paintings.js')
@@ -368,6 +369,199 @@ test('备份管理与受控下载端到端：仅配置打包、默认禁下载 4
   assert.equal(rawBuf.subarray(0, 4).toString('hex'), '504b0304')
 })
 
+test('Muse 提醒反向挂载、/overview 摘要、控制幂等、热重装与停用降级', async (t) => {
+  const { shanghaiCycleDate } = await import('../../muse-notify/lib/format.mjs')
+  const todayCycle = shanghaiCycleDate()
+
+  for (const p of ['/muse-notify/overview', '/muse-notify/reminders']) {
+    const noAuth = await fake.call(BASE + p, null, {}, '203.0.113.7')
+    assert.equal(noAuth.json().code, 401)
+  }
+  const noAuthCtrl = await fake.call(BASE + '/muse-notify/control', { action: 'resume' }, { 'content-type': 'application/json' }, '203.0.113.7', 'POST')
+  assert.equal(noAuthCtrl.json().code, 401)
+
+  const controls = []
+  const controlCalls = []
+  const reminders = [{
+    reminderId: 'rem_mc_e2e_1',
+    seq: 1,
+    trigger: 'muse_notify',
+    state: 'pending',
+    scope: 'type:game_unchecked',
+    cycleDate: todayCycle,
+    type: 'game_unchecked',
+    title: '游戏每日还没打卡',
+    body: '阴阳师、绝区零 今天还没打卡。',
+    data: { date: todayCycle, unchecked_games: ['阴阳师', '绝区零'] },
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    deliveredAt: null,
+  }]
+
+  const srv = createServer((req, res) => {
+    const u = new URL(req.url || '/', 'http://127.0.0.1')
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      const body = raw ? JSON.parse(raw) : {}
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (u.pathname === '/health') {
+        res.end(JSON.stringify({
+          ok: true,
+          cycleDate: todayCycle,
+          pendingCount: reminders.filter((r) => r.state === 'pending').length,
+          activeSnoozeCount: controls.filter((c) => c.status === 'snoozed').length,
+          activeControlCount: controls.length,
+          sseClients: 1,
+          uptimeSec: 120,
+        }))
+        return
+      }
+      if (u.pathname === '/v1/controls') {
+        res.end(JSON.stringify({ ok: true, cycleDate: todayCycle, controls }))
+        return
+      }
+      if (u.pathname === '/v1/reminders/pending') {
+        res.end(JSON.stringify({ ok: true, cycleDate: todayCycle, reminders: reminders.filter((r) => r.state === 'pending') }))
+        return
+      }
+      if (u.pathname === '/v1/reminders') {
+        res.end(JSON.stringify({ ok: true, reminders }))
+        return
+      }
+      if (u.pathname === '/v1/control' && req.method === 'POST') {
+        const scope = body.scope || 'type:game_unchecked'
+        const ctrl = {
+          scope,
+          cycleDate: todayCycle,
+          status: body.action === 'mute_today' ? 'muted' : body.action === 'complete' ? 'completed' : body.action === 'snooze' ? 'snoozed' : 'idle',
+          snoozeUntil: body.action === 'snooze' ? new Date(Date.now() + 1800_000).toISOString() : null,
+        }
+        controlCalls.push({ path: u.pathname, body, ctrl })
+        const idx = controls.findIndex((c) => c.scope === scope)
+        if (idx >= 0) controls[idx] = ctrl
+        else controls.push(ctrl)
+        res.end(JSON.stringify({ ok: true, control: ctrl, cancelledReminderIds: [] }))
+        return
+      }
+      if (u.pathname === '/v1/events/stream') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, seq: 1, cycleDate: todayCycle })}\n\n`)
+        return
+      }
+      res.statusCode = 404
+      res.end(JSON.stringify({ ok: false }))
+    })
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+  const { port } = srv.address()
+
+  api.setConfig({
+    ...api.getConfig(),
+    ext: {
+      ...(api.getConfig().ext || {}),
+      'muse-notify': {
+        ...(api.getConfig().ext?.['muse-notify'] || {}),
+        baseUrl: `http://127.0.0.1:${port}`,
+      },
+    },
+  })
+
+  const ov1 = (await fake.call(BASE + '/muse-notify/overview', null, { host: 'evil.example', ...auth() }, '203.0.113.7')).json()
+  assert.equal(ov1.ok, true)
+  assert.equal(ov1.moduleOff, false)
+  assert.equal(ov1.online, true)
+  assert.equal(ov1.cycleDate, todayCycle)
+  assert.equal(ov1.pendingReminders.length, 1)
+  assert.equal(ov1.settingsSummary.targetLabel, '主人私聊')
+  assert.doesNotMatch(JSON.stringify(ov1), new RegExp(`${OWNER}|:${port}`))
+
+  const rems = (await fake.call(BASE + '/muse-notify/reminders?state=pending&limit=10', null, auth(), '203.0.113.7')).json()
+  assert.equal(rems.ok, true)
+  assert.equal(rems.items.length, 1)
+
+  const rootOv1 = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(rootOv1.museNotify.available, true)
+  assert.equal(rootOv1.museNotify.online, true)
+  assert.deepEqual(rootOv1.museNotify.uncheckedGames, ['阴阳师', '绝区零'])
+  assert.equal(rootOv1.museNotify.activeAlert.kind, 'pending')
+
+  const jsonHeaders = { ...auth(), 'content-type': 'application/json' }
+  const ctrl1 = (await fake.call(BASE + '/muse-notify/control', {
+    action: 'mute_today',
+    game: '阴阳师',
+    reminderId: 'rem_mc_e2e_1',
+    requestId: 'mc-e2e-1',
+  }, jsonHeaders, '203.0.113.7', 'POST')).json()
+  assert.equal(ctrl1.ok, true)
+  assert.equal(ctrl1.idempotentReplay, false)
+  assert.equal(controlCalls.at(-1).body.scope, 'game:阴阳师')
+
+  const ctrlReplay = (await fake.call(BASE + '/muse-notify/control', {
+    action: 'mute_today',
+    game: '阴阳师',
+    reminderId: 'rem_mc_e2e_1',
+    requestId: 'mc-e2e-1',
+  }, jsonHeaders, '203.0.113.7', 'POST')).json()
+  assert.equal(ctrlReplay.ok, true)
+  assert.equal(ctrlReplay.idempotentReplay, true)
+  assert.equal(controlCalls.length, 1)
+
+  const ctrlDiff = (await fake.call(BASE + '/muse-notify/control', {
+    action: 'mute_today',
+    game: '绝区零',
+    reminderId: 'rem_mc_e2e_1',
+    requestId: 'mc-e2e-1',
+  }, jsonHeaders, '203.0.113.7', 'POST')).json()
+  assert.equal(ctrlDiff.code, 400)
+
+  const rootOv2 = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.deepEqual(rootOv2.museNotify.uncheckedGames, ['绝区零'])
+  assert.equal(rootOv2.museNotify.activeControlCount, 1)
+
+  // 停用 muse-notify：先验 Bearer，再回 moduleOff:true（绝非 403），且 /overview 省略 museNotify
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'muse-notify': { enabled: false } },
+  })
+  await api.modules.sync()
+
+  const noAuthOff = await fake.call(BASE + '/muse-notify/overview', null, {}, '203.0.113.7')
+  assert.equal(noAuthOff.json().code, 401)
+
+  const offOv = await fake.call(BASE + '/muse-notify/overview', null, auth(), '203.0.113.7')
+  assert.equal(offOv.status, 200)
+  assert.equal(offOv.json().ok, true)
+  assert.equal(offOv.json().moduleOff, true)
+
+  const offRems = await fake.call(BASE + '/muse-notify/reminders', null, auth(), '203.0.113.7')
+  assert.equal(offRems.status, 200)
+  assert.equal(offRems.json().ok, false)
+  assert.equal(offRems.json().moduleOff, true)
+
+  const offCtrl = await fake.call(BASE + '/muse-notify/control', { action: 'resume' }, jsonHeaders, '203.0.113.7', 'POST')
+  assert.equal(offCtrl.status, 200)
+  assert.equal(offCtrl.json().ok, false)
+  assert.equal(offCtrl.json().moduleOff, true)
+
+  const rootOvOff = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal('museNotify' in rootOvOff, false)
+
+  // 重新启用 muse-notify（热重装补挂）
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'muse-notify': { enabled: true } },
+  })
+  await api.modules.sync()
+
+  const ovRe = (await fake.call(BASE + '/muse-notify/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(ovRe.ok, true)
+  assert.equal(ovRe.moduleOff, false)
+  assert.equal(ovRe.online, true)
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -428,4 +622,10 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blockedBackups.status, 403)
   const blockedDownload = await fake.call(BASE + '/backup/download?name=aurabot-config-20261215-0000.zip', null, auth(), '203.0.113.7')
   assert.equal(blockedDownload.status, 403)
+  const blockedMuseOv = await fake.call(BASE + '/muse-notify/overview', null, auth(), '203.0.113.7')
+  assert.equal(blockedMuseOv.status, 403)
+  const blockedMuseRems = await fake.call(BASE + '/muse-notify/reminders', null, auth(), '203.0.113.7')
+  assert.equal(blockedMuseRems.status, 403)
+  const blockedMuseCtrl = await fake.call(BASE + '/muse-notify/control', { action: 'resume' }, { ...auth(), 'content-type': 'application/json' }, '203.0.113.7', 'POST')
+  assert.equal(blockedMuseCtrl.status, 403)
 })
