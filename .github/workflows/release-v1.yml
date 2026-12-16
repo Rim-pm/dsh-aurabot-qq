@@ -1,0 +1,39 @@
+name: Release AuraBot V1
+on:
+  push:
+    branches: [main]
+    paths: [package.json, .github/workflows/release-v1.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: framework-v1-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package the stable V1 branch for rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^1\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "v$version" >/dev/null 2>&1; then exit 0; fi
+          node --test test/update*.test.js
+          file="aurabot-$version.tgz"
+          git archive --format=tar.gz --prefix=package/ -o "$file" HEAD \
+            package.json src client models personas assets cordis.patch.yml README.md README_EN.md docs LICENSE CHANGELOG.md
+          printf '{"version":"%s","bytes":%s,"sha256":"%s"}\n' "$version" "$(stat -c %s "$file")" "$(sha256sum "$file" | cut -d ' ' -f1)" > "aurabot-$version.json"
+          gh release create "v$version" "$file" "aurabot-$version.json" --target "$GITHUB_SHA" \
+            --title "AuraBot V1 $version" --latest=false --generate-notes

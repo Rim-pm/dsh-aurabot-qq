@@ -8,11 +8,11 @@ A persona, a mood, and a memory of her own. She chats, sees images, sends voice 
 
 **English** · [简体中文](README.md)
 
-[![release](https://img.shields.io/github/v/release/aureth-labs/dsh-aurabot-qq?include_prereleases&label=release&color=4a7dff)](https://github.com/aureth-labs/dsh-aurabot-qq/releases)
-[![license](https://img.shields.io/github/license/aureth-labs/dsh-aurabot-qq?color=3fb950)](LICENSE)
+[![release](https://img.shields.io/github/v/release/aureth-labs/dsh-aurabot?include_prereleases&label=release&color=4a7dff)](https://github.com/aureth-labs/dsh-aurabot/releases)
+[![license](https://img.shields.io/github/license/aureth-labs/dsh-aurabot?color=3fb950)](LICENSE)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-6a5acd)](https://github.com/deepseek-ai/deepseek-harness)
 [![QQ](https://img.shields.io/badge/QQ-SnowLuma%20%2F%20OneBot%20v11-12b7f5)](https://github.com/SnowLuma/SnowLuma)
-[![stars](https://img.shields.io/github/stars/aureth-labs/dsh-aurabot-qq?color=f5b301)](https://github.com/aureth-labs/dsh-aurabot-qq/stargazers)
+[![stars](https://img.shields.io/github/stars/aureth-labs/dsh-aurabot?color=f5b301)](https://github.com/aureth-labs/dsh-aurabot/stargazers)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](#-contributing)
 
 </div>
@@ -64,18 +64,18 @@ QQ ⇄ SnowLuma (OneBot v11; or your existing bot) ⇄ Aurabot plugin ⇄ DSH se
 
 **Requirements:** a machine that runs DeepSeek Harness (Windows is easiest), a spare QQ account for the bot, and a QQ gateway (SnowLuma on Windows; any OneBot v11 implementation on Linux/Docker).
 
-### 1. Install the plugin
+### 1. Install V1 from the main branch
 
 **Windows desktop:**
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add github:aureth-labs/dsh-aurabot-qq
+& "$env:LOCALAPPDATA\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd" plugin --profile desktop add https://gh-proxy.com/https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/main.tar.gz
 ```
 
-**Linux / Docker** (replace `<profile>` with yours; run inside the container if applicable):
+**Linux / Docker** (replace `web` with your profile name; run inside the container if applicable):
 
 ```bash
-dsh plugin --profile <profile> add github:aureth-labs/dsh-aurabot-qq
+dsh plugin --profile web add https://gh-proxy.com/https://github.com/aureth-labs/dsh-aurabot/archive/refs/heads/main.tar.gz
 ```
 
 Restart DSH; **Aurabot** appears in the sidebar under *Automation*.
@@ -92,7 +92,9 @@ Restart DSH; **Aurabot** appears in the sidebar under *Automation*.
 
 ### 3. Upgrade
 
-Re-run the install command and restart DSH — settings, persona and memory are preserved. Enable *subscribe to unstable versions* in the panel for beta/rc update notices.
+V1 receives essential bug fixes only. V2 previews appear on the Overview page without opening a dialog. Select the version title or update button to review the preview and rollback options. Only stable V2 releases starting with **2.0.1** open the upgrade dialog automatically.
+
+**Some data will be lost during migration.** Back up V1 before confirming. Review the second warning and hold the red button for 5 seconds to start the download from the same GitHub mirror. AuraBot reloads automatically after installation. Choose **Back up and migrate** in V2. Check the selected persona, QQ bot, memories and impressions. Short-term state and diaries are excluded.
 
 ## 🧩 Module system
 
@@ -168,14 +170,14 @@ Edit the persona section by section in the panel (effective next turn); features
 <details>
 <summary><b>Install fails / errors?</b></summary>
 
-Bring the error and version from the panel’s *Logs* page to the QQ group (QR below), or open a [GitHub issue](https://github.com/aureth-labs/dsh-aurabot-qq/issues).
+Bring the error and version from the panel’s *Logs* page to the QQ group (QR below), or open a [GitHub issue](https://github.com/aureth-labs/dsh-aurabot/issues).
 </details>
 
 ## 🧑‍💻 Development
 
 ```bash
-git clone https://github.com/aureth-labs/dsh-aurabot-qq.git
-cd dsh-aurabot-qq
+git clone --branch main https://github.com/aureth-labs/dsh-aurabot.git
+cd dsh-aurabot
 npm test        # unit tests + end-to-end tests with a fake DSH host and a mock OneBot
 ```
 
@@ -201,8 +203,8 @@ Requires Node.js ≥ 22.13.0.
 
 Issues and PRs are welcome!
 
-- **Bug / feature request**: [open an issue](https://github.com/aureth-labs/dsh-aurabot-qq/issues) (please search first)
-- **Code**: [fork → PR](https://github.com/aureth-labs/dsh-aurabot-qq/pulls); include regression tests for fixes; modules belong in the [module repo](https://github.com/aureth-labs/dsh-aurabot-qq-mods)
+- **Bug / feature request**: [open an issue](https://github.com/aureth-labs/dsh-aurabot/issues) (please search first)
+- **Code**: [fork → PR](https://github.com/aureth-labs/dsh-aurabot/pulls); include regression tests for fixes; modules belong in the [module repo](https://github.com/aureth-labs/dsh-aurabot-qq-mods)
 - **Modules**: start with the [tutorial](docs/MODULE-TUTORIAL.md)
 - Contributors are credited in the changelog and PR history 💙
 
@@ -216,10 +218,10 @@ QQ group (install help, usage, ideas — please include the error from the panel
 
 ## 📈 Star history
 
-<a href="https://www.star-history.com/?repos=aureth-labs%2Fdsh-aurabot-qq&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=aureth-labs%2Fdsh-aurabot&type=date&legend=top-left">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot-qq&type=date&theme=dark&legend=top-left" />
-    <img alt="Star history" src="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot-qq&type=date&legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot&type=date&theme=dark&legend=top-left" />
+    <img alt="Star history" src="https://api.star-history.com/svg?repos=aureth-labs/dsh-aurabot&type=date&legend=top-left" />
   </picture>
 </a>
 
