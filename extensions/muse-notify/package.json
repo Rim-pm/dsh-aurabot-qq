@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-muse-notify",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 的 Muse 提醒扩展：通过本机回环 SSE 消费提醒并以琳口吻推送，支持自然语言推迟、静音、完成与恢复控制",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test index.test.mjs test/*.test.mjs",
+    "install:module": "node scripts/install.mjs"
+  }
+}
