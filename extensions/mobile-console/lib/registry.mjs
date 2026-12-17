@@ -32,6 +32,18 @@ const MUSE_SLOTS = [
   { subpath: '/control', opts: { write: true, json: true, max: 30, bucket: 'muse-notify:control' } },
 ]
 
+const DOUYIN_ID = 'douyin-save'
+const DOUYIN_SLOTS = [
+  { subpath: '/overview', opts: { max: 60, bucket: 'douyin:overview' } },
+  { subpath: '/drafts', opts: { max: 60, bucket: 'douyin:drafts' } },
+  { subpath: '/drafts/detail', opts: { max: 60, bucket: 'douyin:detail' } },
+  { subpath: '/drafts/create', opts: { write: true, json: true, max: 15, bucket: 'douyin:create' } },
+  { subpath: '/drafts/file', opts: { binary: true, max: 120, bucket: 'douyin:file', rateMessage: '下载太频繁，请稍后再试' } },
+  { subpath: '/drafts/action', opts: { write: true, json: true, max: 20, bucket: 'douyin:action' } },
+  { subpath: '/drafts/delete', opts: { write: true, json: true, max: 30, bucket: 'douyin:delete' } },
+  { subpath: '/drafts/prune', opts: { write: true, json: true, max: 6, bucket: 'douyin:prune' } },
+]
+
 export function oasOverviewDefaults(config = {}) {
   const ext = config.ext?.[OAS_ID] || {}
   const mode = ['paused', 'off'].includes(ext.mainMode) ? ext.mainMode : 'on'
@@ -127,9 +139,28 @@ export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
     }
   }
 
+  const douyinOffResponse = (subpath, _req, res) => {
+    const { enabled, installed } = moduleState(DOUYIN_ID)
+    const reason = '抖音 / B 站转存模块' + (!enabled ? '没加载' : installed ? '没在运行' : '没装')
+    if (subpath === '/drafts/file') {
+      return kit.send(res, 503, { ok: false, moduleOff: true, message: reason })
+    }
+    if (subpath !== '/overview') return { ok: false, moduleOff: true, message: reason }
+    return {
+      ok: true,
+      moduleOff: true,
+      reason,
+      capabilities: null,
+      storage: null,
+      todaySaved: null,
+      updatedAt: Date.now(),
+    }
+  }
+
   const slottedNamespaces = new Map([
     ['oas', { slots: new Map(), defs: OAS_SLOTS, offResponse: oasOffResponse }],
     ['muse-notify', { slots: new Map(), defs: MUSE_SLOTS, offResponse: museOffResponse }],
+    ['douyin', { slots: new Map(), defs: DOUYIN_SLOTS, offResponse: douyinOffResponse }],
   ])
 
   // 预先注册精确槽位（模块路由器是精确匹配，提前占位才能在停用时返回带鉴权的 moduleOff 休眠态）。
@@ -138,14 +169,14 @@ export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
       group.slots.set(slot.subpath, null)
       kit.open(`/${ns}${slot.subpath}`, async (req, res) => {
         const live = group.slots.get(slot.subpath)
-        if (!live) return group.offResponse(slot.subpath)
+        if (!live) return group.offResponse(slot.subpath, req, res)
         const guarded = kit.guard(live.handler, {
           ...slot.opts,
           ...(live.opts || {}),
           bucket: live.opts?.bucket || `${ns}:${slot.subpath}`,
         })
         return guarded(req, res)
-      }, {}) // 鉴权在 kit.open 统一先过，写参数与限流由实时槽位或透传处理
+      }, slot.opts?.binary ? { binary: true } : {}) // 鉴权在 kit.open 统一先过（binary 槽位透传 binary:true 以回真 401），写参数与限流由实时槽位或透传处理
     }
   }
 

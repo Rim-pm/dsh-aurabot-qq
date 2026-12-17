@@ -131,11 +131,26 @@ function makeEnv(t, overrides = {}) {
     body,
   }, { setHeader() {}, end() {} })
 
+  const callWithRes = async (path, { method = 'GET', body, url, auth = 'Bearer tok' } = {}) => {
+    const res = { statusCode: 200, headers: {}, type: '', body: undefined, setHeader(k, v) { this.headers[k.toLowerCase()] = v }, end(b) { this.body = b } }
+    const ret = await routes.get(path).handler({
+      method,
+      url: url || path,
+      headers: {
+        ...(auth ? { authorization: auth } : {}),
+        ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+      },
+      socket: { remoteAddress: '198.51.100.2' },
+      body,
+    }, res)
+    return { ret, res }
+  }
+
   const emit = (ev, ...args) => {
     for (const fn of listeners.get(ev) || []) fn(...args)
   }
 
-  return { call, getCfg: () => cfg, setBusy: (v) => { busy = v }, exports, modsMap, emit }
+  return { call, callWithRes, getCfg: () => cfg, setBusy: (v) => { busy = v }, exports, modsMap, emit }
 }
 
 test('核心只读与聚合接口：字段完整且不泄敏感信息', async (t) => {
@@ -287,4 +302,98 @@ test('muse-notify 休眠占位槽位、/overview 轻量摘要与 status().module
   env.emit('module/stop', 'muse-notify')
   assert.equal((await env.call('/muse-notify/overview')).moduleOff, true)
   assert.equal((await env.call('/muse-notify/control', { method: 'POST', body: {} })).moduleOff, true)
+})
+
+test('douyin 休眠占位槽位（含 /drafts/file 真实 401/503）、/overview douyinBox 与 status().modules.douyinSave', async (t) => {
+  const sampleBox = {
+    enabled: true,
+    activeCount: 1,
+    readyCount: 3,
+    failedCount: 0,
+    usedBytes: 20480,
+    maxBytes: 1024 * 1024 * 1024,
+    todaySaved: 2,
+  }
+  let boxMode = 'ok'
+  const env = makeEnv(t, {
+    mods: {
+      'douyin-save': {
+        getMobileSummary: async () => {
+          if (boxMode === 'throw') throw new Error('boom')
+          if (boxMode === 'undef') return undefined
+          return sampleBox
+        },
+      },
+    },
+  })
+
+  // 已加载时：/overview 附带 douyinBox，status().modules.douyinSave 为 true
+  assert.equal(env.exports.status().modules.douyinSave, true)
+  const ovWith = await env.call('/overview')
+  assert.deepEqual(ovWith.douyinBox, sampleBox)
+
+  boxMode = 'undef'
+  assert.equal('douyinBox' in (await env.call('/overview')), false)
+  boxMode = 'throw'
+  assert.equal('douyinBox' in (await env.call('/overview')), false)
+
+  // 未加载 / 停用时：status().modules.douyinSave 为 false，/overview 省略 douyinBox
+  delete env.modsMap['douyin-save']
+  assert.equal(env.exports.status().modules.douyinSave, false)
+  assert.equal('douyinBox' in (await env.call('/overview')), false)
+
+  // 休眠占位槽位：未鉴权 JSON 回 code:401，/drafts/file 回真实 HTTP 401
+  const unauthOv = await env.call('/douyin/overview', { auth: '' })
+  assert.equal(unauthOv.code, 401)
+  const unauthFile = await env.callWithRes('/douyin/drafts/file', { auth: '' })
+  assert.equal(unauthFile.res.statusCode, 401)
+
+  // 已鉴权休眠态：/overview 回 moduleOff:true + null 字段；其余 JSON 回 ok:false + moduleOff:true；/drafts/file 回真实 HTTP 503
+  const dormOv = await env.call('/douyin/overview')
+  assert.equal(dormOv.ok, true)
+  assert.equal(dormOv.moduleOff, true)
+  assert.equal(dormOv.capabilities, null)
+  assert.equal(dormOv.storage, null)
+  assert.equal(dormOv.todaySaved, null)
+
+  for (const [p, method, body] of [
+    ['/douyin/drafts', 'GET'],
+    ['/douyin/drafts/detail', 'GET'],
+    ['/douyin/drafts/create', 'POST', { text: 'x' }],
+    ['/douyin/drafts/action', 'POST', { id: 'abcdef', action: 'pin' }],
+    ['/douyin/drafts/delete', 'POST', { id: 'abcdef' }],
+    ['/douyin/drafts/prune', 'POST', { mode: 'expired' }],
+  ]) {
+    const r = await env.call(p, { method, body })
+    assert.equal(r.ok, false, `${p} 停用应返回 ok:false`)
+    assert.equal(r.moduleOff, true, `${p} 停用应返回 moduleOff:true`)
+  }
+
+  const dormFile = await env.callWithRes('/douyin/drafts/file', { url: '/douyin/drafts/file?id=abcdef&asset=video' })
+  assert.equal(dormFile.res.statusCode, 503)
+  assert.equal(dormFile.res.body.ok, false)
+  assert.equal(dormFile.res.body.moduleOff, true)
+
+  // 注册实时槽位，再通过 module/stop 清理回休眠态
+  env.exports.registerNamespace('douyin', [
+    { path: '/overview', opts: { max: 60 }, handler: async () => ({ ok: true, moduleOff: false, todaySaved: 2 }) },
+    { path: '/drafts', opts: { max: 60 }, handler: async () => ({ ok: true, total: 0, items: [] }) },
+    { path: '/drafts/detail', opts: { max: 60 }, handler: async () => ({ ok: false, code: 404 }) },
+    { path: '/drafts/create', opts: { write: true, json: true, max: 15 }, handler: async () => ({ ok: true, reused: false }) },
+    {
+      path: '/drafts/file',
+      opts: { binary: true, max: 120 },
+      handler: async (_req, res) => { res.statusCode = 200; res.end('DATA'); return undefined },
+    },
+    { path: '/drafts/action', opts: { write: true, json: true, max: 20 }, handler: async () => ({ ok: true, queued: false }) },
+    { path: '/drafts/delete', opts: { write: true, json: true, max: 30 }, handler: async () => ({ ok: true, removedIds: [] }) },
+    { path: '/drafts/prune', opts: { write: true, json: true, max: 6 }, handler: async () => ({ ok: true, removedCount: 0 }) },
+  ], { moduleId: 'douyin-save' })
+
+  assert.equal((await env.call('/douyin/overview')).moduleOff, false)
+  assert.equal((await env.callWithRes('/douyin/drafts/file')).res.statusCode, 200)
+
+  env.emit('module/stop', 'douyin-save')
+  assert.equal((await env.call('/douyin/overview')).moduleOff, true)
+  assert.equal((await env.callWithRes('/douyin/drafts/file')).res.statusCode, 503)
 })

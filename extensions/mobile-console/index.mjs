@@ -164,6 +164,7 @@ export default {
           littleNotes: Boolean(api.has?.('little-notes')),
           oasNotify: Boolean(api.has?.('oas-notify')),
           museNotify: Boolean(api.has?.('muse-notify')),
+          douyinSave: Boolean(api.has?.('douyin-save')),
           network: networkCtrl.isConfigured(),
           magpie: magpieCtrl.isConfigured(),
           usage: true,

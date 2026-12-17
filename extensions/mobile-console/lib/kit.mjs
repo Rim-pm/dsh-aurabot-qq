@@ -87,8 +87,11 @@ function tokenEquals(a, b) {
 
 function bearerTokenOf(req) {
   const raw = String(req?.headers?.authorization || '').trim()
-  const m = /^bearer\s+(.+)$/i.exec(raw)
-  return m ? m[1].trim() : ''
+  if (raw) {
+    const m = /^bearer\s+(.+)$/i.exec(raw)
+    return m ? m[1].trim() : ''
+  }
+  return String(req?.headers?.['x-aurabot-token'] || '').trim()
 }
 
 export function createMobileKit({ api, settings, getConfig }) {

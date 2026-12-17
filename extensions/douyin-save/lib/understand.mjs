@@ -1,9 +1,9 @@
 // 软依赖 video-understand 桥接：B 站优先拉免费字幕，其余走宿主 ASR / 抽帧理解，缺失时不阻塞安装。
 
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { REFERER } from './links.mjs'
-import { grab, mmss } from './media.mjs'
+import { grabAnyToFile, mmss } from './media.mjs'
 
 /** 现取 video-understand 导出（不长期缓存，尊重宿主热重载或开关）。 */
 export function getVideoUnderstand(api) {
@@ -30,9 +30,11 @@ export function understandStatus(api) {
  * 获取视频文字稿：
  * 1) 图集 / 直播 / 主页直接返回可读提示；
  * 2) B 站先免费拉字幕（无需 video-understand）；
- * 3) 其余走软依赖 video-understand：B 站传视频 URL，抖音先带 Referer 落盘临时文件并在 finally 清理。
+ * 3) 其余走软依赖 video-understand：若传入已落盘的 localVideoPath，直接传给
+ *    vu.understand({ path: localVideoPath }) 跳过重复下载与直链过期风险；
+ *    B 站无本地文件传视频 URL，抖音无本地文件带 Referer 流式落盘临时文件并在 finally 清理。
  */
-export async function transcribePost({ api, post, resolver, settings, fetchImpl = fetch } = {}) {
+export async function transcribePost({ api, post, resolver, settings, localVideoPath = '', fetchImpl = fetch } = {}) {
   if (!post) return { ok: false, message: '缺少作品信息' }
   if (post.kind === 'image_album') return { ok: false, message: '这是图集，没有声音可以转' }
   if (post.kind === 'live' || post.kind === 'profile') {
@@ -58,6 +60,16 @@ export async function transcribePost({ api, post, resolver, settings, fetchImpl 
     }
   }
 
+  // 草稿箱已有落盘本地视频时直接本地转写，免去二次下载与 CDN 直链过期问题
+  const localPath = String(localVideoPath || '').trim()
+  if (localPath && existsSync(localPath)) {
+    const r = await vu.understand({ path: localPath }, { preferSubtitle: false, preferAsr: true })
+    const body = String(r?.transcript?.text || r?.visual?.description || '').trim()
+    if (!body) return { ok: false, message: '这个视频里没识别出人声（可能只有 BGM）' }
+    const source = r?.transcript?.text ? (r.transcript.source || 'asr') : 'frames'
+    return { ok: true, body, source, dur: dur || mmss((Number(r?.meta?.durationSec) || 0) * 1000) }
+  }
+
   if (post.platform === 'bilibili') {
     const r = await vu.understand(post.url, { preferSubtitle: true, preferAsr: true })
     const body = String(r?.transcript?.text || r?.visual?.description || '').trim()
@@ -77,24 +89,13 @@ export async function transcribePost({ api, post, resolver, settings, fetchImpl 
   const tmpFile = join(tmpDir, `dy-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp4`)
 
   try {
-    let got = null
-    let lastErr = null
-    for (const u of vUrls) {
-      try {
-        got = await grab(u, {
-          referer: REFERER.douyin,
-          cookie: String(settings?.douyinCookie || ''),
-          timeoutMs: 120000,
-          maxBytes: cap,
-          fetchImpl,
-        })
-        break
-      } catch (error) {
-        lastErr = error
-      }
-    }
-    if (!got) throw lastErr || new Error('视频下载失败')
-    writeFileSync(tmpFile, got.buf)
+    await grabAnyToFile(vUrls, tmpFile, {
+      referer: REFERER.douyin,
+      cookie: String(settings?.douyinCookie || ''),
+      timeoutMs: 120000,
+      maxBytes: cap,
+      fetchImpl,
+    })
 
     const r = await vu.understand({ path: tmpFile }, { preferSubtitle: false, preferAsr: true })
     const body = String(r?.transcript?.text || r?.visual?.description || '').trim()

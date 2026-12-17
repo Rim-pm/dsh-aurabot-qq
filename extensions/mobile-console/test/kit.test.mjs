@@ -104,12 +104,14 @@ test('鉴权：复用 bridge.authorized 或独立 token，未鉴权 JSON 回 cod
   const r2 = await routes.get('/ping').handler(makeReq({ headers: { authorization: 'Bearer bridge-secret' } }), makeRes())
   assert.deepEqual(r2, { ok: true })
 
-  // 3) 配置独立密钥后不再认旧 bridge 密钥
+  // 3) 配置独立密钥后不再认旧 bridge 密钥；同时支持 x-aurabot-token 头
   customToken = 'custom-key-123'
   const r3 = await routes.get('/ping').handler(makeReq({ headers: { authorization: 'Bearer bridge-secret' } }), makeRes())
   assert.equal(r3.code, 401)
   const r4 = await routes.get('/ping').handler(makeReq({ headers: { authorization: 'Bearer custom-key-123' } }), makeRes())
   assert.deepEqual(r4, { ok: true })
+  const r4x = await routes.get('/ping').handler(makeReq({ headers: { 'x-aurabot-token': 'custom-key-123' } }), makeRes())
+  assert.deepEqual(r4x, { ok: true })
 
   // 4) binary 路由触发限流时返回真实 HTTP 429
   kit.open('/bin-limited', async (_req, res) => { res.statusCode = 200; res.end('OK') }, { binary: true, max: 1, bucket: 'bin-test', rateMessage: '下载太频繁' })

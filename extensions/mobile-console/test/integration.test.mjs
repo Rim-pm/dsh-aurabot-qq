@@ -62,6 +62,7 @@ before(async () => {
   installExt('mobile-console', dataDir)
   installExt('oas-notify', dataDir)
   installExt('muse-notify', dataDir)
+  installExt('douyin-save', dataDir)
 
   const { createFakeDsh } = await import('../../../test/helpers/fake-dsh.js')
   const { savePainting } = await import('../../../src/features/paintings.js')
@@ -562,6 +563,65 @@ test('Muse 提醒反向挂载、/overview 摘要、控制幂等、热重装与�
   assert.equal(ovRe.online, true)
 })
 
+test('douyin-save 反向挂载、/overview douyinBox 摘要、/drafts/file 错误码与停用降级', async () => {
+  // 未鉴权：JSON 路由返回 code:401，binary /drafts/file 返回真 HTTP 401
+  const noAuthOv = await fake.call(BASE + '/douyin/overview', null, {}, '203.0.113.7')
+  assert.equal(noAuthOv.json().code, 401)
+  const noAuthFile = await fake.call(BASE + '/douyin/drafts/file?id=abcdef&asset=video', null, {}, '203.0.113.7')
+  assert.equal(noAuthFile.status, 401)
+
+  // 启用时：/douyin/overview 与主 /overview douyinBox 正常，/drafts/file 非法参数回真实 400（支持 x-aurabot-token）
+  const dyOv = (await fake.call(BASE + '/douyin/overview', null, { host: 'evil.example', ...auth() }, '203.0.113.7')).json()
+  assert.equal(dyOv.ok, true)
+  assert.equal(dyOv.moduleOff, false)
+  assert.equal(typeof dyOv.storage.maxBytes, 'number')
+
+  const rootOv = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(rootOv.douyinBox.enabled, true)
+  assert.equal(rootOv.douyinBox.readyCount, 0)
+
+  const badFile = await fake.call(BASE + '/douyin/drafts/file?id=../bad&asset=video', null, { 'x-aurabot-token': token }, '203.0.113.7')
+  assert.equal(badFile.status, 400)
+  assert.equal(badFile.json().code, 400)
+
+  // 停用 douyin-save：/douyin/overview 回 moduleOff:true，/douyin/drafts 回 ok:false+moduleOff，/drafts/file 回真实 HTTP 503，/overview 省略 douyinBox
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'douyin-save': { enabled: false } },
+  })
+  await api.modules.sync()
+
+  const offOv = await fake.call(BASE + '/douyin/overview', null, auth(), '203.0.113.7')
+  assert.equal(offOv.status, 200)
+  assert.equal(offOv.json().ok, true)
+  assert.equal(offOv.json().moduleOff, true)
+  assert.equal(offOv.json().capabilities, null)
+
+  const offList = await fake.call(BASE + '/douyin/drafts', null, auth(), '203.0.113.7')
+  assert.equal(offList.status, 200)
+  assert.equal(offList.json().ok, false)
+  assert.equal(offList.json().moduleOff, true)
+
+  const offFile = await fake.call(BASE + '/douyin/drafts/file?id=abcdef&asset=video', null, auth(), '203.0.113.7')
+  assert.equal(offFile.status, 503)
+  assert.equal(offFile.json().ok, false)
+  assert.equal(offFile.json().moduleOff, true)
+
+  const rootOvOff = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal('douyinBox' in rootOvOff, false)
+
+  // 重新启用 douyin-save：通过 module/start 自动补挂
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'douyin-save': { enabled: true } },
+  })
+  await api.modules.sync()
+
+  const ovRe = (await fake.call(BASE + '/douyin/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(ovRe.ok, true)
+  assert.equal(ovRe.moduleOff, false)
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -628,4 +688,8 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blockedMuseRems.status, 403)
   const blockedMuseCtrl = await fake.call(BASE + '/muse-notify/control', { action: 'resume' }, { ...auth(), 'content-type': 'application/json' }, '203.0.113.7', 'POST')
   assert.equal(blockedMuseCtrl.status, 403)
+  const blockedDouyinOv = await fake.call(BASE + '/douyin/overview', null, auth(), '203.0.113.7')
+  assert.equal(blockedDouyinOv.status, 403)
+  const blockedDouyinFile = await fake.call(BASE + '/douyin/drafts/file?id=abcdef&asset=video', null, auth(), '203.0.113.7')
+  assert.equal(blockedDouyinFile.status, 403)
 })
