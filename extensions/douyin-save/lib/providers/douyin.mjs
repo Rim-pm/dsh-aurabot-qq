@@ -279,13 +279,32 @@ function isRiskPage(html, router) {
 }
 
 async function fetchSharePage(url, { cookie, fetchImpl, timeoutMs }) {
-  const res = await fetchImpl(url, {
-    redirect: 'follow',
-    headers: makeHeaders(cookie, MOBILE_UA),
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  if (!res.ok) throw new Error(`抖音分享页返回 HTTP ${res.status}`)
-  return await res.text()
+  let lastErr = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchImpl(url, {
+        redirect: 'follow',
+        headers: makeHeaders(cookie, MOBILE_UA),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (res.ok) return await res.text()
+      const err = new Error(`抖音分享页返回 HTTP ${res.status}`)
+      if (attempt === 0 && (res.status >= 500 || res.status === 429)) {
+        lastErr = err
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        continue
+      }
+      throw err
+    } catch (err) {
+      if (attempt === 0 && !/抖音分享页返回 HTTP 4\d\d/.test(String(err?.message || ''))) {
+        lastErr = err
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastErr || new Error('抖音分享页请求失败')
 }
 
 /** 解析抖音链接（视频 / 图集 / 直播间 / 主页）。 */

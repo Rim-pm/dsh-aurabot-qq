@@ -140,6 +140,38 @@ function makeBgmDisplayName(title, ext) {
   return `${base}.${ext || 'mp3'}`
 }
 
+function canonicalSourceUrl(post, fallback) {
+  if (post?.platform === 'douyin' && post.contentId) {
+    if (post.kind === 'image_album') return `https://www.douyin.com/note/${post.contentId}`
+    if (post.kind === 'live') return `https://live.douyin.com/${post.contentId}`
+    if (post.kind === 'profile') return `https://www.douyin.com/user/${post.contentId}`
+    return `https://www.douyin.com/video/${post.contentId}`
+  }
+  if (post?.platform === 'bilibili') {
+    if (post.kind === 'live' && post.contentId) return `https://live.bilibili.com/${post.contentId}`
+    if (post.kind === 'profile' && post.contentId) return `https://space.bilibili.com/${post.contentId}`
+    if (post.bvid) {
+      const part = Number(post.partIndex)
+      return part > 1 ? `https://www.bilibili.com/video/${post.bvid}?p=${part}` : `https://www.bilibili.com/video/${post.bvid}`
+    }
+  }
+  const clean = pickLink(post?.url || '') || fallback || ''
+  try {
+    const u = new URL(clean)
+    if (u.hostname.toLowerCase().endsWith('iesdouyin.com')) {
+      u.search = ''
+      return u.href
+    }
+  } catch {}
+  return clean
+}
+
+function mergeRawUrls(existing, nextUrl) {
+  const out = Array.isArray(existing) ? existing.filter((u) => typeof u === 'string' && u) : []
+  if (nextUrl && !out.includes(nextUrl)) out.push(nextUrl)
+  return out.slice(-8)
+}
+
 /** 创建服务端草稿箱控制器。 */
 export function createDraftStore({
   api,
@@ -183,6 +215,7 @@ export function createDraftStore({
   let queueTail = Promise.resolve()
   const cancelledIds = new Set()
   const pendingFlags = new Map() // id -> { transcript, bgm, comments, commentCount }
+  const liveProgress = new Map() // id -> { stage, label, percent, doneBytes?, totalBytes?, doneItems?, totalItems?, updatedAt }
   const idemCache = new Map() // key -> { at, fingerprint, response }
   const inFlightIdem = new Map() // key -> { fingerprint, promise }
 
@@ -209,6 +242,7 @@ export function createDraftStore({
   function removeDraftFromDisk(id) {
     cancelledIds.add(id)
     pendingFlags.delete(id)
+    liveProgress.delete(id)
     try {
       rmSync(draftDirOf(id), { recursive: true, force: true })
     } catch {}
@@ -330,10 +364,12 @@ export function createDraftStore({
 
   function toSummary(d) {
     const sj = d.subjobs || initialSubjobs(d.kind)
+    const prog = ACTIVE_STATUSES.has(d.status) ? liveProgress.get(d.id) : null
     return {
       id: d.id,
       status: d.status,
       ...(d.status === 'failed' && d.error ? { error: d.error } : {}),
+      ...(prog ? { progress: { ...prog } } : {}),
       platform: d.platform,
       kind: d.kind,
       contentId: String(d.contentId || ''),
@@ -540,9 +576,11 @@ export function createDraftStore({
         }
         draft.subjobs.transcript = { state: 'ready', updatedAt: atMs }
       } else {
+        const errMsg = sanitizeDraftError(r.message) || '转写失败'
+        api.log?.warn?.('草稿转写失败：', draftId, errMsg)
         draft.subjobs.transcript = {
           state: 'failed',
-          error: sanitizeDraftError(r.message) || '转写失败',
+          error: errMsg,
           updatedAt: atMs,
         }
       }
@@ -551,9 +589,11 @@ export function createDraftStore({
     } catch (error) {
       if (cancelledIds.has(draftId) || !findById(draftId)) return
       const atMs = nowFn()
+      const errMsg = sanitizeDraftError(error?.message) || '转写失败'
+      api.log?.warn?.('草稿转写异常：', draftId, errMsg)
       draft.subjobs.transcript = {
         state: 'failed',
-        error: sanitizeDraftError(error?.message) || '转写失败',
+        error: errMsg,
         updatedAt: atMs,
       }
       draft.updatedAt = atMs
@@ -613,9 +653,11 @@ export function createDraftStore({
         draft.totalBytes = sumFilesBytes(draft.files)
         draft.subjobs.bgm = { state: 'ready', updatedAt: atMs }
       } else {
+        const errMsg = sanitizeDraftError(r.message) || '原声提取失败'
+        api.log?.warn?.('草稿 BGM 提取失败：', draftId, errMsg)
         draft.subjobs.bgm = {
           state: 'failed',
-          error: sanitizeDraftError(r.message) || '原声提取失败',
+          error: errMsg,
           updatedAt: atMs,
         }
       }
@@ -624,9 +666,11 @@ export function createDraftStore({
     } catch (error) {
       if (cancelledIds.has(draftId) || !findById(draftId)) return
       const atMs = nowFn()
+      const errMsg = sanitizeDraftError(error?.message) || '原声提取失败'
+      api.log?.warn?.('草稿 BGM 提取异常：', draftId, errMsg)
       draft.subjobs.bgm = {
         state: 'failed',
-        error: sanitizeDraftError(error?.message) || '原声提取失败',
+        error: errMsg,
         updatedAt: atMs,
       }
       draft.updatedAt = atMs
@@ -666,6 +710,8 @@ export function createDraftStore({
         }
         draft.subjobs.comments = { state: 'ready', updatedAt: atMs }
       } else {
+        const errMsg = sanitizeDraftError(out.message) || '评论读取失败'
+        api.log?.warn?.('草稿热评读取失败：', draftId, errMsg)
         draft.comments = {
           items: [],
           count: 0,
@@ -674,7 +720,7 @@ export function createDraftStore({
         }
         draft.subjobs.comments = {
           state: 'failed',
-          error: sanitizeDraftError(out.message) || '评论读取失败',
+          error: errMsg,
           updatedAt: atMs,
         }
       }
@@ -683,9 +729,11 @@ export function createDraftStore({
     } catch (error) {
       if (cancelledIds.has(draftId) || !findById(draftId)) return
       const atMs = nowFn()
+      const errMsg = sanitizeDraftError(error?.message) || '评论读取失败'
+      api.log?.warn?.('草稿热评读取异常：', draftId, errMsg)
       draft.subjobs.comments = {
         state: 'failed',
-        error: sanitizeDraftError(error?.message) || '评论读取失败',
+        error: errMsg,
         updatedAt: atMs,
       }
       draft.updatedAt = atMs
@@ -700,6 +748,7 @@ export function createDraftStore({
     draft.status = 'fetching'
     delete draft.error
     draft.updatedAt = nowFn()
+    liveProgress.set(draftId, { stage: 'resolving', label: '解析链接', percent: null, updatedAt: draft.updatedAt })
     saveIndex()
 
     const dir = draftDirOf(draft.id)
@@ -714,7 +763,8 @@ export function createDraftStore({
 
       const q = readQuotas()
       const s = getSettings()
-      const safeSource = pickLink(post.url || '') || pickLink(resolved.expandedUrl || '') || draft.sourceUrl
+      const rawUrls = mergeRawUrls(draft._internal?.rawUrls, draft.sourceUrl)
+      const safeSource = canonicalSourceUrl(post, pickLink(resolved.expandedUrl || '') || draft.sourceUrl)
 
       draft.platform = post.platform === 'bilibili' ? 'bilibili' : 'douyin'
       draft.kind = ['video', 'image_album', 'live', 'profile'].includes(post.kind) ? post.kind : 'video'
@@ -733,6 +783,7 @@ export function createDraftStore({
       draft.profile = post.profile ? sanitizeProfile(post.profile) : null
       draft.notes = Array.isArray(post.notes) ? post.notes.map(String) : []
       draft._internal = {
+        rawUrls,
         aid: String(post.aid || ''),
         bvid: String(post.bvid || ''),
         cid: String(post.cid || ''),
@@ -752,6 +803,9 @@ export function createDraftStore({
         maxImages: q.maxImages,
         maxMB: s.maxMB,
         fetchImpl,
+        onProgress: (p) => {
+          if (!cancelledIds.has(draftId)) liveProgress.set(draftId, p)
+        },
       })
 
       if (cancelledIds.has(draftId) || !findById(draftId)) {
@@ -769,6 +823,7 @@ export function createDraftStore({
       draft.status = 'ready'
       draft.updatedAt = atMs
       draft.expiresAt = draft.pinned ? null : atMs + q.ttlMs
+      liveProgress.delete(draftId)
       saveIndex()
 
       if (draft.kind === 'video' || draft.kind === 'image_album') {
@@ -804,8 +859,11 @@ export function createDraftStore({
       if (cancelledIds.has(draftId) || !findById(draftId)) return
       const atMs = nowFn()
       const q = readQuotas()
+      const errMsg = sanitizeDraftError(error?.message) || '抓取失败'
+      api.log?.warn?.('草稿抓取失败：', draftId, errMsg)
+      liveProgress.delete(draftId)
       draft.status = 'failed'
-      draft.error = sanitizeDraftError(error?.message) || '抓取失败'
+      draft.error = errMsg
       draft.files = {}
       draft.assets = { images: [] }
       draft.coverAsset = ''
@@ -828,6 +886,7 @@ export function createDraftStore({
       if (!['queued', 'fetching', 'ready'].includes(d.status)) continue
       if (isDraftExpired(d, atMs)) continue
       if (d.sourceUrl === link) return d
+      if (Array.isArray(d._internal?.rawUrls) && d._internal.rawUrls.includes(link)) return d
       if (classified && classified.id && classified.targetKind !== 'short') {
         if (d.platform === classified.platform && d.contentId === classified.id) {
           if (classified.platform === 'bilibili' && classified.targetKind === 'video') {
@@ -955,6 +1014,10 @@ export function createDraftStore({
       if (!force) {
         const hit = findReusableDraft(link, atMs)
         if (hit) {
+          hit._internal = {
+            ...(hit._internal || {}),
+            rawUrls: mergeRawUrls(hit._internal?.rawUrls, link),
+          }
           if (hit.status === 'ready') {
             if (withTranscript) triggerSubjobIfNeeded(hit, 'transcript')
             if (withBgm) triggerSubjobIfNeeded(hit, 'bgm')
@@ -1025,9 +1088,11 @@ export function createDraftStore({
         createdAt: atMs,
         updatedAt: atMs,
         expiresAt: atMs + q.ttlMs,
+        _internal: { rawUrls: [link] },
       }
 
       items.unshift(draft)
+      liveProgress.set(id, { stage: 'queued', label: '等待抓取', percent: null, updatedAt: atMs })
       pendingFlags.set(id, {
         transcript: Boolean(withTranscript),
         bgm: Boolean(withBgm),
@@ -1138,6 +1203,7 @@ export function createDraftStore({
         draft.status = 'queued'
         delete draft.error
         draft.updatedAt = atMs
+        liveProgress.set(id, { stage: 'queued', label: '等待重试', percent: null, updatedAt: atMs })
         saveIndex()
         enqueue(() => runCaptureJob(id))
         return { ok: true, queued: true, message: '已重新加入抓取队列', draft: toDetail(draft) }

@@ -431,3 +431,31 @@ test('douyin：expandDouyinPlayUrls 为 line=0 优先补 line=1，无 line 参�
     ['https://cdn.example/video.mp4?line=0'],
   )
 })
+
+test('douyin：fetchSharePage 遇到 502 瞬时错误自动重试 1 次并成功', async () => {
+  resetTtwidCache()
+  const html = makeRouterHtml({
+    'video_(id)/page': {
+      videoInfoRes: {
+        item_list: [{
+          aweme_id: '7321899835906657599',
+          desc: '重试成功',
+          video: { duration: 4000, play_addr: { url_list: ['https://cdn/play/ok.mp4'] } },
+        }],
+      },
+    },
+  })
+  let pageCalls = 0
+  const post = await parseDouyin(classifyLink('https://www.douyin.com/video/7321899835906657599'), {
+    fetchImpl: async (url) => {
+      if (String(url).includes('ttwid.bytedance.com')) {
+        return new Response('{}', { status: 200, headers: { 'set-cookie': 'ttwid=mock-ttwid; Path=/' } })
+      }
+      pageCalls++
+      if (pageCalls === 1) return new Response('bad gateway', { status: 502 })
+      return new Response(html, { status: 200 })
+    },
+  })
+  assert.equal(pageCalls, 2)
+  assert.equal(post.title, '重试成功')
+})

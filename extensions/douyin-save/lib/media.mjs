@@ -334,6 +334,7 @@ export async function grabToFile(url, destFile, {
   stallTimeoutMs = STALL_TIMEOUT_MS,
   maxBytes = 0,
   fetchImpl = fetch,
+  onProgress = null,
 } = {}) {
   const headers = { 'user-agent': UA, referer }
   if (String(cookie || '').trim()) headers.cookie = String(cookie).trim()
@@ -376,10 +377,20 @@ export async function grabToFile(url, destFile, {
       throw new Error(`媒体太大（${(cl / 1024 / 1024).toFixed(1)} MB，超过上限）`)
     }
 
+    const expectedTotal = cl > 0 ? cl : 0
     ws = createWriteStream(partFile, { flags: 'w' })
     ws.on('error', (err) => { wsErr = err })
 
     let total = 0
+    let lastEmitAt = 0
+    const emitBytes = (force = false) => {
+      if (typeof onProgress !== 'function') return
+      const nowMs = Date.now()
+      if (!force && nowMs - lastEmitAt < 250) return
+      lastEmitAt = nowMs
+      try { onProgress({ loaded: total, total: expectedTotal }) } catch {}
+    }
+
     if (res.body && typeof res.body.getReader === 'function') {
       reader = res.body.getReader()
       while (true) {
@@ -395,6 +406,7 @@ export async function grabToFile(url, destFile, {
           throw new Error(`媒体太大（${(total / 1024 / 1024).toFixed(1)} MB，超过上限）`)
         }
         await Promise.race([writeChunkToStream(ws, chunk), abortPromise])
+        emitBytes(false)
       }
     } else {
       resetStall()
@@ -407,6 +419,7 @@ export async function grabToFile(url, destFile, {
       if (total > 0) await Promise.race([writeChunkToStream(ws, buf), abortPromise])
     }
 
+    emitBytes(true)
     if (wsErr) throw wsErr
     await finishWriteStream(ws)
     renameSync(partFile, destFile)
@@ -574,8 +587,13 @@ export async function materializeMedia(api, data, targetDir, settings, {
   runImpl = run,
   detectFfmpegImpl = detectFfmpeg,
   imgLibImpl = imgLib,
+  onProgress = null,
 } = {}) {
   mkdirSync(targetDir, { recursive: true })
+  const emitProgress = (patch) => {
+    if (typeof onProgress !== 'function') return
+    try { onProgress({ ...patch, updatedAt: Date.now() }) } catch {}
+  }
   const title = String(data?.title || '').replace(/\s+/g, ' ').trim()
   const kind = String(data?.kind || '')
   const media = data?.media || {}
@@ -615,6 +633,13 @@ export async function materializeMedia(api, data, targetDir, settings, {
       const img = list[i]
       const urls = (Array.isArray(img?.urls) && img.urls.length) ? img.urls : (img?.url ? [img.url] : [])
       if (!urls.length) continue
+      emitProgress({
+        stage: 'downloading',
+        label: `抓取图集 ${i + 1}/${list.length}`,
+        doneItems: i,
+        totalItems: list.length,
+        percent: Math.min(95, Math.round((i / list.length) * 90)),
+      })
       const pad = String(images.length + 1).padStart(2, '0')
       const key = `img-${pad}`
       const rawPath = join(targetDir, `raw-${pad}.img`)
@@ -701,6 +726,13 @@ export async function materializeMedia(api, data, targetDir, settings, {
     }
 
     if (!images.length) throw new Error('这个图集没取到图片')
+    emitProgress({
+      stage: 'finalizing',
+      label: '生成缩略图',
+      doneItems: list.length,
+      totalItems: list.length,
+      percent: 98,
+    })
     const coverAsset = images[0].thumbKey || images[0].key
     return {
       kind: 'image_album',
@@ -737,9 +769,40 @@ export async function materializeMedia(api, data, targetDir, settings, {
     const aPath = join(targetDir, 'a.m4s')
     const muxTmp = join(targetDir, 'video.mux.mp4')
     try {
-      await grabAnyToFile(videoUrls, vPath, { referer, cookie, timeoutMs: 180000, maxBytes: cap, fetchImpl })
+      await grabAnyToFile(videoUrls, vPath, {
+        referer,
+        cookie,
+        timeoutMs: 180000,
+        maxBytes: cap,
+        fetchImpl,
+        onProgress: ({ loaded, total }) => {
+          emitProgress({
+            stage: 'downloading',
+            label: '下载视频流',
+            doneBytes: loaded,
+            totalBytes: total,
+            percent: total > 0 ? Math.min(65, Math.round((loaded / total) * 65)) : null,
+          })
+        },
+      })
       const aUrls = (Array.isArray(v.audioUrls) && v.audioUrls.length) ? v.audioUrls : (v.audioUrl ? [v.audioUrl] : [])
-      await grabAnyToFile(aUrls, aPath, { referer, cookie, timeoutMs: 120000, maxBytes: cap, fetchImpl })
+      await grabAnyToFile(aUrls, aPath, {
+        referer,
+        cookie,
+        timeoutMs: 120000,
+        maxBytes: cap,
+        fetchImpl,
+        onProgress: ({ loaded, total }) => {
+          emitProgress({
+            stage: 'downloading',
+            label: '下载音频流',
+            doneBytes: loaded,
+            totalBytes: total,
+            percent: total > 0 ? 65 + Math.min(20, Math.round((loaded / total) * 20)) : 70,
+          })
+        },
+      })
+      emitProgress({ stage: 'muxing', label: '合并音视频', percent: 90 })
       await runImpl(ffmpeg, ['-y', '-loglevel', 'error', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxTmp], { timeout: 120000 })
       renameSync(muxTmp, videoFile)
       videoBytes = statSync(videoFile).size
@@ -753,7 +816,23 @@ export async function materializeMedia(api, data, targetDir, settings, {
       try { rmSync(muxTmp, { force: true }) } catch {}
     }
   } else {
-    const got = await grabAnyToFile(videoUrls, videoFile, { referer, cookie, timeoutMs: 180000, maxBytes: cap, fetchImpl })
+    emitProgress({ stage: 'downloading', label: '下载视频', doneBytes: 0, totalBytes: 0, percent: null })
+    const got = await grabAnyToFile(videoUrls, videoFile, {
+      referer,
+      cookie,
+      timeoutMs: 180000,
+      maxBytes: cap,
+      fetchImpl,
+      onProgress: ({ loaded, total }) => {
+        emitProgress({
+          stage: 'downloading',
+          label: '下载视频',
+          doneBytes: loaded,
+          totalBytes: total,
+          percent: total > 0 ? Math.min(95, Math.round((loaded / total) * 95)) : null,
+        })
+      },
+    })
     videoBytes = got.bytes
   }
 
@@ -768,6 +847,7 @@ export async function materializeMedia(api, data, targetDir, settings, {
   }
 
   let totalBytes = videoBytes
+  emitProgress({ stage: 'finalizing', label: '处理封面', percent: 97 })
   const cover = await saveCoverToDir(api, data?.cover, targetDir, {
     referer, cookie, ffmpeg, title, fetchImpl, runImpl,
   })

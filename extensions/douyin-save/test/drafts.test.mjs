@@ -863,3 +863,93 @@ test('draftStore：B 站多 P DASH 合并、免费字幕直出、复用补跑转
   assert.equal(existsSync(join(dataRoot, 'drafts', dFail.draft.id)), false)
   assert.equal(store.getStorageStats().count, 0)
 })
+
+test('drafts：抓取过程暴露实时 progress、sourceUrl 规范化、短链去重与失败日志', async (t) => {
+  const { api } = makeTestApi(t)
+  const warnLogs = []
+  api.log.warn = (...args) => warnLogs.push(args.join(' '))
+
+  let releaseVideo = null
+  let shouldFail = false
+  const resolver = {
+    resolve: async () => {
+      if (shouldFail) throw new Error('模拟解析失败')
+      return {
+        expandedUrl: 'https://www.iesdouyin.com/share/video/7720175476714928249/?did=track123&share_sign=abc',
+        post: {
+          platform: 'douyin',
+          kind: 'video',
+          contentId: '7720175476714928249',
+          url: 'https://www.iesdouyin.com/share/video/7720175476714928249/?did=track123&share_sign=abc',
+          title: '进度与短链去重测试',
+          author: { name: '测试作者' },
+          durationMs: 5000,
+          media: {
+            video: { url: 'https://cdn.example/v.mp4', urls: ['https://cdn.example/v.mp4'] },
+            images: [],
+            audio: null,
+          },
+        },
+      }
+    },
+    comments: async () => ({ ok: true, items: [] }),
+    subtitle: async () => '',
+  }
+
+  const stream = new ReadableStream({
+    async start(ctrl) {
+      ctrl.enqueue(new Uint8Array(1024))
+      await new Promise((r) => { releaseVideo = r })
+      ctrl.enqueue(new Uint8Array(1024))
+      ctrl.close()
+    },
+  })
+
+  const store = createDraftStore({
+    api,
+    settings: () => api.settings(),
+    resolver,
+    history: { savedToday: () => 0, bumpSaved: () => 1, getCached: () => null },
+    fetchImpl: async () => new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'video/mp4', 'content-length': '2048' },
+    }),
+    disableTimer: true,
+  })
+
+  const created = await store.createDraft({ text: 'https://v.douyin.com/shortKey123/' })
+  assert.equal(created.ok, true)
+  assert.equal(created.draft.progress.stage, 'queued')
+
+  // 等待抓取进入下载流并产生字节进度
+  let during = null
+  for (let i = 0; i < 40; i++) {
+    during = store.listDrafts().items.find((x) => x.id === created.draft.id)
+    if (during?.progress?.stage === 'downloading' && during.progress.doneBytes === 1024) break
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  assert.ok(releaseVideo, '应当已进入视频下载流')
+  assert.equal(during.status, 'fetching')
+  assert.equal(during.progress.stage, 'downloading')
+  assert.equal(during.progress.doneBytes, 1024)
+  assert.equal(during.progress.totalBytes, 2048)
+
+  releaseVideo()
+  await store.whenIdle()
+
+  const done = store.getDraftDetail(created.draft.id).draft
+  assert.equal(done.status, 'ready')
+  assert.equal(done.progress, undefined)
+  assert.equal(done.sourceUrl, 'https://www.douyin.com/video/7720175476714928249')
+
+  // 再次提交同一条短链应当命中复用
+  const reused = await store.createDraft({ text: 'https://v.douyin.com/shortKey123/' })
+  assert.equal(reused.reused, true)
+  assert.equal(reused.draft.id, created.draft.id)
+
+  // 失败时记录 warn 日志
+  shouldFail = true
+  await store.createDraft({ text: 'https://www.douyin.com/video/999000111' })
+  await store.whenIdle()
+  assert.ok(warnLogs.some((line) => line.includes('草稿抓取失败') && line.includes('模拟解析失败')))
+})
