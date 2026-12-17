@@ -150,6 +150,8 @@ export function mountCoreRoutes(kit, api, {
     const magpie = typeof getMagpieSummary === 'function' ? await getMagpieSummary() : undefined
     let museNotify
     try { museNotify = await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}
+    let douyinBox
+    try { douyinBox = await api.use?.('douyin-save')?.getMobileSummary?.() } catch {}
     return {
       ok: true,
       mood: { value: m.value ?? 0, label: m.label ?? '', reason: m.reason ?? '', emotionTop: m.emotionTop ?? null },
@@ -158,6 +160,7 @@ export function mountCoreRoutes(kit, api, {
       ...(budget ? { budget } : {}),
       ...(magpie ? { magpie } : {}),
       ...(museNotify ? { museNotify } : {}),
+      ...(douyinBox ? { douyinBox } : {}),
     }
   })
 

@@ -66,6 +66,7 @@ return function MobileConsolePanel({ settings, toast }) {
             ' · 生图：', st.modules?.imagegen ? '开' : '关',
             ' · 小本本：', st.modules?.littleNotes ? '开' : '关',
             ' · Muse 提醒：', st.modules?.museNotify ? '开' : '关',
+            ' · 抖音草稿箱：', st.modules?.douyinSave ? '开' : '关',
             ' · 组网拓扑：', st.networkState === 'configured'
               ? '开'
               : st.networkState === 'invalid'

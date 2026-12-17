@@ -1,7 +1,10 @@
 // 媒体下载、ffmpeg 探测、DASH 合并、BGM 提取、图集转码/缩放、文本分段与发送辅助。
 
-import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  existsSync, mkdirSync, writeFileSync, readFileSync, rmSync,
+  createWriteStream, renameSync, statSync, openSync, readSync, closeSync,
+} from 'node:fs'
+import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 import { execFile } from 'node:child_process'
@@ -27,6 +30,8 @@ export const LOOK_SIDE = 768
 export const LOOK_BYTES = 300 * 1024
 /** 图集发送硬上限：避开宿主 20 张硬上限，控制在 9 张以内。 */
 export const HARD_MAX_IMAGES = 9
+/** 草稿箱单图集上限：落盘仅给手机端分页预览与自存，不走 QQ 群发限制。 */
+export const DRAFT_MAX_IMAGES = 30
 /** BGM 转语音条上限：超过 3 分钟或 10 MB 退回音频文件发送。 */
 export const BGM_VOICE_MAX_MS = 180_000
 export const BGM_VOICE_MAX_BYTES = 10 * 1024 * 1024
@@ -271,6 +276,175 @@ async function grabAny(urls, opts) {
   throw lastError
 }
 
+function writeChunkToStream(ws, chunk) {
+  return new Promise((resolve, reject) => {
+    const ok = ws.write(chunk)
+    if (ok) return resolve()
+    const cleanup = () => {
+      ws.off('drain', onDrain)
+      ws.off('error', onErr)
+      ws.off('close', onClose)
+    }
+    const onDrain = () => { cleanup(); resolve() }
+    const onErr = (err) => { cleanup(); reject(err) }
+    const onClose = () => { cleanup(); reject(new Error('写入流提前关闭')) }
+    ws.on('drain', onDrain)
+    ws.on('error', onErr)
+    ws.on('close', onClose)
+  })
+}
+
+function finishWriteStream(ws) {
+  return new Promise((resolve, reject) => {
+    if (ws.destroyed || ws.closed) return resolve()
+    const cleanup = () => {
+      ws.off('close', onClose)
+      ws.off('error', onErr)
+    }
+    const onClose = () => { cleanup(); resolve() }
+    const onErr = (err) => { cleanup(); reject(err) }
+    ws.once('close', onClose)
+    ws.once('error', onErr)
+    ws.end()
+  })
+}
+
+function abortWriteStream(ws) {
+  return new Promise((resolve) => {
+    if (!ws || ws.destroyed || ws.closed) return resolve()
+    const done = () => {
+      ws.off('close', done)
+      ws.off('error', done)
+      resolve()
+    }
+    ws.once('close', done)
+    ws.once('error', done)
+    ws.destroy()
+  })
+}
+
+/**
+ * 低内存流式写盘：边读 res.body 边写入 `${destFile}.part`（含背压处理），
+ * 保留空闲断流超时与 maxBytes 硬上限，完成后原子重命名为 destFile。
+ */
+export async function grabToFile(url, destFile, {
+  referer = REFERER.douyin,
+  cookie = '',
+  timeoutMs = 60000,
+  stallTimeoutMs = STALL_TIMEOUT_MS,
+  maxBytes = 0,
+  fetchImpl = fetch,
+} = {}) {
+  const headers = { 'user-agent': UA, referer }
+  if (String(cookie || '').trim()) headers.cookie = String(cookie).trim()
+  const ctrl = new AbortController()
+  let abortReason = ''
+  let totalTimer = null
+  let stallTimer = null
+  let abortReject = null
+  const abortPromise = new Promise((_resolve, reject) => { abortReject = reject })
+  const triggerAbort = (reason) => {
+    if (!abortReason) abortReason = reason
+    ctrl.abort()
+    abortReject?.(new Error(reason === 'stall' ? '下载中途卡住（长时间无数据）' : '下载超时'))
+  }
+  const resetStall = () => {
+    clearTimeout(stallTimer)
+    const wait = Math.min(Number(stallTimeoutMs) || STALL_TIMEOUT_MS, Number(timeoutMs) || 60000)
+    if (wait > 0) {
+      stallTimer = setTimeout(() => triggerAbort('stall'), wait)
+    }
+  }
+  if (Number(timeoutMs) > 0) {
+    totalTimer = setTimeout(() => triggerAbort('total'), Number(timeoutMs))
+  }
+  resetStall()
+
+  const partFile = `${destFile}.part`
+  mkdirSync(dirname(destFile), { recursive: true })
+  let reader = null
+  let ws = null
+  let wsErr = null
+  let committed = false
+
+  try {
+    const res = await Promise.race([fetchImpl(url, { headers, signal: ctrl.signal }), abortPromise])
+    if (!res.ok) throw new Error(`下载媒体失败：HTTP ${res.status}`)
+    const cl = Number(res.headers.get('content-length') || 0)
+    if (maxBytes > 0 && cl > maxBytes) {
+      res.body?.cancel?.().catch(() => {})
+      throw new Error(`媒体太大（${(cl / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+    }
+
+    ws = createWriteStream(partFile, { flags: 'w' })
+    ws.on('error', (err) => { wsErr = err })
+
+    let total = 0
+    if (res.body && typeof res.body.getReader === 'function') {
+      reader = res.body.getReader()
+      while (true) {
+        resetStall()
+        const { done, value } = await Promise.race([reader.read(), abortPromise])
+        if (done) break
+        if (wsErr) throw wsErr
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value)
+        if (!chunk.length) continue
+        total += chunk.length
+        if (maxBytes > 0 && total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new Error(`媒体太大（${(total / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+        }
+        await Promise.race([writeChunkToStream(ws, chunk), abortPromise])
+      }
+    } else {
+      resetStall()
+      const arr = await Promise.race([res.arrayBuffer(), abortPromise])
+      const buf = Buffer.from(arr)
+      total = buf.length
+      if (maxBytes > 0 && total > maxBytes) {
+        throw new Error(`媒体太大（${(total / 1024 / 1024).toFixed(1)} MB，超过上限）`)
+      }
+      if (total > 0) await Promise.race([writeChunkToStream(ws, buf), abortPromise])
+    }
+
+    if (wsErr) throw wsErr
+    await finishWriteStream(ws)
+    renameSync(partFile, destFile)
+    committed = true
+    return { path: destFile, bytes: total, type: String(res.headers.get('content-type') || '') }
+  } catch (error) {
+    if (abortReason === 'stall') throw new Error('下载中途卡住（长时间无数据）')
+    if (abortReason === 'total') throw new Error('下载超时')
+    throw error
+  } finally {
+    clearTimeout(totalTimer)
+    clearTimeout(stallTimer)
+    if (reader) {
+      if (abortReason) { try { await reader.cancel().catch(() => {}) } catch {} }
+      try { reader.releaseLock?.() } catch {}
+    }
+    if (!committed) {
+      await abortWriteStream(ws)
+      try { rmSync(partFile, { force: true }) } catch {}
+    }
+  }
+}
+
+/** 按备选链接顺序流式落盘；超过体积上限立即报错，其余错误自动切换下一条线路。 */
+export async function grabAnyToFile(urls, destFile, opts) {
+  const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean)
+  let lastError = new Error('没有可用的下载地址')
+  for (const u of list) {
+    try {
+      return await grabToFile(u, destFile, opts)
+    } catch (error) {
+      lastError = error
+      if (/媒体太大/.test(error.message)) throw error
+    }
+  }
+  throw lastError
+}
+
 /** 图集里的图多半是 webp，QQ 那边不一定认，转成 jpg 再发。 */
 async function toJpeg(file, out, ffmpeg, runImpl = run) {
   if (!ffmpeg) return false
@@ -294,6 +468,445 @@ function sniffImage(buf) {
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png'
   if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif'
   return 'image/jpeg'
+}
+
+function extForImageMime(mime) {
+  if (mime === 'image/png') return 'png'
+  if (mime === 'image/gif') return 'gif'
+  if (mime === 'image/webp') return 'webp'
+  return 'jpg'
+}
+
+function readHeadBytes(file, maxLen = 16) {
+  const fd = openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(maxLen)
+    const n = readSync(fd, buf, 0, maxLen, 0)
+    return buf.subarray(0, n)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function shrinkToThumbJpeg(api, buf, maxSide, ffmpeg, imgLibImpl = imgLib) {
+  const img = imgLibImpl?.(api)
+  if (!img) return null
+  const resolved = typeof img.findFfmpeg === 'function'
+    ? (img.findFfmpeg(ffmpeg) || ffmpeg)
+    : ffmpeg
+  if (typeof img.shrinkImage === 'function') {
+    try {
+      const out = await img.shrinkImage(buf, maxSide, resolved)
+      if (Buffer.isBuffer(out) && out.length) return out
+    } catch {}
+  }
+  if (typeof img.findSharp === 'function' && typeof img.shrinkWithSharp === 'function') {
+    try {
+      const sharp = await img.findSharp()
+      const out = await img.shrinkWithSharp(sharp, buf, maxSide)
+      if (Buffer.isBuffer(out) && out.length) return out
+    } catch {}
+  }
+  return null
+}
+
+function draftAssetFileName(title, fallback, ext) {
+  const base = safeName(title) || fallback
+  return `${base}.${ext}`
+}
+
+async function saveCoverToDir(api, coverUrl, targetDir, { referer, cookie, ffmpeg, title, fetchImpl, runImpl }) {
+  const url = String(coverUrl || '').trim()
+  if (!url) return null
+  const rawFile = join(targetDir, 'cover.raw')
+  try {
+    const got = await grabToFile(url, rawFile, {
+      referer,
+      cookie,
+      timeoutMs: 15000,
+      maxBytes: 8 * 1024 * 1024,
+      fetchImpl,
+    })
+    const head = readHeadBytes(rawFile, 16)
+    const webp = isWebp(head) || /webp/i.test(got.type) || /\.webp(\?|$)/i.test(url)
+    let fileName = ''
+    let mime = webp ? 'image/webp' : sniffImage(head)
+    let bytes = got.bytes
+    if (webp && ffmpeg) {
+      const jpgName = 'cover.jpg'
+      const jpgPath = join(targetDir, jpgName)
+      if (await toJpeg(rawFile, jpgPath, ffmpeg, runImpl)) {
+        try { rmSync(rawFile, { force: true }) } catch {}
+        fileName = jpgName
+        mime = 'image/jpeg'
+        bytes = statSync(jpgPath).size
+      }
+    }
+    if (!fileName) {
+      const ext = extForImageMime(mime)
+      fileName = `cover.${ext}`
+      renameSync(rawFile, join(targetDir, fileName))
+      bytes = statSync(join(targetDir, fileName)).size
+    }
+    const ext = extForImageMime(mime)
+    return {
+      key: 'cover',
+      fileName,
+      mime,
+      bytes,
+      name: draftAssetFileName(title, 'cover', ext),
+    }
+  } catch (error) {
+    api.log?.debug?.('草稿封面落盘失败（不影响正文）：', error.message)
+    try { rmSync(rawFile, { force: true }) } catch {}
+    return null
+  }
+}
+
+/**
+ * 纯文件产出函数：把已解析的 MediaPost 媒体内容流式落盘到 targetDir，
+ * 同时产出图集 360px 缩略图供移动端列表/九宫格秒开，不发送任何 QQ 消息。
+ */
+export async function materializeMedia(api, data, targetDir, settings, {
+  maxImages,
+  maxMB,
+  fetchImpl = fetch,
+  runImpl = run,
+  detectFfmpegImpl = detectFfmpeg,
+  imgLibImpl = imgLib,
+} = {}) {
+  mkdirSync(targetDir, { recursive: true })
+  const title = String(data?.title || '').replace(/\s+/g, ' ').trim()
+  const kind = String(data?.kind || '')
+  const media = data?.media || {}
+  const platform = String(data?.platform || '')
+  const referer = REFERER[platform] || REFERER.douyin
+  const cookie = cookieFor(platform, settings)
+  const ffmpeg = detectFfmpegImpl(settings?.ffmpeg, api)
+  const files = {}
+
+  if (kind === 'live' || kind === 'profile') {
+    const cover = await saveCoverToDir(api, data?.cover, targetDir, {
+      referer, cookie, ffmpeg, title, fetchImpl, runImpl,
+    })
+    const assets = { images: [] }
+    if (cover) {
+      files.cover = { fileName: cover.fileName, mime: cover.mime, bytes: cover.bytes, name: cover.name }
+      assets.cover = { key: 'cover', name: cover.name, mime: cover.mime, bytes: cover.bytes }
+    }
+    return {
+      kind,
+      files,
+      assets,
+      coverAsset: cover ? 'cover' : '',
+      imageCount: 0,
+      totalBytes: cover ? cover.bytes : 0,
+    }
+  }
+
+  if (kind === 'image_album' || (Array.isArray(media.images) && media.images.length)) {
+    const rawCap = Number(maxImages ?? settings?.draftMaxImages ?? DRAFT_MAX_IMAGES)
+    const capImages = Math.max(1, Math.min(DRAFT_MAX_IMAGES, Number.isFinite(rawCap) && rawCap > 0 ? Math.trunc(rawCap) : DRAFT_MAX_IMAGES))
+    const list = (media.images || []).slice(0, capImages)
+    const images = []
+    let totalBytes = 0
+
+    for (let i = 0; i < list.length; i++) {
+      const img = list[i]
+      const urls = (Array.isArray(img?.urls) && img.urls.length) ? img.urls : (img?.url ? [img.url] : [])
+      if (!urls.length) continue
+      const pad = String(images.length + 1).padStart(2, '0')
+      const key = `img-${pad}`
+      const rawPath = join(targetDir, `raw-${pad}.img`)
+      let got
+      try {
+        got = await grabAnyToFile(urls, rawPath, {
+          referer,
+          cookie,
+          timeoutMs: 60000,
+          maxBytes: 30 * 1024 * 1024,
+          fetchImpl,
+        })
+      } catch (error) {
+        try { rmSync(rawPath, { force: true }) } catch {}
+        throw error
+      }
+
+      const head = readHeadBytes(rawPath, 16)
+      const webp = isWebp(head) || /webp/i.test(got.type) || /\.webp(\?|$)/i.test(urls[0])
+      let mime = webp ? 'image/webp' : sniffImage(head)
+      let ext = extForImageMime(mime)
+      let fileName = `${key}.${ext}`
+      let finalPath = join(targetDir, fileName)
+
+      if (webp && ffmpeg) {
+        const jpgPath = join(targetDir, `${key}.jpg`)
+        if (await toJpeg(rawPath, jpgPath, ffmpeg, runImpl)) {
+          try { rmSync(rawPath, { force: true }) } catch {}
+          mime = 'image/jpeg'
+          ext = 'jpg'
+          fileName = `${key}.jpg`
+          finalPath = jpgPath
+        } else {
+          renameSync(rawPath, finalPath)
+        }
+      } else {
+        renameSync(rawPath, finalPath)
+      }
+
+      const bytes = statSync(finalPath).size
+      const displayName = `${pad}.${ext}`
+      files[key] = {
+        fileName,
+        mime,
+        bytes,
+        name: displayName,
+        ...(Number(img?.width) > 0 ? { width: Number(img.width) } : {}),
+        ...(Number(img?.height) > 0 ? { height: Number(img.height) } : {}),
+      }
+      totalBytes += bytes
+
+      let thumbKey
+      try {
+        if (bytes <= 25 * 1024 * 1024) {
+          const imgBuf = readFileSync(finalPath)
+          const thumbBuf = await shrinkToThumbJpeg(api, imgBuf, 360, ffmpeg, imgLibImpl)
+          if (thumbBuf && thumbBuf.length) {
+            thumbKey = `thumb-${pad}`
+            const thumbFileName = `${thumbKey}.jpg`
+            writeFileSync(join(targetDir, thumbFileName), thumbBuf)
+            const thumbBytes = thumbBuf.length
+            files[thumbKey] = {
+              fileName: thumbFileName,
+              mime: 'image/jpeg',
+              bytes: thumbBytes,
+              name: `thumb-${pad}.jpg`,
+            }
+            totalBytes += thumbBytes
+          }
+        }
+      } catch (error) {
+        api.log?.debug?.('生成图集缩略图失败（不影响原图）：', error.message)
+      }
+
+      images.push({
+        key,
+        ...(thumbKey ? { thumbKey } : {}),
+        name: displayName,
+        mime,
+        bytes,
+        ...(Number(img?.width) > 0 ? { width: Number(img.width) } : {}),
+        ...(Number(img?.height) > 0 ? { height: Number(img.height) } : {}),
+      })
+    }
+
+    if (!images.length) throw new Error('这个图集没取到图片')
+    const coverAsset = images[0].thumbKey || images[0].key
+    return {
+      kind: 'image_album',
+      files,
+      assets: { images },
+      coverAsset,
+      imageCount: images.length,
+      totalBytes,
+    }
+  }
+
+  const v = media.video || {}
+  const videoUrls = (Array.isArray(v.urls) && v.urls.length) ? v.urls : (v.url ? [v.url] : [])
+  if (!videoUrls.length) {
+    throw new Error(
+      platform === 'bilibili'
+        ? '没取到 B 站的播放地址（老视频、充电专属或者要登录才能看的拿不到）'
+        : '这个链接里没有能保存的视频或图片',
+    )
+  }
+
+  const cap = Math.max(1, Number(maxMB ?? settings?.maxMB ?? 200) || 200) * 1024 * 1024
+  const videoFile = join(targetDir, 'video.mp4')
+  let videoBytes = 0
+
+  if (v.needMux) {
+    if (v.estimatedBytes && v.estimatedBytes > cap) {
+      throw new Error(`视频估算体积太大（约 ${(v.estimatedBytes / 1024 / 1024).toFixed(0)} MB，超过上限 ${maxMB ?? settings?.maxMB ?? 200} MB）`)
+    }
+    if (!ffmpeg) {
+      throw new Error('该 B 站视频为音视频分离流（DASH），需要安装 ffmpeg 才能合并（可在面板填 ffmpeg 路径或安装到系统 PATH）')
+    }
+    const vPath = join(targetDir, 'v.m4s')
+    const aPath = join(targetDir, 'a.m4s')
+    const muxTmp = join(targetDir, 'video.mux.mp4')
+    try {
+      await grabAnyToFile(videoUrls, vPath, { referer, cookie, timeoutMs: 180000, maxBytes: cap, fetchImpl })
+      const aUrls = (Array.isArray(v.audioUrls) && v.audioUrls.length) ? v.audioUrls : (v.audioUrl ? [v.audioUrl] : [])
+      await grabAnyToFile(aUrls, aPath, { referer, cookie, timeoutMs: 120000, maxBytes: cap, fetchImpl })
+      await runImpl(ffmpeg, ['-y', '-loglevel', 'error', '-i', vPath, '-i', aPath, '-c', 'copy', '-movflags', '+faststart', muxTmp], { timeout: 120000 })
+      renameSync(muxTmp, videoFile)
+      videoBytes = statSync(videoFile).size
+      if (videoBytes > cap) {
+        try { rmSync(videoFile, { force: true }) } catch {}
+        throw new Error(`合并后视频太大（${(videoBytes / 1024 / 1024).toFixed(0)} MB）`)
+      }
+    } finally {
+      try { rmSync(vPath, { force: true }) } catch {}
+      try { rmSync(aPath, { force: true }) } catch {}
+      try { rmSync(muxTmp, { force: true }) } catch {}
+    }
+  } else {
+    const got = await grabAnyToFile(videoUrls, videoFile, { referer, cookie, timeoutMs: 180000, maxBytes: cap, fetchImpl })
+    videoBytes = got.bytes
+  }
+
+  const videoName = draftAssetFileName(title, 'video', 'mp4')
+  files.video = {
+    fileName: 'video.mp4',
+    mime: 'video/mp4',
+    bytes: videoBytes,
+    name: videoName,
+    ...(Number(v.width) > 0 ? { width: Number(v.width) } : {}),
+    ...(Number(v.height) > 0 ? { height: Number(v.height) } : {}),
+  }
+
+  let totalBytes = videoBytes
+  const cover = await saveCoverToDir(api, data?.cover, targetDir, {
+    referer, cookie, ffmpeg, title, fetchImpl, runImpl,
+  })
+  if (cover) {
+    files.cover = { fileName: cover.fileName, mime: cover.mime, bytes: cover.bytes, name: cover.name }
+    totalBytes += cover.bytes
+  }
+
+  const assets = {
+    ...(cover ? { cover: { key: 'cover', name: cover.name, mime: cover.mime, bytes: cover.bytes } } : {}),
+    video: {
+      key: 'video',
+      name: videoName,
+      mime: 'video/mp4',
+      bytes: videoBytes,
+      ...(Number(v.width) > 0 ? { width: Number(v.width) } : {}),
+      ...(Number(v.height) > 0 ? { height: Number(v.height) } : {}),
+    },
+    images: [],
+  }
+
+  return {
+    kind: 'video',
+    files,
+    assets,
+    coverAsset: cover ? 'cover' : '',
+    imageCount: 0,
+    totalBytes,
+  }
+}
+
+/**
+ * 提取原声 / BGM 到目标目录：
+ * 优先复用草稿目录下已落盘的本地 video.mp4 通过 ffmpeg 抽音轨，避免重复下载 CDN 流。
+ */
+export async function extractBgmToFile(api, post, targetDir, settings, {
+  localVideoPath = '',
+  fetchImpl = fetch,
+  runImpl = run,
+  detectFfmpegImpl = detectFfmpeg,
+} = {}) {
+  if (!post || post.kind === 'live' || post.kind === 'profile') {
+    return { ok: false, message: '直播间或主页没有可提取的原声 BGM' }
+  }
+  mkdirSync(targetDir, { recursive: true })
+  const platform = String(post.platform || '')
+  const referer = REFERER[platform] || REFERER.douyin
+  const cookie = cookieFor(platform, settings)
+  const ffmpeg = detectFfmpegImpl(settings?.ffmpeg, api)
+  const cap = Math.max(1, Number(settings?.maxMB) || 200) * 1024 * 1024
+
+  const audio = post.media?.audio
+  const audioUrls = audio ? ((Array.isArray(audio.urls) && audio.urls.length) ? audio.urls : (audio.url ? [audio.url] : [])) : []
+  const bgmTitle = oneLine(audio?.title || post.title, 60) || 'bgm'
+  const bgmAuthor = oneLine(audio?.author || post.author?.name, 40)
+  const dur = mmss(Number(audio?.durationMs || post.durationMs) || 0)
+  const hasLocalVideo = Boolean(localVideoPath && existsSync(localVideoPath))
+
+  const extractFromVideoFile = async (videoFile) => {
+    const tmpOut = join(targetDir, 'bgm.tmp.mp3')
+    const finalOut = join(targetDir, 'bgm.mp3')
+    try {
+      await runImpl(ffmpeg, ['-y', '-loglevel', 'error', '-i', videoFile, '-vn', '-b:a', '192k', tmpOut], { timeout: 120000 })
+      renameSync(tmpOut, finalOut)
+      const bytes = statSync(finalOut).size
+      return {
+        ok: true,
+        fileName: 'bgm.mp3',
+        ext: 'mp3',
+        path: finalOut,
+        mime: 'audio/mpeg',
+        bytes,
+        title: bgmTitle,
+        author: bgmAuthor,
+        dur,
+      }
+    } catch {
+      try { rmSync(tmpOut, { force: true }) } catch {}
+      return { ok: false, message: '未能从视频中提取出音轨（可能没有音频流或缺少解码器）' }
+    }
+  }
+
+  // B 站视频已落盘且可用 ffmpeg 时直接从本地视频抽音轨，绕过过期签名直链与二次下载
+  if (platform === 'bilibili' && hasLocalVideo && ffmpeg) {
+    return await extractFromVideoFile(localVideoPath)
+  }
+
+  if (audioUrls.length) {
+    const rawPath = join(targetDir, 'bgm.raw')
+    try {
+      const got = await grabAnyToFile(audioUrls, rawPath, { referer, cookie, timeoutMs: 120000, maxBytes: cap, fetchImpl })
+      const isMp4Audio = /mp4|m4a|aac/i.test(got.type) || /\.(m4a|m4s)(\?|$)/i.test(audioUrls[0])
+      if (isMp4Audio && ffmpeg) {
+        const tmpOut = join(targetDir, 'bgm.tmp.mp3')
+        const finalOut = join(targetDir, 'bgm.mp3')
+        try {
+          await runImpl(ffmpeg, ['-y', '-loglevel', 'error', '-i', rawPath, '-vn', '-b:a', '192k', tmpOut], { timeout: 60000 })
+          renameSync(tmpOut, finalOut)
+          try { rmSync(rawPath, { force: true }) } catch {}
+          const bytes = statSync(finalOut).size
+          return { ok: true, fileName: 'bgm.mp3', ext: 'mp3', path: finalOut, mime: 'audio/mpeg', bytes, title: bgmTitle, author: bgmAuthor, dur }
+        } catch {
+          try { rmSync(tmpOut, { force: true }) } catch {}
+        }
+      }
+      const ext = isMp4Audio ? 'm4a' : 'mp3'
+      const mime = ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg'
+      const fileName = `bgm.${ext}`
+      const finalOut = join(targetDir, fileName)
+      renameSync(rawPath, finalOut)
+      const bytes = statSync(finalOut).size
+      return { ok: true, fileName, ext, path: finalOut, mime, bytes, title: bgmTitle, author: bgmAuthor, dur }
+    } catch (error) {
+      try { rmSync(rawPath, { force: true }) } catch {}
+      if (hasLocalVideo && ffmpeg) {
+        return await extractFromVideoFile(localVideoPath)
+      }
+      return { ok: false, message: error?.message || '提取原声失败' }
+    }
+  }
+
+  if (hasLocalVideo) {
+    if (!ffmpeg) return { ok: false, message: '这条作品没有独立音频直链，需要安装 ffmpeg 才能从视频中抽取音轨' }
+    return await extractFromVideoFile(localVideoPath)
+  }
+
+  const vUrls = post.media?.video?.urls || (post.media?.video?.url ? [post.media.video.url] : [])
+  if (!vUrls.length) return { ok: false, message: '这条作品没有可提取的音频流' }
+  if (!ffmpeg) return { ok: false, message: '这条作品没有独立音频直链，需要安装 ffmpeg 才能从视频中抽取音轨' }
+
+  const tmpVideo = join(targetDir, 'bgm-src.mp4')
+  try {
+    await grabAnyToFile(vUrls, tmpVideo, { referer, cookie, timeoutMs: 180000, maxBytes: cap, fetchImpl })
+    return await extractFromVideoFile(tmpVideo)
+  } catch (error) {
+    return { ok: false, message: error?.message || '下载视频提取音轨失败' }
+  } finally {
+    try { rmSync(tmpVideo, { force: true }) } catch {}
+  }
 }
 
 function cookieFor(platform, settings) {
