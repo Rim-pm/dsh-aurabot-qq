@@ -1,4 +1,4 @@
-// Open-Meteo 数据源：地理编码（中文后缀兜底）与 5 日预报快照构建。
+// Open-Meteo 数据源：地理编码（中文省市消歧与后缀兜底）与 7 日预报快照构建。
 
 import {
   CODE_TEXT,
@@ -12,14 +12,14 @@ import {
   slotOf,
 } from '../format.mjs'
 import { CityNotFoundError, getJson } from './http.mjs'
+import { normalizeProvince, parseChinesePlace, stripCitySuffix } from './cn-geo.mjs'
 
 export const GEO_TTL_MS = 30 * 24 * 3600_000
 
 const HAS_CJK = /[\u4e00-\u9fff]/
 const CN_SUFFIX = /(?:特别行政区|自治区|市|省)$/
 
-function pickGeoResult(results, query) {
-  if (!Array.isArray(results) || !results.length) return null
+function pickFromPool(results, query) {
   const q = query.trim().toLowerCase()
   const exact = results.find((r) => String((r && r.name) || '').trim().toLowerCase() === q)
   if (exact) return exact
@@ -32,31 +32,64 @@ function pickGeoResult(results, query) {
   return results[0]
 }
 
-/** 城市 → 经纬度，支持中文行政区后缀回退。 */
+export function pickGeoResult(results, query, expectedProvince = '') {
+  if (!Array.isArray(results) || !results.length) return null
+  const expProv = normalizeProvince(expectedProvince)
+  if (expProv) {
+    const matched = results.filter((r) => r && normalizeProvince(r.admin1) === expProv)
+    if (matched.length) {
+      const q = query.trim().toLowerCase()
+      const exact = matched.find((r) => String((r && r.name) || '').trim().toLowerCase() === q)
+      if (exact) return exact
+      return [...matched].sort((a, b) => num(b.population) - num(a.population))[0]
+    }
+  }
+  return pickFromPool(results, query)
+}
+
+/** 城市 → 经纬度，支持省市拆词消歧与中文行政区后缀回退。 */
 export async function locate(name, geo, saveGeo, fetchOpts) {
   const clean = String(name || '').trim()
   const key = clean.toLowerCase()
   const hit = geo[key]
   if (hit && Date.now() - num(hit.at) < GEO_TTL_MS) return hit
 
-  const queryOne = async (q) => {
+  const queryOne = async (q, expectedProvince = '') => {
     const url = 'https://geocoding-api.open-meteo.com/v1/search?name=' +
       encodeURIComponent(q) + '&count=5&language=zh&format=json'
     const j = await getJson(url, fetchOpts)
-    return pickGeoResult(j && j.results, q)
+    return pickGeoResult(j && j.results, q, expectedProvince)
   }
 
-  let r = await queryOne(clean)
-  if (!r) {
-    const stripped = clean.replace(CN_SUFFIX, '').trim()
-    if (stripped && stripped !== clean) r = await queryOne(stripped)
+  const parsed = parseChinesePlace(clean)
+  let r = null
+
+  if (parsed.hasProvincePrefix) {
+    r = await queryOne(parsed.city, parsed.province)
+    if (!r) {
+      const strippedCity = stripCitySuffix(parsed.city)
+      if (strippedCity && strippedCity !== parsed.city) {
+        r = await queryOne(strippedCity, parsed.province)
+      }
+    }
+    if (!r) {
+      r = await queryOne(clean, parsed.province)
+    }
+  } else {
+    r = await queryOne(clean)
+    if (!r) {
+      const stripped = clean.replace(CN_SUFFIX, '').trim()
+      if (stripped && stripped !== clean) r = await queryOne(stripped)
+    }
   }
+
   if (!r) throw new CityNotFoundError(`找不到「${clean}」这个城市`)
 
   const item = {
     at: Date.now(),
     name: r.name || clean,
-    admin: r.admin1 || '',
+    admin: r.admin1 || parsed.province || '',
+    countryCode: r.country_code || (parsed.province ? 'CN' : ''),
     lat: r.latitude,
     lon: r.longitude,
   }
@@ -146,9 +179,15 @@ export function buildSnapshot(j, g, requestedName) {
   }
 
   const wind = num(c.wind_speed_10m)
+  const windDir = c.wind_direction_10m !== undefined && c.wind_direction_10m !== null
+    ? num(c.wind_direction_10m, null)
+    : null
+  const windGust = c.wind_gusts_10m !== undefined && c.wind_gusts_10m !== null
+    ? num(c.wind_gusts_10m, null)
+    : null
   const rainNow = RAIN_CODES.has(code) || num(c.precipitation) > 0.1
   const snowNow = SNOW_CODES.has(code)
-  const severe = SEVERE_CODES.has(code) || wind >= 35 || today.max >= 35 || today.min <= 0
+  const severe = SEVERE_CODES.has(code) || wind >= 35 || (windGust !== null && windGust >= 50) || today.max >= 35 || today.min <= 0
   const tempDropTomorrow = days[1] ? r0(today.max - days[1].max) : 0
 
   return {
@@ -158,6 +197,9 @@ export function buildSnapshot(j, g, requestedName) {
     utcOffsetSeconds,
     city: g.name || requestedName,
     admin: g.admin || '',
+    countryCode: g.countryCode || '',
+    lat: g.lat,
+    lon: g.lon,
     desc: CODE_TEXT[code] || '天气不明',
     code,
     temp,
@@ -172,10 +214,15 @@ export function buildSnapshot(j, g, requestedName) {
     rainWindow: detectRainWindow(hours, pops, precips, idx),
     days,
     wind,
+    windDir,
+    windGust,
     rainNow,
     snowNow,
     severe,
     tempDropTomorrow,
+    warnings: [],
+    aqi: null,
+    liveSource: '',
   }
 }
 
@@ -184,11 +231,11 @@ export async function fetchOpenMeteo(name, geo, saveGeo, fetchOpts) {
   const u = new URL('https://api.open-meteo.com/v1/forecast')
   u.searchParams.set('latitude', String(g.lat))
   u.searchParams.set('longitude', String(g.lon))
-  u.searchParams.set('current', 'temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m')
+  u.searchParams.set('current', 'temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m')
   u.searchParams.set('daily', 'temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code,uv_index_max')
   u.searchParams.set('hourly', 'precipitation_probability,precipitation,weather_code')
   u.searchParams.set('timezone', 'auto')
-  u.searchParams.set('forecast_days', '5')
+  u.searchParams.set('forecast_days', '7')
   const j = await getJson(u.href, fetchOpts)
   return buildSnapshot(j, g, name)
 }

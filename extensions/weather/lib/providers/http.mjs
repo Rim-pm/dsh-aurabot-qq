@@ -23,7 +23,7 @@ export async function getJson(url, { retries = 1, retryDelayMs = 350, timeoutMs 
       // 每次调用时再读取 globalThis.fetch，兼容测试动态替换全局 fetch
       const fn = fetchImpl || globalThis.fetch
       const res = await fn(url, {
-        headers: { 'user-agent': 'aurabot-weather/1.1' },
+        headers: { 'user-agent': 'aurabot-weather/1.2' },
         signal: AbortSignal.timeout(timeoutMs),
       })
       if (!res.ok) {

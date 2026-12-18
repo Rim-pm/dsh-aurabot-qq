@@ -96,3 +96,46 @@ test('静音 / dryRun / 静默时段不触发突变提醒；正常晚间降温�
   assert.equal(status.alert.sentToday, true)
   assert.match(status.alert.reason, /降温 8℃/)
 })
+
+test('官方预警提醒：橙/红预警可突破每日一次与早安 90 分钟避让，并按 alertid 去重', async (t) => {
+  Date.now = () => new Date('2026-11-05T07:30:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const snap = {
+    at: Date.now(),
+    day: '2026-11-05',
+    source: 'open-meteo',
+    utcOffsetSeconds: 28800,
+    city: '合肥',
+    desc: '大风',
+    code: 3,
+    temp: 12,
+    feels: 9,
+    min: 5,
+    max: 14,
+    pop: 10,
+    pop6: 10,
+    pop3: 10,
+    wind: 32,
+    rainNow: false,
+    snowNow: false,
+    severe: false,
+    warnings: [
+      { id: '340100_orange_1', title: '安徽省合肥市气象台发布寒潮橙色预警信号', type: '寒潮', level: '橙', levelText: '橙色预警', severity: 3, scope: 'city' },
+    ],
+    days: [{ date: '2026-11-05', min: 5, max: 14, pop: 10, code: 3, desc: '阴' }],
+  }
+
+  const env = makeSchedulerEnv({ snapshot: snap })
+  // 模拟刚刚发过早安，且当天普通 alertDone 已完成
+  env.store.state.greetedAt = Date.now() - 10 * 60_000
+  env.store.state.alertDone = '2026-11-05'
+
+  assert.equal(await env.scheduler.checkAlert(), true)
+  assert.equal(env.pushed.length, 1)
+  assert.match(env.pushed[0].text, /寒潮橙色预警/)
+
+  // 同一个 alertid 不重复发送
+  assert.equal(await env.scheduler.checkAlert(), false)
+  assert.equal(env.pushed.length, 1)
+})

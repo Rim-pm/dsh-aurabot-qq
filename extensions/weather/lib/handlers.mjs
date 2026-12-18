@@ -63,7 +63,7 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
       description: '查某个城市现在、今天或未来几天的天气（真实数据，含降雨概率、穿衣建议和降温提示）。有人问天气、未来几天/周末天气、或者聊到出门 / 下雨 / 穿衣时用；不填城市就查默认城市（群聊里必须先问清城市名）。',
       properties: {
         city: { type: 'string', description: '城市名，比如 杭州、上海、Tokyo；不知道就留空' },
-        days: { type: 'integer', description: '预报天数（1~5，默认 1；问明天/后天/周末/未来几天时填 2~5）' },
+        days: { type: 'integer', description: '预报天数（1~7，默认 1；问明天/后天/周末/未来几天/一周时填 2~7）' },
       },
       required: [],
       execute: async ({ city, days } = {}) => {
@@ -71,12 +71,12 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
         if (chat.kind !== 'private' && !reqCity) {
           return { ok: false, message: '要查哪个城市？得先说城市名' }
         }
-        const nDays = Math.max(1, Math.min(5, num(days, 1)))
+        const nDays = Math.max(1, Math.min(7, num(days, 1)))
         try {
           const s = await service.ensureWeather(reqCity, true)
           return {
             ok: true,
-            message: formatPlain(s, service.pct(), service.displayPlace(reqCity, s.city, allowDistrict), { days: nDays }),
+            message: formatPlain(s, service.pct(), service.displayPlace(reqCity, s.city, allowDistrict), { days: nDays, allowDistrict }),
           }
         } catch (error) {
           return { ok: false, message: String((error && error.message) || error) }
@@ -98,7 +98,7 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
       }
       try {
         const s = await service.ensureWeather(city, true)
-        return formatPlain(s, service.pct(), service.displayPlace(city, s.city, isOwnerPrivate), { days })
+        return formatPlain(s, service.pct(), service.displayPlace(city, s.city, isOwnerPrivate), { days, allowDistrict: isOwnerPrivate })
       } catch (error) {
         return `没查到：${String((error && error.message) || error)}`
       }
@@ -114,7 +114,7 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
     const q = api.core?.http?.query ? (api.core.http.query(req) || {}) : {}
     return {
       city: String(body.city !== undefined ? body.city : (q.city || '')).trim(),
-      days: Math.max(1, Math.min(5, num(body.days !== undefined ? body.days : q.days, 1))),
+      days: Math.max(1, Math.min(7, num(body.days !== undefined ? body.days : q.days, 1))),
     }
   }
 
@@ -128,6 +128,9 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
         ok: true,
         weather: formatPlain(s, service.pct(), service.displayPlace(city, s.city, true), { days }),
         days: Array.isArray(s.days) ? s.days.slice(0, days) : [],
+        warnings: Array.isArray(s.warnings) ? s.warnings : [],
+        aqi: s.aqi || null,
+        liveSource: s.liveSource || '',
         source: s.source || 'open-meteo',
         stale: Boolean(s.stale),
         updatedAt: s.at,
@@ -155,6 +158,9 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
       ok: true,
       weather: formatPlain(s, service.pct(), service.displayPlace('', s.city, true), { days }),
       days: Array.isArray(s.days) ? s.days.slice(0, days) : [],
+      warnings: Array.isArray(s.warnings) ? s.warnings : [],
+      aqi: s.aqi || null,
+      liveSource: s.liveSource || '',
       source: s.source || 'open-meteo',
       stale: Boolean(s.stale),
       sample,

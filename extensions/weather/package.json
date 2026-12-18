@@ -1,9 +1,9 @@
 {
   "name": "aurabot-weather",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
-  "description": "Aurabot 的天气 / 早安扩展：主人说早就顺口报天气、提醒带伞和穿衣；主人没开口，早上也会主动问候一次。数据来自 Open-Meteo",
+  "description": "Aurabot 的天气 / 早安扩展：支持 7 天预报、中央气象台官方预警、国内地面站实况校准与 AQI 口罩提醒",
   "license": "MIT",
   "engines": {
     "node": ">=22"

@@ -1,7 +1,7 @@
 // 离线测试：fetch 换成固定数据，不打真网络。
 import { test, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import mod from './index.mjs'
@@ -73,6 +73,12 @@ globalThis.fetch = async (url) => {
   }
   if (u.hostname.includes('wttr.in')) {
     return reply({}, 500)
+  }
+  if (u.hostname.includes('nmc.cn')) {
+    return reply({ msg: 'success', code: 0, data: { page: { list: [] }, provinceAlarms: [] } })
+  }
+  if (u.hostname.includes('air-quality-api')) {
+    return reply({ current: {} })
   }
   return reply(FORECAST)
 }
@@ -272,6 +278,8 @@ test('多日预报与命令解析：支持 /天气 上海 3天、/天气 未来 
   atTime(t)
   const { exp, reg } = makeHost()
   assert.deepEqual(exp.parseCommandArgs('上海 3天'), { city: '上海', days: 3 })
+  assert.deepEqual(exp.parseCommandArgs('上海 7天'), { city: '上海', days: 7 })
+  assert.deepEqual(exp.parseCommandArgs('一周'), { city: '', days: 7 })
   assert.deepEqual(exp.parseCommandArgs('未来'), { city: '', days: 5 })
   assert.deepEqual(exp.parseCommandArgs(''), { city: '', days: 1 })
 
@@ -303,6 +311,8 @@ test('容错链路：5xx 自动重试、主源故障切换 wttr.in、双源故�
     const u = new URL(String(url))
     if (u.hostname.includes('geocoding')) return reply({ results: [CITIES['合肥']] })
     if (u.hostname.includes('wttr.in')) return reply({}, 500)
+    if (u.hostname.includes('nmc.cn')) return reply({ msg: 'success', code: 0, data: { page: { list: [] }, provinceAlarms: [] } })
+    if (u.hostname.includes('air-quality-api')) return reply({ current: {} })
     forecastHits++
     if (forecastHits === 1) return reply({}, 500)
     return reply(FORECAST)
@@ -432,4 +442,77 @@ test('面板路由与 panel.js 语法校验', async (t) => {
   const panelSrc = readFileSync(new URL('./panel.js', import.meta.url), 'utf8')
   const fn = new Function('React', 'h', 'ui', 'call', panelSrc)
   assert.equal(typeof fn, 'function')
+})
+
+test('版本一致性与 v1.1.0 旧版缓存/地理编码升级兼容', async (t) => {
+  atTime(t)
+  const modJson = JSON.parse(readFileSync(new URL('./module.json', import.meta.url), 'utf8'))
+  const pkgJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+  assert.equal(mod.version, '1.2.0')
+  assert.equal(modJson.version, '1.2.0')
+  assert.equal(pkgJson.version, '1.2.0')
+  assert.equal(mod.id, modJson.id)
+
+  // 预置 v1.1.0 形态的 cache.json（缺少 warnings / aqi / liveSource / windDir / windGust）
+  // 以及旧 geo.json（缺少 countryCode，且直辖市 admin 为空）
+  const dir = mkdtempSync(join(tmpdir(), 'weather-upgrade-'))
+  writeFileSync(join(dir, 'cache.json'), JSON.stringify({
+    at: Date.now(),
+    requestedCity: '上海',
+    data: {
+      at: Date.now(),
+      day: '2026-11-05',
+      source: 'open-meteo',
+      utcOffsetSeconds: 28800,
+      city: '上海',
+      admin: '',
+      desc: '多云',
+      code: 2,
+      temp: 18,
+      feels: 17,
+      min: 12,
+      max: 21,
+      pop: 10,
+      pop6: 10,
+      pop3: 10,
+      wind: 8,
+      rainNow: false,
+      snowNow: false,
+      severe: false,
+      days: [{ date: '2026-11-05', min: 12, max: 21, pop: 10, code: 2, desc: '多云' }],
+    },
+  }))
+  writeFileSync(join(dir, 'geo.json'), JSON.stringify({
+    上海: { at: Date.now(), name: '上海', admin: '', lat: 31.22, longitude: 121.46, lon: 121.46 },
+  }))
+
+  let nmcAlarmHit = false
+  customFetch = async (url) => {
+    const u = new URL(String(url))
+    if (u.hostname.includes('nmc.cn')) {
+      if (u.pathname.includes('findAlarm')) {
+        nmcAlarmHit = true
+        return reply({
+          msg: 'success',
+          code: 0,
+          data: {
+            page: { list: [] },
+            provinceAlarms: [{ alertid: '310000_1', issuetime: '2026/11/05 07:00', title: '上海市气象台发布大风蓝色预警信号' }],
+          },
+        })
+      }
+      return reply([])
+    }
+    if (u.hostname.includes('air-quality-api')) return reply({ current: { us_aqi: 55 } })
+    return reply(FORECAST)
+  }
+
+  const h = makeHost({ dataDir: dir, settings: { city: '上海', district: '' } })
+  // 启动立即命中旧缓存且上下文格式化不崩
+  assert.match(h.exp.weatherLine(), /上海/)
+  // 强制刷新时，旧 geo.json 的直辖市无 admin 仍能推导出省码并触发 NMC 预警
+  const refreshed = await h.exp.ensureWeather('上海', true)
+  assert.equal(nmcAlarmHit, true)
+  assert.equal(refreshed.warnings.length, 1)
+  assert.equal(refreshed.warnings[0].type, '大风')
 })

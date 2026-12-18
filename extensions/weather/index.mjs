@@ -21,9 +21,9 @@ export { formatPlain, dayOf, umbrella, outfit, parseCommandArgs }
 export default {
   id: 'weather',
   name: '天气 · 早安',
-  version: '1.1.0',
+  version: '1.2.0',
   api: 1,
-  description: '主人说早就顺口报天气、提醒带伞和穿衣；主人没开口，早上也会主动问候一次；支持多日预报与突变天气提醒',
+  description: '主人说早就顺口报天气、提醒带伞和穿衣；主人没开口，早上也会主动问候一次；支持 7 天预报、中央气象台官方预警、国内实况校准与空气质量提醒',
   panel: 'panel.js',
   defaults: {
     city: '合肥',
@@ -35,6 +35,7 @@ export default {
     weekendLater: true,
     skipIfChatted: true,
     alertOn: true,
+    cnLiveOn: true,
   },
   settings: [
     { key: 'city', label: '城市', type: 'text', placeholder: '合肥', hint: '填你所在的城市（天气按城市查），改完下一轮就生效' },
@@ -46,12 +47,13 @@ export default {
     { key: 'weekendLater', label: '周末晚一点（+1.5 小时）', type: 'switch' },
     { key: 'skipIfChatted', label: '你已经说过话就不打扰', type: 'switch', hint: '你早上先说了「早」，她就不再补一条主动问候' },
     { key: 'alertOn', label: '突变天气提醒', type: 'switch', hint: '临近降雨或明天明显降温（≥6℃）/ 恶劣天气时，每天最多主动提醒一次' },
+    { key: 'cnLiveOn', label: '国内官方预警与实况校准', type: 'switch', hint: '开启后为国内城市叠加中央气象台实时预警、地面站实况与空气质量（免 Key，异常自动回退）' },
   ],
 
   setup(api) {
     const settings = () => api.settings()
     const store = createWeatherStore({ dataDir: api.dataDir })
-    const resolver = createWeatherResolver({ store, log: api.log })
+    const resolver = createWeatherResolver({ store, settings, log: api.log })
     const service = createWeatherService({ settings, store, resolver, log: api.log })
     const scheduler = createScheduler({
       settings,

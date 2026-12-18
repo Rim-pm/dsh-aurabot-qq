@@ -1,10 +1,10 @@
 {
   "id": "weather",
   "name": "天气 · 早安",
-  "version": "1.1.0",
-  "description": "主人私聊实时注入本地天气与穿衣/带伞建议，早上未开口自动发送自然早安，支持多日预报、Open-Meteo/wttr.in 双源容错与突变天气提醒。",
+  "version": "1.2.0",
+  "description": "主人私聊实时注入本地天气、穿衣/带伞与口罩建议，早上未开口自动发送自然早安，支持 7 天预报、Open-Meteo/wttr.in 双源容错、中央气象台官方预警与国内实况校准。",
   "category": "companion",
-  "tags": ["天气", "早安", "提醒", "多日预报"],
+  "tags": ["天气", "早安", "提醒", "多日预报", "预警", "空气质量"],
   "platforms": ["qq"],
   "author": "Rim-pm",
   "license": "MIT",
