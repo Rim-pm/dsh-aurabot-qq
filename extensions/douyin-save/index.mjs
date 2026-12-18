@@ -49,6 +49,7 @@ export default {
     draftMaxItems: 30,
     draftMaxMB: 1024,
     draftMaxImages: 30,
+    draftLedgerMaxItems: 500,
   },
   settings: [
     { key: 'auto', label: '收到链接就自动发', type: 'switch', hint: '关着时只有主人明确让她「下载发我」才会做' },
@@ -68,10 +69,11 @@ export default {
     { key: 'lookComments', label: '「你看看这个」默认顺带看几条热评', type: 'number', min: 0, max: 30, step: 1, hint: '0 = 默认不看（省时间也省 token）；她这次想多看会自己加' },
     { key: 'lookTranscript', label: '「你看看这个」默认读文字稿', type: 'switch', hint: '关掉后她默认只看标题 / 图，需要时才读稿（需启用 video-understand 或有 B 站字幕）' },
     { key: 'lookImages', label: '图集最多给她看几张', type: 'number', min: 1, max: 9, step: 1, hint: '每张都占视觉 token；默认 3 张，缩到 768px' },
-    { key: 'draftTtlHours', label: '草稿箱自动保留小时数', type: 'number', min: 1, max: 720, step: 1, hint: '未固定草稿到期自动清理；默认 72 小时' },
-    { key: 'draftMaxItems', label: '草稿箱最多保留条数', type: 'number', min: 5, max: 200, step: 1, hint: '超出后优先淘汰最旧未固定草稿；默认 30 条' },
+    { key: 'draftTtlHours', label: '草稿箱自动保留小时数', type: 'number', min: 1, max: 720, step: 1, hint: '未固定草稿到期后转为轻元数据账本并清理大文件；默认 72 小时' },
+    { key: 'draftMaxItems', label: '草稿箱活跃媒体上限条数', type: 'number', min: 5, max: 200, step: 1, hint: '超出后将最旧未固定草稿转为轻账本并释放大文件；默认 30 条' },
     { key: 'draftMaxMB', label: '草稿箱容量上限（MB）', type: 'number', min: 64, max: 10240, step: 64, hint: '软上限默认 1024 MB（1 GB）；达到 1.5 倍硬顶时拒收新草稿' },
     { key: 'draftMaxImages', label: '草稿箱单图集最多抓取张数', type: 'number', min: 1, max: 30, step: 1, hint: '仅用于手机草稿箱，QQ 发送仍受 9 张上限限制；默认 30 张' },
+    { key: 'draftLedgerMaxItems', label: '草稿轻账本最多保留条数', type: 'number', min: 50, max: 5000, step: 50, hint: '媒体过期清理后仍保留链接、自定义名称、文字稿与热评；超出后淘汰最旧未固定归档条目，默认 500 条' },
   ],
 
   setup(api) {

@@ -14,12 +14,13 @@ import {
 import { transcribePost, understandStatus } from './understand.mjs'
 
 export const DRAFT_ID_RE = /^[a-z0-9-]{6,40}$/
-export const ASSET_KEY_RE = /^(?:cover|video|bgm|(?:img|thumb)-(?:0[1-9]|[12]\d|30))$/
+export const ASSET_KEY_RE = /^(?:cover(?:-thumb)?|video|bgm|(?:img|thumb)-(?:0[1-9]|[12]\d|30))$/
 export const REQUEST_ID_RE = /^[a-zA-Z0-9._:-]{1,80}$/
 export const PRUNE_INTERVAL_MS = 15 * 60 * 1000
 export const ORPHAN_AGE_MS = 60 * 60 * 1000
 export const IDEM_TTL_MS = 60_000
 export const IDEM_MAX_ENTRIES = 128
+export const ARCHIVE_KEEP_THUMB_MAX_BYTES = 80 * 1024
 
 const SUBJOB_KEYS = new Set(['transcript', 'bgm', 'comments'])
 const ACTIVE_STATUSES = new Set(['queued', 'fetching'])
@@ -140,6 +141,44 @@ function makeBgmDisplayName(title, ext) {
   return `${base}.${ext || 'mp3'}`
 }
 
+function makeTranscriptPreview(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  return s ? s.slice(0, 120) : ''
+}
+
+function sanitizeCustomName(raw) {
+  return String(raw).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 120)
+}
+
+function parseOptionalBool(val) {
+  if (val === undefined || val === '' || val === null) return null
+  if (val === true || val === 'true' || val === '1') return true
+  if (val === false || val === 'false' || val === '0') return false
+  return null
+}
+
+function matchesKeyword(d, kw) {
+  if (!kw) return true
+  const fields = [
+    d.customName,
+    d.title,
+    d.author,
+    d.sourceUrl,
+    d.bgmMeta?.title,
+    d.bgmMeta?.author,
+    d.transcript?.text,
+  ]
+  for (const f of fields) {
+    if (f && String(f).toLowerCase().includes(kw)) return true
+  }
+  if (Array.isArray(d.tags)) {
+    for (const tag of d.tags) {
+      if (tag && String(tag).toLowerCase().includes(kw)) return true
+    }
+  }
+  return false
+}
+
 function canonicalSourceUrl(post, fallback) {
   if (post?.platform === 'douyin' && post.contentId) {
     if (post.kind === 'image_album') return `https://www.douyin.com/note/${post.contentId}`
@@ -195,12 +234,14 @@ export function createDraftStore({
     const maxMB = Number(s.draftMaxMB) > 0 ? Number(s.draftMaxMB) : 1024
     const rawImgs = Number(s.draftMaxImages)
     const maxImages = Math.max(1, Math.min(DRAFT_MAX_IMAGES, Number.isFinite(rawImgs) && rawImgs > 0 ? Math.trunc(rawImgs) : DRAFT_MAX_IMAGES))
+    const ledgerMaxItems = Number(s.draftLedgerMaxItems) > 0 ? Math.trunc(Number(s.draftLedgerMaxItems)) : 500
     const maxBytes = Math.round(maxMB * 1024 * 1024)
     const hardMaxBytes = Math.round(maxBytes * 1.5)
     return {
       ttlHours,
       ttlMs: Math.round(ttlHours * 3600_000),
       maxItems,
+      ledgerMaxItems,
       maxMB,
       maxImages,
       maxBytes,
@@ -340,12 +381,19 @@ export function createDraftStore({
     let activeCount = 0
     let readyCount = 0
     let failedCount = 0
+    let archivedCount = 0
     for (const d of items) {
       usedBytes += Number(d.totalBytes) || 0
       if (d.pinned) pinnedCount++
-      if (ACTIVE_STATUSES.has(d.status)) activeCount++
-      else if (d.status === 'ready') readyCount++
-      else if (d.status === 'failed') failedCount++
+      if (d.mediaExpired) {
+        archivedCount++
+      } else if (ACTIVE_STATUSES.has(d.status)) {
+        activeCount++
+      } else if (d.status === 'ready') {
+        readyCount++
+      } else if (d.status === 'failed') {
+        failedCount++
+      }
     }
     return {
       usedBytes,
@@ -353,11 +401,13 @@ export function createDraftStore({
       hardMaxBytes: q.hardMaxBytes,
       ttlHours: q.ttlHours,
       maxItems: q.maxItems,
+      ledgerMaxItems: q.ledgerMaxItems,
       count: items.length,
       pinnedCount,
       activeCount,
       readyCount,
       failedCount,
+      archivedCount,
       lastPrunedAt,
     }
   }
@@ -365,6 +415,9 @@ export function createDraftStore({
   function toSummary(d) {
     const sj = d.subjobs || initialSubjobs(d.kind)
     const prog = ACTIVE_STATUSES.has(d.status) ? liveProgress.get(d.id) : null
+    const transcriptPreview = makeTranscriptPreview(d.transcript?.text)
+    const bgmTitle = String(d.bgmMeta?.title || d.assets?.bgm?.name || '').trim()
+    const tags = Array.isArray(d.tags) ? d.tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8) : []
     return {
       id: d.id,
       status: d.status,
@@ -375,15 +428,21 @@ export function createDraftStore({
       contentId: String(d.contentId || ''),
       sourceUrl: String(d.sourceUrl || ''),
       title: String(d.title || ''),
+      ...(d.customName ? { customName: String(d.customName) } : {}),
       author: String(d.author || ''),
       ...(d.coverAsset ? { coverAsset: d.coverAsset } : {}),
+      ...(d.coverThumbAsset ? { coverThumbAsset: d.coverThumbAsset } : {}),
       durationMs: Number(d.durationMs) || 0,
       imageCount: Number(d.imageCount) || 0,
       totalBytes: Number(d.totalBytes) || 0,
       pinned: Boolean(d.pinned),
+      mediaExpired: Boolean(d.mediaExpired),
       hasTranscript: Boolean(d.transcript?.text),
+      ...(transcriptPreview ? { transcriptPreview } : {}),
       hasBgm: Boolean(d.assets?.bgm),
+      ...(bgmTitle ? { bgmTitle } : {}),
       hasComments: Boolean(d.comments && Array.isArray(d.comments.items) && d.comments.items.length > 0),
+      ...(tags.length ? { tags } : {}),
       subjobs: {
         transcript: sanitizeSubjob(sj.transcript, d.kind === 'video' ? 'idle' : 'unavailable'),
         bgm: sanitizeSubjob(sj.bgm, d.kind === 'live' || d.kind === 'profile' ? 'unavailable' : 'idle'),
@@ -391,7 +450,7 @@ export function createDraftStore({
       },
       createdAt: Number(d.createdAt) || 0,
       updatedAt: Number(d.updatedAt) || 0,
-      expiresAt: d.pinned ? null : (Number.isFinite(Number(d.expiresAt)) ? Number(d.expiresAt) : null),
+      expiresAt: d.pinned || d.mediaExpired ? null : (Number.isFinite(Number(d.expiresAt)) ? Number(d.expiresAt) : null),
     }
   }
 
@@ -408,6 +467,7 @@ export function createDraftStore({
       notes: Array.isArray(d.notes) ? [...d.notes] : [],
       assets: {
         ...(assets.cover ? { cover: { ...assets.cover } } : {}),
+        ...(assets.coverThumb ? { coverThumb: { ...assets.coverThumb } } : {}),
         ...(assets.video ? { video: { ...assets.video } } : {}),
         images: Array.isArray(assets.images) ? assets.images.map((x) => ({ ...x })) : [],
         ...(assets.bgm ? { bgm: { ...assets.bgm } } : {}),
@@ -425,10 +485,90 @@ export function createDraftStore({
     }
   }
 
+  function archiveDraftMedia(draft) {
+    if (!draft || draft.mediaExpired) return 0
+    const beforeBytes = Number(draft.totalBytes) || 0
+    const dir = draftDirOf(draft.id)
+    const thumbMeta = draft.files?.['cover-thumb']
+    let keptThumb = null
+
+    if (existsSync(dir)) {
+      if (thumbMeta?.fileName) {
+        const thumbPath = join(dir, thumbMeta.fileName)
+        try {
+          const lst = lstatSync(thumbPath)
+          if (lst.isFile() && !lst.isSymbolicLink() && lst.size > 0 && lst.size < ARCHIVE_KEEP_THUMB_MAX_BYTES) {
+            keptThumb = {
+              fileName: thumbMeta.fileName,
+              mime: String(thumbMeta.mime || 'image/jpeg'),
+              bytes: lst.size,
+              name: String(thumbMeta.name || thumbMeta.fileName),
+            }
+          }
+        } catch {}
+      }
+
+      if (keptThumb) {
+        try {
+          for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            if (entry.name === keptThumb.fileName && entry.isFile()) continue
+            rmSync(join(dir, entry.name), { recursive: true, force: true })
+          }
+        } catch {}
+      } else {
+        try { rmSync(dir, { recursive: true, force: true }) } catch {}
+      }
+    }
+
+    if (keptThumb) {
+      draft.files = { 'cover-thumb': keptThumb }
+      draft.assets = {
+        images: [],
+        coverThumb: {
+          key: 'cover-thumb',
+          name: keptThumb.name,
+          mime: keptThumb.mime,
+          bytes: keptThumb.bytes,
+        },
+      }
+      draft.coverAsset = ''
+      draft.coverThumbAsset = 'cover-thumb'
+      draft.totalBytes = keptThumb.bytes
+    } else {
+      draft.files = {}
+      draft.assets = { images: [] }
+      draft.coverAsset = ''
+      draft.coverThumbAsset = ''
+      draft.totalBytes = 0
+    }
+
+    draft.mediaExpired = true
+    draft.expiresAt = null
+    draft.pinned = false
+    if (draft.subjobs && typeof draft.subjobs === 'object') {
+      if (draft.kind === 'live' || draft.kind === 'profile') {
+        draft.subjobs.bgm = { state: 'unavailable' }
+      } else if (draft.subjobs.bgm?.state && draft.subjobs.bgm.state !== 'idle') {
+        draft.subjobs.bgm = { state: 'idle' }
+      }
+    }
+
+    return Math.max(0, beforeBytes - draft.totalBytes)
+  }
+
   function prune({ mode = 'expired', reserveSlots = 0, excludeId = '', nowMs = nowFn() } = {}) {
     const q = readQuotas()
     let removedCount = 0
+    let archivedCount = 0
     let freedBytes = 0
+
+    const archiveDraft = (d) => {
+      if (d.mediaExpired) return 0
+      const freed = archiveDraftMedia(d)
+      freedBytes += freed
+      archivedCount++
+      return freed
+    }
 
     const removeDraft = (d) => {
       const idx = items.indexOf(d)
@@ -440,18 +580,19 @@ export function createDraftStore({
     }
 
     if (mode === 'unpinned') {
-      const targets = items.filter((d) => !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
-      for (const d of targets) removeDraft(d)
+      const targets = items.filter((d) => !d.mediaExpired && !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
+      for (const d of targets) archiveDraft(d)
     } else {
-      // 1) TTL 过期清理
-      const expired = items.filter((d) => !isDraftBusy(d) && d.id !== excludeId && isDraftExpired(d, nowMs))
-      for (const d of expired) removeDraft(d)
+      // 1) TTL 过期归档：清大媒体，保留轻元数据账本
+      const expired = items.filter((d) => !d.mediaExpired && !isDraftBusy(d) && d.id !== excludeId && isDraftExpired(d, nowMs))
+      for (const d of expired) archiveDraft(d)
 
-      // 2) 条数软上限：优先淘汰最旧的失败/已完成未固定条目
+      // 2) 活跃媒体条数软上限：优先将最旧失败/未固定媒体条目标记归档
+      let activeMediaCount = items.filter((d) => !d.mediaExpired).length
       const maxAllowed = Math.max(0, q.maxItems - Math.max(0, Number(reserveSlots) || 0))
-      if (items.length > maxAllowed) {
+      if (activeMediaCount > maxAllowed) {
         const cands = items
-          .filter((d) => !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
+          .filter((d) => !d.mediaExpired && !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
           .sort((a, b) => {
             const pa = a.status === 'failed' ? 0 : 1
             const pb = b.status === 'failed' ? 0 : 1
@@ -459,20 +600,37 @@ export function createDraftStore({
             return (a.updatedAt || 0) - (b.updatedAt || 0)
           })
         for (const d of cands) {
-          if (items.length <= maxAllowed) break
-          removeDraft(d)
+          if (activeMediaCount <= maxAllowed) break
+          archiveDraft(d)
+          activeMediaCount--
         }
       }
 
-      // 3) 容量软上限：按 updatedAt 从旧到新清理未固定条目
+      // 3) 容量软上限：按 updatedAt 从旧到新归档未固定媒体条目
       let used = items.reduce((acc, d) => acc + (Number(d.totalBytes) || 0), 0)
       if (used > q.maxBytes) {
         const cands = items
-          .filter((d) => !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
+          .filter((d) => !d.mediaExpired && !d.pinned && !isDraftBusy(d) && d.id !== excludeId)
           .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0))
         for (const d of cands) {
           if (used <= q.maxBytes) break
-          used -= Number(d.totalBytes) || 0
+          used -= archiveDraft(d)
+        }
+      }
+
+      // 4) 轻元数据账本总上限（默认 500 条）：超出时只淘汰最旧的已过期/失败非固定条目
+      if (items.length > q.ledgerMaxItems) {
+        const evictCands = items
+          .filter((d) => !d.pinned && !isDraftBusy(d) && d.id !== excludeId && (d.mediaExpired || d.status === 'failed'))
+          .sort((a, b) => {
+            const dt = (a.updatedAt || 0) - (b.updatedAt || 0)
+            if (dt !== 0) return dt
+            const pa = a.status === 'failed' ? 0 : 1
+            const pb = b.status === 'failed' ? 0 : 1
+            return pa - pb
+          })
+        for (const d of evictCands) {
+          if (items.length <= q.ledgerMaxItems) break
           removeDraft(d)
         }
       }
@@ -483,6 +641,7 @@ export function createDraftStore({
     saveIndex()
     return {
       removedCount,
+      archivedCount,
       freedBytes,
       storage: getStorageStats(),
     }
@@ -799,6 +958,7 @@ export function createDraftStore({
         ...(Array.isArray(post._rawComments) && post._rawComments.length ? { rawComments: post._rawComments.slice(0, 30) } : {}),
       }
 
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
       const mat = await materializeMedia(api, post, dir, s, {
         maxImages: q.maxImages,
         maxMB: s.maxMB,
@@ -817,9 +977,24 @@ export function createDraftStore({
       draft.files = mat.files
       draft.assets = mat.assets
       draft.coverAsset = mat.coverAsset || ''
+      draft.coverThumbAsset = mat.coverThumbAsset || ''
       draft.imageCount = mat.imageCount
       draft.totalBytes = mat.totalBytes
-      draft.subjobs = initialSubjobs(draft.kind)
+      draft.mediaExpired = false
+      const nextSubjobs = initialSubjobs(draft.kind)
+      if (draft.transcript?.text && draft.kind === 'video') {
+        nextSubjobs.transcript = {
+          state: 'ready',
+          updatedAt: Number.isFinite(Number(draft.transcript.updatedAt)) ? Number(draft.transcript.updatedAt) : atMs,
+        }
+      }
+      if (draft.comments && Array.isArray(draft.comments.items) && draft.comments.items.length > 0 && draft.kind !== 'live' && draft.kind !== 'profile') {
+        nextSubjobs.comments = {
+          state: 'ready',
+          updatedAt: Number.isFinite(Number(draft.comments.updatedAt)) ? Number(draft.comments.updatedAt) : atMs,
+        }
+      }
+      draft.subjobs = nextSubjobs
       draft.status = 'ready'
       draft.updatedAt = atMs
       draft.expiresAt = draft.pinned ? null : atMs + q.ttlMs
@@ -833,17 +1008,17 @@ export function createDraftStore({
       const flags = pendingFlags.get(draftId)
       pendingFlags.delete(draftId)
       if (flags && draft.kind !== 'live' && draft.kind !== 'profile') {
-        if (flags.transcript && draft.kind === 'video') {
+        if (flags.transcript && draft.kind === 'video' && !draft.transcript?.text) {
           draft.subjobs.transcript = { state: 'running', updatedAt: nowFn() }
           saveIndex()
           enqueue(() => runTranscribeJob(draftId))
         }
-        if (flags.bgm) {
+        if (flags.bgm && !draft.assets?.bgm) {
           draft.subjobs.bgm = { state: 'running', updatedAt: nowFn() }
           saveIndex()
           enqueue(() => runBgmJob(draftId))
         }
-        if (flags.comments) {
+        if (flags.comments && !(draft.comments?.items?.length)) {
           draft.subjobs.comments = { state: 'running', updatedAt: nowFn() }
           saveIndex()
           enqueue(() => runCommentsJob(draftId, flags.commentCount || 10))
@@ -851,7 +1026,8 @@ export function createDraftStore({
       }
 
       const stAfter = getStorageStats()
-      if (stAfter.usedBytes > stAfter.maxBytes || stAfter.count > stAfter.maxItems) {
+      const activeMediaCount = items.filter((d) => !d.mediaExpired).length
+      if (stAfter.usedBytes > stAfter.maxBytes || activeMediaCount > stAfter.maxItems || stAfter.count > stAfter.ledgerMaxItems) {
         prune({ mode: 'expired', excludeId: draftId, nowMs: nowFn() })
       }
     } catch (error) {
@@ -867,11 +1043,25 @@ export function createDraftStore({
       draft.files = {}
       draft.assets = { images: [] }
       draft.coverAsset = ''
+      draft.coverThumbAsset = ''
       draft.imageCount = 0
       draft.totalBytes = 0
-      draft.subjobs = initialSubjobs(draft.kind)
+      const failSubjobs = initialSubjobs(draft.kind)
+      if (draft.transcript?.text && draft.kind === 'video') {
+        failSubjobs.transcript = {
+          state: 'ready',
+          updatedAt: Number.isFinite(Number(draft.transcript.updatedAt)) ? Number(draft.transcript.updatedAt) : atMs,
+        }
+      }
+      if (draft.comments && Array.isArray(draft.comments.items) && draft.comments.items.length > 0 && draft.kind !== 'live' && draft.kind !== 'profile') {
+        failSubjobs.comments = {
+          state: 'ready',
+          updatedAt: Number.isFinite(Number(draft.comments.updatedAt)) ? Number(draft.comments.updatedAt) : atMs,
+        }
+      }
+      draft.subjobs = failSubjobs
       draft.updatedAt = atMs
-      draft.expiresAt = draft.pinned ? null : atMs + q.ttlMs
+      draft.expiresAt = draft.pinned || draft.mediaExpired ? null : atMs + q.ttlMs
       pendingFlags.delete(draftId)
       saveIndex()
     }
@@ -882,27 +1072,37 @@ export function createDraftStore({
     try { classified = classifyLink(link) } catch {}
     const cached = history?.getCached?.(link) || null
 
-    for (const d of items) {
-      if (!['queued', 'fetching', 'ready'].includes(d.status)) continue
-      if (isDraftExpired(d, atMs)) continue
-      if (d.sourceUrl === link) return d
-      if (Array.isArray(d._internal?.rawUrls) && d._internal.rawUrls.includes(link)) return d
+    const matchesDraft = (d) => {
+      if (d.sourceUrl === link) return true
+      if (Array.isArray(d._internal?.rawUrls) && d._internal.rawUrls.includes(link)) return true
       if (classified && classified.id && classified.targetKind !== 'short') {
         if (d.platform === classified.platform && d.contentId === classified.id) {
           if (classified.platform === 'bilibili' && classified.targetKind === 'video') {
-            if ((d.parts?.current || 1) === (classified.page || 1)) return d
+            if ((d.parts?.current || 1) === (classified.page || 1)) return true
           } else {
-            return d
+            return true
           }
         }
       }
       if (cached && cached.contentId && d.platform === cached.platform && d.contentId === cached.contentId) {
         if (cached.platform === 'bilibili' && cached.kind === 'video') {
-          if ((d.parts?.current || 1) === (cached.partIndex || 1)) return d
+          if ((d.parts?.current || 1) === (cached.partIndex || 1)) return true
         } else {
-          return d
+          return true
         }
       }
+      return false
+    }
+
+    for (const d of items) {
+      if (d.mediaExpired) continue
+      if (!['queued', 'fetching', 'ready'].includes(d.status)) continue
+      if (isDraftExpired(d, atMs)) continue
+      if (matchesDraft(d)) return d
+    }
+    for (const d of items) {
+      if (!d.mediaExpired) continue
+      if (matchesDraft(d)) return d
     }
     return null
   }
@@ -1018,6 +1218,35 @@ export function createDraftStore({
             ...(hit._internal || {}),
             rawUrls: mergeRawUrls(hit._internal?.rawUrls, link),
           }
+          if (hit.mediaExpired) {
+            const storageBefore = getStorageStats()
+            if (storageBefore.usedBytes >= storageBefore.hardMaxBytes) {
+              return {
+                ok: false,
+                code: 507,
+                message: '服务端草稿箱空间已满，请先清理或取消固定旧草稿',
+              }
+            }
+            cancelledIds.delete(hit.id)
+            hit.status = 'queued'
+            delete hit.error
+            hit.updatedAt = atMs
+            liveProgress.set(hit.id, { stage: 'queued', label: '等待恢复媒体', percent: null, updatedAt: atMs })
+            pendingFlags.set(hit.id, {
+              transcript: Boolean(withTranscript) && !hit.transcript?.text,
+              bgm: Boolean(withBgm) && !hit.assets?.bgm,
+              comments: Boolean(withComments) && !(hit.comments?.items?.length),
+              commentCount: 10,
+            })
+            saveIndex()
+            enqueue(() => runCaptureJob(hit.id))
+            return {
+              ok: true,
+              reused: true,
+              draft: toSummary(hit),
+              storage: getStorageStats(),
+            }
+          }
           if (hit.status === 'ready') {
             if (withTranscript) triggerSubjobIfNeeded(hit, 'transcript')
             if (withBgm) triggerSubjobIfNeeded(hit, 'bgm')
@@ -1071,10 +1300,12 @@ export function createDraftStore({
         title: '',
         author: '',
         coverAsset: '',
+        coverThumbAsset: '',
         durationMs: 0,
         imageCount: 0,
         totalBytes: 0,
         pinned: false,
+        mediaExpired: false,
         description: '',
         tags: [],
         stats: {},
@@ -1111,21 +1342,35 @@ export function createDraftStore({
     })
   }
 
-  function listDrafts({ status = '', platform = '', kind = '', hasTranscript, limit = 20, offset = 0 } = {}) {
+  function listDrafts({
+    status = '',
+    platform = '',
+    kind = '',
+    hasTranscript,
+    hasBgm,
+    includeArchived = true,
+    q = '',
+    limit = 20,
+    offset = 0,
+  } = {}) {
     const atMs = nowFn()
+    const wantTranscript = parseOptionalBool(hasTranscript)
+    const wantBgm = parseOptionalBool(hasBgm)
+    const parsedArchived = parseOptionalBool(includeArchived)
+    const wantArchived = parsedArchived === null ? true : parsedArchived
+    const kw = String(q || '').trim().toLowerCase()
+
     const filtered = items
-      .filter((d) => !isDraftExpired(d, atMs))
+      .filter((d) => wantArchived || (!d.mediaExpired && !isDraftExpired(d, atMs)))
       .filter((d) => !status || d.status === status)
       .filter((d) => !platform || d.platform === platform)
       .filter((d) => !kind || d.kind === kind)
-      .filter((d) => {
-        if (hasTranscript === undefined || hasTranscript === '' || hasTranscript === null) return true
-        const want = hasTranscript === true || hasTranscript === 'true' || hasTranscript === '1'
-        return Boolean(d.transcript?.text) === want
-      })
+      .filter((d) => wantTranscript === null || Boolean(d.transcript?.text) === wantTranscript)
+      .filter((d) => wantBgm === null || Boolean(d.assets?.bgm) === wantBgm)
+      .filter((d) => matchesKeyword(d, kw))
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
 
-    const nLimit = Math.max(1, Math.min(50, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 20))
+    const nLimit = Math.max(1, Math.min(100, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 20))
     const nOffset = Math.max(0, Number.isFinite(Number(offset)) ? Math.trunc(Number(offset)) : 0)
     return {
       ok: true,
@@ -1146,13 +1391,16 @@ export function createDraftStore({
     return { ok: true, draft: toDetail(draft) }
   }
 
-  function runAction({ id, action, count, requestId = '' } = {}) {
+  function runAction({ id, action, count, name, requestId = '' } = {}) {
     if (!DRAFT_ID_RE.test(String(id || ''))) {
       return { ok: false, code: 400, message: '草稿 id 格式不合法' }
     }
-    const allowed = new Set(['transcribe', 'bgm', 'comments', 'retry', 'pin', 'unpin'])
+    const allowed = new Set(['transcribe', 'bgm', 'comments', 'retry', 'pin', 'unpin', 'rename'])
     if (!allowed.has(action)) {
-      return { ok: false, code: 400, message: 'action 仅支持 transcribe、bgm、comments、retry、pin 或 unpin' }
+      return { ok: false, code: 400, message: 'action 仅支持 transcribe、bgm、comments、retry、pin、unpin 或 rename' }
+    }
+    if (action === 'rename' && typeof name !== 'string') {
+      return { ok: false, code: 400, message: 'name 必须是字符串' }
     }
     if (requestId && !REQUEST_ID_RE.test(requestId)) {
       return { ok: false, code: 400, message: 'requestId 格式不合法' }
@@ -1161,7 +1409,8 @@ export function createDraftStore({
     const nCount = action === 'comments'
       ? Math.max(1, Math.min(30, Number.isFinite(Number(count)) ? Math.trunc(Number(count)) : 10))
       : undefined
-    const fingerprint = JSON.stringify({ id, action, count: nCount ?? null })
+    const cleanRename = action === 'rename' ? sanitizeCustomName(name) : undefined
+    const fingerprint = JSON.stringify({ id, action, count: nCount ?? null, name: cleanRename ?? null })
 
     return withIdem('action', requestId, fingerprint, () => {
       const draft = findById(id)
@@ -1171,6 +1420,19 @@ export function createDraftStore({
 
       const atMs = nowFn()
       const q = readQuotas()
+
+      if (action === 'rename') {
+        if (cleanRename) draft.customName = cleanRename
+        else delete draft.customName
+        draft.updatedAt = atMs
+        saveIndex()
+        return {
+          ok: true,
+          queued: false,
+          message: cleanRename ? '已更新草稿名称' : '已恢复使用作品原标题',
+          draft: toDetail(draft),
+        }
+      }
 
       if (action === 'pin') {
         draft.pinned = true
@@ -1182,7 +1444,7 @@ export function createDraftStore({
 
       if (action === 'unpin') {
         draft.pinned = false
-        draft.expiresAt = atMs + q.ttlMs
+        draft.expiresAt = draft.mediaExpired ? null : atMs + q.ttlMs
         draft.updatedAt = atMs
         saveIndex()
         return { ok: true, queued: false, message: '已取消固定，将按保留期限自动清理', draft: toDetail(draft) }
@@ -1192,21 +1454,22 @@ export function createDraftStore({
         if (ACTIVE_STATUSES.has(draft.status)) {
           return { ok: true, queued: false, message: '正在抓取中', draft: toDetail(draft) }
         }
-        if (draft.status === 'ready') {
+        if (draft.status === 'ready' && !draft.mediaExpired) {
           return { ok: false, code: 400, message: '该草稿已就绪，无需重试' }
         }
         const storage = getStorageStats()
         if (storage.usedBytes >= storage.hardMaxBytes) {
           return { ok: false, code: 507, message: '服务端草稿箱空间已满，请先清理或取消固定旧草稿' }
         }
+        const wasExpired = Boolean(draft.mediaExpired)
         cancelledIds.delete(id)
         draft.status = 'queued'
         delete draft.error
         draft.updatedAt = atMs
-        liveProgress.set(id, { stage: 'queued', label: '等待重试', percent: null, updatedAt: atMs })
+        liveProgress.set(id, { stage: 'queued', label: wasExpired ? '等待恢复媒体' : '等待重试', percent: null, updatedAt: atMs })
         saveIndex()
         enqueue(() => runCaptureJob(id))
-        return { ok: true, queued: true, message: '已重新加入抓取队列', draft: toDetail(draft) }
+        return { ok: true, queued: true, message: wasExpired ? '已重新加入抓取队列恢复媒体' : '已重新加入抓取队列', draft: toDetail(draft) }
       }
 
       if (draft.status !== 'ready') {
@@ -1386,7 +1649,13 @@ export function createDraftStore({
     getStorageStats,
     getOverview,
     getMobileSummary,
-    whenIdle: () => queueTail,
+    whenIdle: async () => {
+      while (true) {
+        const tail = queueTail
+        await tail
+        if (tail === queueTail) break
+      }
+    },
     dispose,
   }
 }

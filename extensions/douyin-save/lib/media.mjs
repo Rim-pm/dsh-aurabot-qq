@@ -576,6 +576,28 @@ async function saveCoverToDir(api, coverUrl, targetDir, { referer, cookie, ffmpe
   }
 }
 
+async function createCoverThumb(api, coverPath, targetDir, { ffmpeg, imgLibImpl }) {
+  try {
+    const st = statSync(coverPath)
+    if (!st.isFile() || st.size <= 0 || st.size > 25 * 1024 * 1024) return null
+    const buf = readFileSync(coverPath)
+    const thumbBuf = await shrinkToThumbJpeg(api, buf, 360, ffmpeg, imgLibImpl)
+    if (!thumbBuf || !thumbBuf.length) return null
+    const fileName = 'cover-thumb.jpg'
+    writeFileSync(join(targetDir, fileName), thumbBuf)
+    return {
+      key: 'cover-thumb',
+      fileName,
+      mime: 'image/jpeg',
+      bytes: thumbBuf.length,
+      name: fileName,
+    }
+  } catch (error) {
+    api.log?.debug?.('生成轻量封面缩略图失败（不影响正文）：', error.message)
+    return null
+  }
+}
+
 /**
  * 纯文件产出函数：把已解析的 MediaPost 媒体内容流式落盘到 targetDir，
  * 同时产出图集 360px 缩略图供移动端列表/九宫格秒开，不发送任何 QQ 消息。
@@ -608,17 +630,27 @@ export async function materializeMedia(api, data, targetDir, settings, {
       referer, cookie, ffmpeg, title, fetchImpl, runImpl,
     })
     const assets = { images: [] }
+    let totalBytes = 0
+    let coverThumb = null
     if (cover) {
       files.cover = { fileName: cover.fileName, mime: cover.mime, bytes: cover.bytes, name: cover.name }
       assets.cover = { key: 'cover', name: cover.name, mime: cover.mime, bytes: cover.bytes }
+      totalBytes += cover.bytes
+      coverThumb = await createCoverThumb(api, join(targetDir, cover.fileName), targetDir, { ffmpeg, imgLibImpl })
+      if (coverThumb) {
+        files['cover-thumb'] = { fileName: coverThumb.fileName, mime: coverThumb.mime, bytes: coverThumb.bytes, name: coverThumb.name }
+        assets.coverThumb = { key: 'cover-thumb', name: coverThumb.name, mime: coverThumb.mime, bytes: coverThumb.bytes }
+        totalBytes += coverThumb.bytes
+      }
     }
     return {
       kind,
       files,
       assets,
       coverAsset: cover ? 'cover' : '',
+      coverThumbAsset: coverThumb ? 'cover-thumb' : '',
       imageCount: 0,
-      totalBytes: cover ? cover.bytes : 0,
+      totalBytes,
     }
   }
 
@@ -628,6 +660,7 @@ export async function materializeMedia(api, data, targetDir, settings, {
     const list = (media.images || []).slice(0, capImages)
     const images = []
     let totalBytes = 0
+    let coverThumb = null
 
     for (let i = 0; i < list.length; i++) {
       const img = list[i]
@@ -708,6 +741,23 @@ export async function materializeMedia(api, data, targetDir, settings, {
               name: `thumb-${pad}.jpg`,
             }
             totalBytes += thumbBytes
+            if (images.length === 0 && !coverThumb) {
+              writeFileSync(join(targetDir, 'cover-thumb.jpg'), thumbBuf)
+              coverThumb = {
+                key: 'cover-thumb',
+                fileName: 'cover-thumb.jpg',
+                mime: 'image/jpeg',
+                bytes: thumbBytes,
+                name: 'cover-thumb.jpg',
+              }
+              files['cover-thumb'] = {
+                fileName: coverThumb.fileName,
+                mime: coverThumb.mime,
+                bytes: coverThumb.bytes,
+                name: coverThumb.name,
+              }
+              totalBytes += thumbBytes
+            }
           }
         }
       } catch (error) {
@@ -737,8 +787,12 @@ export async function materializeMedia(api, data, targetDir, settings, {
     return {
       kind: 'image_album',
       files,
-      assets: { images },
+      assets: {
+        ...(coverThumb ? { coverThumb: { key: 'cover-thumb', name: coverThumb.name, mime: coverThumb.mime, bytes: coverThumb.bytes } } : {}),
+        images,
+      },
       coverAsset,
+      coverThumbAsset: coverThumb ? 'cover-thumb' : '',
       imageCount: images.length,
       totalBytes,
     }
@@ -851,13 +905,20 @@ export async function materializeMedia(api, data, targetDir, settings, {
   const cover = await saveCoverToDir(api, data?.cover, targetDir, {
     referer, cookie, ffmpeg, title, fetchImpl, runImpl,
   })
+  let coverThumb = null
   if (cover) {
     files.cover = { fileName: cover.fileName, mime: cover.mime, bytes: cover.bytes, name: cover.name }
     totalBytes += cover.bytes
+    coverThumb = await createCoverThumb(api, join(targetDir, cover.fileName), targetDir, { ffmpeg, imgLibImpl })
+    if (coverThumb) {
+      files['cover-thumb'] = { fileName: coverThumb.fileName, mime: coverThumb.mime, bytes: coverThumb.bytes, name: coverThumb.name }
+      totalBytes += coverThumb.bytes
+    }
   }
 
   const assets = {
     ...(cover ? { cover: { key: 'cover', name: cover.name, mime: cover.mime, bytes: cover.bytes } } : {}),
+    ...(coverThumb ? { coverThumb: { key: 'cover-thumb', name: coverThumb.name, mime: coverThumb.mime, bytes: coverThumb.bytes } } : {}),
     video: {
       key: 'video',
       name: videoName,
@@ -874,6 +935,7 @@ export async function materializeMedia(api, data, targetDir, settings, {
     files,
     assets,
     coverAsset: cover ? 'cover' : '',
+    coverThumbAsset: coverThumb ? 'cover-thumb' : '',
     imageCount: 0,
     totalBytes,
   }

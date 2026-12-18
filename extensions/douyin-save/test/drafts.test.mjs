@@ -550,24 +550,34 @@ test('draftStore：TTL 过期、pinned 免淘汰、maxItems/maxMB 淘汰、507 �
   const d2 = await store.createDraft({ text: 'https://www.douyin.com/video/2' })
   await store.whenIdle()
 
-  // 前进 2 小时 -> TTL 清理掉 d2，但保留 pinned 的 d1
+  // 前进 2 小时 -> TTL 将 d2 归档瘦身（保留轻元数据，清空大媒体），同时保留 pinned 的 d1
   curClock += 2 * 3600_000
   const pRes = store.prune({ mode: 'expired' })
-  assert.equal(pRes.removedCount, 1)
-  assert.equal(store.getDraftDetail(d2.draft.id).code, 404)
+  assert.equal(pRes.archivedCount, 1)
+  assert.equal(pRes.removedCount, 0)
+  const d2Arch = store.getDraftDetail(d2.draft.id)
+  assert.equal(d2Arch.ok, true)
+  assert.equal(d2Arch.draft.mediaExpired, true)
+  assert.equal(d2Arch.draft.totalBytes, 0)
+  assert.equal(d2Arch.draft.expiresAt, null)
+  assert.equal(existsSync(join(dataRoot, 'drafts', d2.draft.id)), false)
   assert.equal(store.getDraftDetail(d1.draft.id).ok, true)
+  assert.equal(store.getDraftDetail(d1.draft.id).draft.mediaExpired, false)
 
-  // 2) maxItems = 3：连续创建 4 条未固定，总数应控制在 <= 3（pinned + 最新 2 条）
+  // 2) maxItems = 3：连续创建 4 条未固定，活跃媒体条目（includeArchived:false）应控制在 <= 3（pinned + 最新 2 条）
   for (const n of [3, 4, 5, 6]) {
     curClock += 1000
     await store.createDraft({ text: `https://www.douyin.com/video/${n}` })
     await store.whenIdle()
   }
-  const listAfterItems = store.listDrafts({ limit: 20 })
+  const listAfterItems = store.listDrafts({ includeArchived: false, limit: 20 })
   assert.equal(listAfterItems.total, 3)
-  assert.ok(listAfterItems.items.some((x) => x.id === d1.draft.id), 'pinned 条目不得被 maxItems 淘汰')
+  assert.ok(listAfterItems.items.some((x) => x.id === d1.draft.id), 'pinned 条目不得被 maxItems 归档')
+  const listAll = store.listDrafts({ limit: 20 })
+  assert.equal(listAll.total, 6)
+  assert.equal(listAll.storage.archivedCount, 3)
 
-  // 3) 软上限淘汰：draftMaxMB = 1 (1MB)，创建 700KB + 700KB -> 淘汰较旧的未固定条目
+  // 3) 软上限淘汰：draftMaxMB = 1 (1MB)，创建 700KB + 700KB -> 最旧未固定条目被归档瘦身释放磁盘
   store.prune({ mode: 'unpinned' })
   blobSize = 700 * 1024
   curClock += 1000
@@ -576,8 +586,11 @@ test('draftStore：TTL 过期、pinned 免淘汰、maxItems/maxMB 淘汰、507 �
   curClock += 1000
   const s2 = await store.createDraft({ text: 'https://www.douyin.com/video/702' })
   await store.whenIdle()
-  assert.equal(store.getDraftDetail(s1.draft.id).code, 404, '超出软上限后最旧未固定条目应被淘汰')
-  assert.equal(store.getDraftDetail(s2.draft.id).ok, true)
+  const s1Det = store.getDraftDetail(s1.draft.id)
+  assert.equal(s1Det.ok, true)
+  assert.equal(s1Det.draft.mediaExpired, true, '超出软上限后最旧未固定条目应被归档瘦身')
+  assert.equal(s1Det.draft.totalBytes, 0)
+  assert.equal(store.getDraftDetail(s2.draft.id).draft.mediaExpired, false)
 
   // 4) 硬顶 507 拦截：将超过 1.5MB 的条目固定，使其无法淘汰，新建必须返回 507
   store.prune({ mode: 'unpinned' })
@@ -952,4 +965,394 @@ test('drafts：抓取过程暴露实时 progress、sourceUrl 规范化、短链�
   await store.createDraft({ text: 'https://www.douyin.com/video/999000111' })
   await store.whenIdle()
   assert.ok(warnLogs.some((line) => line.includes('草稿抓取失败') && line.includes('模拟解析失败')))
+})
+
+// ---------- 9. 长期账本、关键词检索/筛选、rename、归档复抓与 cover-thumb / Range ----------
+
+test('drafts：P1 列表检索(q/hasBgm/includeArchived/limit<=100) 与 DraftSummary 轻量摘要字段', async (t) => {
+  const { api } = makeTestApi(t, {
+    settings: { draftTtlHours: 1, draftMaxItems: 30, draftLedgerMaxItems: 500 },
+    vu: {
+      status: () => ({ enabled: true }),
+      understand: async () => ({
+        transcript: { text: '  第一行   文字稿内容包含关键词Alpha，以及很多后续正文'.padEnd(160, '字'), source: 'asr' },
+      }),
+    },
+  })
+
+  let curClock = 1_700_000_000_000
+  const resolver = {
+    resolve: async (text) => {
+      const id = text.includes('200') ? '200' : '100'
+      const isB = id === '200'
+      return {
+        link: `https://www.douyin.com/video/${id}`,
+        post: {
+          platform: 'douyin',
+          kind: 'video',
+          contentId: id,
+          url: `https://www.douyin.com/video/${id}`,
+          title: isB ? '日常Vlog' : '摄影调色教程',
+          tags: isB ? ['生活', '日常'] : Array.from({ length: 12 }, (_, i) => `标签${i + 1}`),
+          author: { name: isB ? '李四' : '张三' },
+          durationMs: 12000,
+          cover: `https://cdn.example/${id}-cover.jpg`,
+          media: {
+            video: { url: `https://cdn.example/${id}.mp4` },
+            images: [],
+            audio: isB ? { title: 'SummerBreeze', author: 'MusicMaker', url: 'https://cdn.example/bgm.mp3', durationMs: 12000 } : null,
+          },
+        },
+      }
+    },
+    comments: async () => ({ ok: true, items: [] }),
+    subtitle: async () => '',
+  }
+
+  const fakeFetch = async (url) => {
+    const u = String(url)
+    if (u.includes('bgm.mp3')) return new Response(Buffer.from([0x49, 0x44, 0x33, 1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+    if (u.includes('cover.jpg')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    return new Response(Buffer.from([0, 0, 0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
+  }
+
+  const store = createDraftStore({
+    api,
+    settings: () => api.settings(),
+    resolver,
+    history: { savedToday: () => 0, bumpSaved: () => 1, getCached: () => null },
+    fetchImpl: fakeFetch,
+    now: () => curClock,
+    disableTimer: true,
+  })
+
+  const d1 = await store.createDraft({ text: 'https://www.douyin.com/video/100', withTranscript: true })
+  curClock += 1000
+  const d2 = await store.createDraft({ text: 'https://www.douyin.com/video/200', withBgm: true })
+  await store.whenIdle()
+
+  // 给 d1 改名
+  await store.runAction({ id: d1.draft.id, action: 'rename', name: '我的调色收藏' })
+
+  // 摘要字段检查
+  const listAll = store.listDrafts({ limit: 150 })
+  assert.equal(listAll.total, 2)
+  const s1 = listAll.items.find((x) => x.id === d1.draft.id)
+  const s2 = listAll.items.find((x) => x.id === d2.draft.id)
+  assert.equal(s1.customName, '我的调色收藏')
+  assert.equal(s1.mediaExpired, false)
+  assert.equal(s1.coverThumbAsset, 'cover-thumb')
+  assert.equal(s1.tags.length, 8, 'DraftSummary.tags 最多 8 个')
+  assert.ok(s1.transcriptPreview.startsWith('第一行 文字稿内容包含关键词Alpha'))
+  assert.ok(s1.transcriptPreview.length <= 120)
+  assert.equal(s1.hasBgm, false)
+  assert.equal(s2.hasBgm, true)
+  assert.equal(s2.bgmTitle, 'SummerBreeze')
+
+  // q 关键词匹配（customName / title / author / sourceUrl / tags / bgmMeta / transcript）
+  assert.equal(store.listDrafts({ q: '调色收藏' }).items[0].id, d1.draft.id)
+  assert.equal(store.listDrafts({ q: 'alpha' }).items[0].id, d1.draft.id)
+  assert.equal(store.listDrafts({ q: '标签11' }).items[0].id, d1.draft.id)
+  assert.equal(store.listDrafts({ q: 'summerbreeze' }).items[0].id, d2.draft.id)
+  assert.equal(store.listDrafts({ q: 'musicmaker' }).items[0].id, d2.draft.id)
+  assert.equal(store.listDrafts({ q: 'video/200' }).items[0].id, d2.draft.id)
+
+  // hasBgm 筛选
+  assert.deepEqual(store.listDrafts({ hasBgm: 'true' }).items.map((x) => x.id), [d2.draft.id])
+  assert.deepEqual(store.listDrafts({ hasBgm: '0' }).items.map((x) => x.id), [d1.draft.id])
+
+  // TTL 过期后归档，默认 includeArchived=true 仍能搜到，includeArchived=false 过滤掉，hasBgm=true 也不再命中已清理 BGM
+  curClock += 2 * 3600_000
+  store.prune({ mode: 'expired' })
+  assert.equal(store.listDrafts({ q: 'alpha' }).total, 1)
+  assert.equal(store.listDrafts({ includeArchived: 'false' }).total, 0)
+  assert.equal(store.listDrafts({ hasBgm: 'true' }).total, 0)
+  assert.equal(store.getStorageStats().archivedCount, 2)
+
+  // app-routes 参数校验与 limit 上限 100
+  const { defs } = createDouyinAppRouteDefs({ api, drafts: store })
+  const listDef = defs.find((d) => d.path === '/drafts')
+  const badBgm = await listDef.handler({ url: '/drafts?hasBgm=maybe' })
+  assert.equal(badBgm.code, 400)
+  const badArch = await listDef.handler({ url: '/drafts?includeArchived=maybe' })
+  assert.equal(badArch.code, 400)
+  const okHttp = await listDef.handler({ url: '/drafts?q=SummerBreeze&includeArchived=1&limit=100' })
+  assert.equal(okHttp.ok, true)
+  assert.equal(okHttp.total, 1)
+  assert.equal(okHttp.items[0].bgmTitle, 'SummerBreeze')
+})
+
+test('drafts：P2 归档瘦身(保留<80KB cover-thumb/清大文件/保轻账本/账本500上限)、复抓保留、rename 与显式 delete', async (t) => {
+  let vuCalls = 0
+  const { api, dataRoot, setSettings } = makeTestApi(t, {
+    settings: { draftTtlHours: 1, draftMaxItems: 10, draftLedgerMaxItems: 3 },
+    vu: {
+      status: () => ({ enabled: true }),
+      understand: async () => {
+        vuCalls++
+        return { transcript: { text: '完整文字稿记录', source: 'asr' } }
+      },
+    },
+  })
+
+  let curClock = 1_700_000_000_000
+  const resolver = {
+    resolve: async (text) => {
+      const m = text.match(/video\/(\d+)/)
+      const id = m ? m[1] : '1'
+      return {
+        link: `https://www.douyin.com/video/${id}`,
+        post: {
+          platform: 'douyin',
+          kind: 'video',
+          contentId: id,
+          url: `https://www.douyin.com/video/${id}`,
+          title: `原标题 ${id}`,
+          description: '原始文案',
+          tags: ['学习', '存档'],
+          author: { name: '作者甲' },
+          durationMs: 10000,
+          cover: `https://cdn.example/${id}-cover.jpg`,
+          media: {
+            video: { url: `https://cdn.example/${id}.mp4` },
+            images: [],
+            audio: { title: '原声曲', author: '作者甲', url: `https://cdn.example/${id}-bgm.mp3`, durationMs: 10000 },
+          },
+        },
+      }
+    },
+    comments: async () => ({
+      ok: true,
+      items: [{ author: { nickname: '热心网友' }, text: '太实用了', digg_count: 99, reply_count: 1 }],
+    }),
+    subtitle: async () => '',
+  }
+
+  const fakeFetch = async (url) => {
+    const u = String(url)
+    if (u.includes('bgm.mp3')) return new Response(Buffer.from([0x49, 0x44, 0x33, 9, 8, 7]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+    if (u.includes('cover.jpg')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+    return new Response(Buffer.alloc(2048, 5), { status: 200, headers: { 'content-type': 'video/mp4' } })
+  }
+
+  const store = createDraftStore({
+    api,
+    settings: () => api.settings(),
+    resolver,
+    history: { savedToday: () => 0, bumpSaved: () => 1, getCached: () => null },
+    fetchImpl: fakeFetch,
+    now: () => curClock,
+    disableTimer: true,
+  })
+
+  // 1) 创建草稿并跑转写、BGM、热评
+  const d1 = await store.createDraft({
+    text: 'https://www.douyin.com/video/1',
+    withTranscript: true,
+    withBgm: true,
+    withComments: true,
+  })
+  // 在 queued 状态下即支持 rename，且兼容 requestId 幂等与截断/清空
+  const renTooLong = await store.runAction({
+    id: d1.draft.id,
+    action: 'rename',
+    name: `  ${'超'.repeat(130)}  `,
+    requestId: 'ren-1',
+  })
+  assert.equal(renTooLong.ok, true)
+  assert.equal(renTooLong.queued, false)
+  assert.equal(renTooLong.draft.customName.length, 120)
+  const renConflict = await store.runAction({ id: d1.draft.id, action: 'rename', name: '不同名字', requestId: 'ren-1' })
+  assert.equal(renConflict.code, 400)
+  await store.runAction({ id: d1.draft.id, action: 'rename', name: '精简收藏名称' })
+
+  await store.whenIdle()
+  assert.equal(vuCalls, 1)
+  const readyDet = store.getDraftDetail(d1.draft.id).draft
+  assert.equal(readyDet.customName, '精简收藏名称')
+  assert.equal(readyDet.hasBgm, true)
+  assert.equal(readyDet.coverThumbAsset, 'cover-thumb')
+
+  // 2) TTL 过期归档：删除 video.mp4 / cover.jpg / bgm.mp3，仅保留 <80KB 的 cover-thumb.jpg 与轻元数据
+  curClock += 2 * 3600_000
+  const archRes = store.prune({ mode: 'expired' })
+  assert.equal(archRes.archivedCount, 1)
+  assert.equal(archRes.removedCount, 0)
+
+  const d1Dir = join(dataRoot, 'drafts', d1.draft.id)
+  assert.deepEqual(readdirSync(d1Dir), ['cover-thumb.jpg'])
+  const thumbDiskBytes = statSync(join(d1Dir, 'cover-thumb.jpg')).size
+
+  const archDet = store.getDraftDetail(d1.draft.id).draft
+  assert.equal(archDet.mediaExpired, true)
+  assert.equal(archDet.expiresAt, null)
+  assert.equal(archDet.pinned, false)
+  assert.equal(archDet.totalBytes, thumbDiskBytes, 'totalBytes 必须与磁盘剩余字节完全一致')
+  assert.equal(archDet.coverThumbAsset, 'cover-thumb')
+  assert.equal(archDet.coverAsset, undefined)
+  assert.equal(archDet.customName, '精简收藏名称')
+  assert.equal(archDet.transcript.text, '完整文字稿记录')
+  assert.equal(archDet.comments.items[0].text, '太实用了')
+  assert.equal(archDet.bgmMeta.title, '原声曲')
+  assert.equal(archDet.hasBgm, false)
+  assert.equal(archDet.subjobs.bgm.state, 'idle')
+  assert.equal(archDet.subjobs.transcript.state, 'ready')
+  assert.equal(archDet.subjobs.comments.state, 'ready')
+
+  // 3) 对已归档条目通过 createDraft（不带 force）重新拉取媒体：原地唤醒，保留 customName、transcript 与 comments
+  const wakeCreate = await store.createDraft({
+    text: 'https://www.douyin.com/video/1',
+    withTranscript: true,
+    withComments: true,
+  })
+  assert.equal(wakeCreate.ok, true)
+  assert.equal(wakeCreate.reused, true)
+  assert.equal(wakeCreate.draft.id, d1.draft.id)
+  await store.whenIdle()
+  assert.equal(vuCalls, 1, '已有文字稿不得重复调用转写')
+
+  const restoredDet = store.getDraftDetail(d1.draft.id).draft
+  assert.equal(restoredDet.mediaExpired, false)
+  assert.ok(restoredDet.expiresAt > curClock)
+  assert.equal(restoredDet.customName, '精简收藏名称')
+  assert.equal(restoredDet.transcript.text, '完整文字稿记录')
+  assert.equal(restoredDet.subjobs.transcript.state, 'ready')
+  assert.equal(restoredDet.subjobs.comments.state, 'ready')
+  assert.ok(existsSync(join(d1Dir, 'video.mp4')))
+
+  // 4) 再次过期归档后通过 action:'retry' 唤醒，并验证 rename 传空串清除 customName
+  curClock += 2 * 3600_000
+  store.prune({ mode: 'expired' })
+  assert.equal(store.getDraftDetail(d1.draft.id).draft.mediaExpired, true)
+
+  const wakeRetry = await store.runAction({ id: d1.draft.id, action: 'retry' })
+  assert.equal(wakeRetry.ok, true)
+  assert.equal(wakeRetry.queued, true)
+  await store.whenIdle()
+  assert.equal(store.getDraftDetail(d1.draft.id).draft.mediaExpired, false)
+
+  const clearedName = await store.runAction({ id: d1.draft.id, action: 'rename', name: '   ' })
+  assert.equal(clearedName.ok, true)
+  assert.equal(clearedName.draft.customName, undefined)
+
+  // 通过 app-routes /drafts/action 路由验证 rename 入参校验与同步写库
+  const { defs: actDefs } = createDouyinAppRouteDefs({ api, drafts: store })
+  const actDef = actDefs.find((d) => d.path === '/drafts/action')
+  const badRenHttp = await actDef.handler({ body: { id: d1.draft.id, action: 'rename', name: 123 } })
+  assert.equal(badRenHttp.code, 400)
+  const okRenHttp = await actDef.handler({ body: { id: d1.draft.id, action: 'rename', name: '路由改名测试' } })
+  assert.equal(okRenHttp.ok, true)
+  assert.equal(okRenHttp.queued, false)
+  assert.equal(okRenHttp.draft.customName, '路由改名测试')
+
+  // 5) draftLedgerMaxItems = 3：超过 3 条时只淘汰最旧已过期/失败非固定条目
+  curClock += 2 * 3600_000
+  store.prune({ mode: 'expired' })
+  setSettings({ draftTtlHours: 1 })
+  for (const n of [2, 3, 4]) {
+    curClock += 1000
+    await store.createDraft({ text: `https://www.douyin.com/video/${n}` })
+    await store.whenIdle()
+  }
+  const ledgerList = store.listDrafts({ limit: 10 })
+  assert.equal(ledgerList.total, 3)
+  assert.equal(store.getDraftDetail(d1.draft.id).code, 404, '最旧的已归档条目 d1 应被账本上限淘汰')
+
+  // 6) 只有显式 delete 才会彻底从账本移除
+  const remainId = ledgerList.items[0].id
+  store.deleteDrafts({ id: remainId })
+  assert.equal(store.getDraftDetail(remainId).code, 404)
+})
+
+test('drafts：P3 cover-thumb 在无缩图工具时安全省略，以及 bgm/cover-thumb 的 HTTP Range(206)/HEAD 支持', async (t) => {
+  // 1) 无 imgLib 时省略 coverThumbAsset，App 自动降级读 coverAsset
+  const { api: noImgApi, dir: noImgDir } = makeTestApi(t)
+  const noImgRes = await materializeMedia(
+    { ...noImgApi, lib: () => null },
+    {
+      platform: 'douyin',
+      kind: 'video',
+      title: '无缩图能力测试',
+      cover: 'https://cdn.example/cover.jpg',
+      media: { video: { url: 'https://cdn.example/v.mp4' } },
+    },
+    join(noImgDir, 'no-thumb-mat'),
+    noImgApi.settings(),
+    {
+      imgLibImpl: () => null,
+      fetchImpl: async (u) => {
+        if (String(u).includes('cover')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]), { status: 200 })
+        return new Response(Buffer.from([0, 0, 0, 1]), { status: 200 })
+      },
+    },
+  )
+  assert.equal(noImgRes.coverAsset, 'cover')
+  assert.equal(noImgRes.coverThumbAsset, '')
+  assert.equal(noImgRes.files['cover-thumb'], undefined)
+
+  // 2) 有 imgLib 时生成 cover-thumb，并通过 HTTP 验证 cover-thumb 与 bgm 的 HEAD/Range 206
+  const { api } = makeTestApi(t)
+  const bgmPayload = Buffer.from('ID3-BGM-STREAMING-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+  const resolver = {
+    resolve: async () => ({
+      link: 'https://www.douyin.com/video/777',
+      post: {
+        platform: 'douyin',
+        kind: 'video',
+        contentId: '777',
+        url: 'https://www.douyin.com/video/777',
+        title: '缩图与流式音频',
+        cover: 'https://cdn.example/777-cover.jpg',
+        media: {
+          video: { url: 'https://cdn.example/777.mp4' },
+          audio: { title: 'BGM曲目', author: '作者', url: 'https://cdn.example/777-bgm.mp3', durationMs: 10000 },
+        },
+      },
+    }),
+    comments: async () => ({ ok: true, items: [] }),
+    subtitle: async () => '',
+  }
+  const store = createDraftStore({
+    api,
+    settings: () => api.settings(),
+    resolver,
+    history: { savedToday: () => 0, bumpSaved: () => 1, getCached: () => null },
+    fetchImpl: async (u) => {
+      if (String(u).includes('bgm')) return new Response(bgmPayload, { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+      if (String(u).includes('cover')) return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]), { status: 200, headers: { 'content-type': 'image/jpeg' } })
+      return new Response(Buffer.from([0, 0, 0, 1, 2, 3]), { status: 200, headers: { 'content-type': 'video/mp4' } })
+    },
+    disableTimer: true,
+  })
+
+  const created = await store.createDraft({ text: 'https://www.douyin.com/video/777', withBgm: true })
+  await store.whenIdle()
+  const draftId = created.draft.id
+  const det = store.getDraftDetail(draftId).draft
+  assert.equal(det.coverThumbAsset, 'cover-thumb')
+  assert.equal(det.assets.coverThumb.key, 'cover-thumb')
+
+  const { defs } = createDouyinAppRouteDefs({ api, drafts: store })
+  const fileDef = defs.find((d) => d.path === '/drafts/file')
+  const srv = createServer((req, res) => { void fileDef.handler(req, res) })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => srv.close(resolve)))
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`
+
+  const thumbResp = await fetch(`${baseUrl}/drafts/file?id=${draftId}&asset=cover-thumb`)
+  assert.equal(thumbResp.status, 200)
+  assert.equal(thumbResp.headers.get('content-type'), 'image/jpeg')
+  assert.ok((await thumbResp.arrayBuffer()).byteLength > 0)
+
+  const bgmHead = await fetch(`${baseUrl}/drafts/file?id=${draftId}&asset=bgm`, { method: 'HEAD' })
+  assert.equal(bgmHead.status, 200)
+  assert.equal(bgmHead.headers.get('accept-ranges'), 'bytes')
+  assert.equal(bgmHead.headers.get('content-length'), String(bgmPayload.length))
+
+  const bgmRange = await fetch(`${baseUrl}/drafts/file?id=${draftId}&asset=bgm`, {
+    headers: { range: 'bytes=4-17' },
+  })
+  assert.equal(bgmRange.status, 206)
+  assert.equal(bgmRange.headers.get('content-range'), `bytes 4-17/${bgmPayload.length}`)
+  assert.deepEqual(Buffer.from(await bgmRange.arrayBuffer()), bgmPayload.subarray(4, 18))
 })
