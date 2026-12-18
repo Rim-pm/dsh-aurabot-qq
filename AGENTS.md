@@ -53,19 +53,29 @@ npm run server:proxy      # 按需建立 SSH 反向代理让服务器临时访�
 - `origin` = 自己的 fork（`Rim-pm/dsh-aurabot-qq`），`upstream` = 原作者仓（`aureth-labs/dsh-aurabot-qq`）。
 - 同步上游走单一主线：`git fetch upstream` 后 `git merge upstream/main`（固定追踪 `upstream/main`，避免跨 `release/*` / `beta` / `main` 混合并引入重复冲突）。
 - **一个 PR 只做一件事**（单一逻辑主题），避免积累多件事混杂的「杂烩 PR」；合入 `main` 一律用 **merge commit，不要 squash**，否则丢上游提交归属与分步记录；PR 正文写清「哪些差异是有意的」，尤其是与上游相反的设计（见下）。
+- **控制 PR / CI 非必要频次**：本仓库为公开 fork，GitHub Actions 存在 fork 侧用量/频次自动停用风险。把 PR + CI 留给真正需要 Linux 洁净环境验证与独立评审记录的改动；本地先改完、自查并跑通 `npm run check` 再 push 开 PR，避免在已开 PR 上反复小修多次触发 CI，同类连续小改尽量在一个主题窗口内收口。
 
 ### 必须走分支 + PR + CI（`.github/workflows/pr-check.yml`）
 
-- 改动 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 或公共契约/架构文档（如 `docs/fork/MOBILE-CONSOLE-ARCHITECTURE.md`）。
-- 跨多个模块或扩展的联动改造，或包含多个逻辑主题的变更。
+- 改动 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 等内核或工程基础设施代码。
+- 跨多个模块 / 多个扩展的联动改造，或修改跨端/跨模块共享协议本身（例如重写公共接口契约；仅在 `docs/fork/*.md` 登记单扩展新增路由或清单条目不在此列）。
+- 解决上游合并冲突时改动了上游原意或核内逻辑。
+- 包含多个逻辑主题、需要独立留档审查的大改造（全新扩展或涉及复杂 Linux 系统调用边界时，也可按需自选走 PR）。
 
-### 允许直推 `main` 的豁免条件
+### PR 合并硬门禁与 Actions 停用兜底
 
-仅限**单提交、单一主题**；推前必须在本地跑通 `npm run check`，推后按需执行 `gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main` 补留 CI 记录：
+因保留直推豁免，`main` 当前未开启 GitHub 分支保护，合并 PR 前必须人工/agent 严格验真：
+
+- **禁止在 `Checks (0)` 时合入**：合并前必须确认对应最新 `HEAD` SHA **至少存在 1 条 `PR Check` 运行记录且结论为 `success`**，绝不把「没有失败项 / `Checks (0)`」当作通过。
+- **Actions 停用熔断**：若 PR 开启后长时间 `Checks (0)`，或 `gh workflow run` 返回 `HTTP 422: Actions has been disabled`，**一律禁止跳过检查直接合并**；立即暂停并通知维护者到仓库 Actions 页一键重新启用，再通过 close/reopen PR 补跑 `PR Check`，确认绿灯后再合并。
+
+### 允许直推 `main` 的豁免条件（默认不补跑 CI）
+
+单一逻辑主题且本机跑通对应检查后，可直接推 `origin/main`；**默认不再执行 `gh workflow run "PR Check"` 补跑**，避免无意义的 `workflow_dispatch` 消耗：
 
 1. **同步上游机械合并**（见下节「同步上游不开 PR」）。
-2. **单个 `extensions/<id>/` 内部小修或独立迭代**：不触碰 `src/`、`client/` 或跨扩展公共契约，且已跑 `npm run sync-ext -- <id>`、对应测试与 `npm run lint`。
-3. **纯 fork 文档 / 运维笔记调整**：仅改动 `docs/fork/**`、`RIMBOT.md`、`AGENTS.md`，不触碰代码与 CI 配置。
+2. **单个 `extensions/<id>/` 内部改动或独立迭代**：不触碰 `src/`、`client/`、`scripts/`、`.github/`、`package.json` 或跨扩展公共协议；允许附带更新该扩展自身文档及 `docs/fork/` 索引/变更记录，允许同一主题下的少量干净提交；推前必须跑通 `npm run sync-ext -- <id>` 与 `npm run check`。仅在涉及复杂 Linux/跨平台差异需要远端复核时，按需走 PR 或手动补跑。
+3. **纯文档 / 运维笔记 / 人设文案调整**：仅改动 `docs/fork/**`、`RIMBOT.md`、`AGENTS.md`、`personas/**` 等非运行代码（不触碰代码与 CI 配置），本地跑通 `npm run lint` 即可直推，**不触发 `PR Check`**。
 
 ### 同步上游不开 PR
 
@@ -76,19 +86,18 @@ git fetch upstream
 git merge upstream/main            # 固定追踪 upstream/main
 npm run check                      # 冲突解决后必跑（lint + sync-ext:check + test）
 git push origin main
-gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main
 ```
 
-最后一步是补 CI 证据：`pr-check.yml` 只监听 `pull_request` 与 `workflow_dispatch`，没有 `push` 触发器，直接 push 不会留测试记录。`--ref main` 表示用 main 当前代码跑，所以必须在 push 之后触发。
-
-例外：如果冲突解决时改动了上游原意（不只是机械合并），就退回走 PR，因为此时结果已经不是「上游审过的那份代码」了。
+- 纯机械合并（无冲突或仅琐碎冲突）推完即结束，**不再默认手动触发 `PR Check`**。
+- 若冲突解决跨度大、希望在 Linux 洁净环境再兜底一次，可按需补跑 `gh workflow run "PR Check" --repo Rim-pm/dsh-aurabot-qq --ref main`。
+- 例外：如果冲突解决时改动了上游原意（不只是机械合并），就退回走 PR，因为此时结果已经不是「上游审过的那份代码」了。
 
 ### 常用口令
 
 对话中直接说以下简称，agent 按对应标准流程执行（严禁泄露私密信息、IP 或完整 token）：
 
-- **交仓 / 走流程合入**：跑 `npm run check` → 按上方规则自动选路（符合直推豁免则单提交推 `origin/main` 并触发 `PR Check`；否则切分支提 PR，等 `PR Check` 通过后用 merge commit 合入 `main` 并切回 `main` 拉最新）。
-- **走 PR 合入**：无视直推豁免，一律切分支 → `npm run check` → 开 PR → 等 `PR Check` 绿 → merge commit 合入 `main` → 切回 `main` 拉最新。
+- **交仓 / 走流程合入**：先在本地跑通检查（代码改动跑 `npm run check`，纯文档跑 `npm run lint`）→ 按上方规则自动选路：符合直推豁免则直推 `origin/main`（默认不触发 `PR Check`）；否则切分支提 PR，确认对应最新 `HEAD` 的 `PR Check` 实际运行且通过（严禁 `Checks (0)` 合入）后用 merge commit 合入 `main` 并切回 `main` 拉最新。
+- **走 PR 合入**：无视直推豁免，一律切分支 → 本地 `npm run check` → 开 PR → 确认最新 `HEAD` 的 `PR Check` 实际运行且全绿 → merge commit 合入 `main` → 切回 `main` 拉最新。
 - **发版 / 上线**：对已推到 `origin/main` 的提交执行 `npm run deploy`，完成后做只读状态/日志核对。
 - **收尾发版 / 合入并上线**（或 **走 PR 上线**）：先执行「交仓」（说「走 PR 上线」时强制走 PR 合入），完成后紧接着执行「发版 / 上线」。
 - **回滚**：执行 `npm run deploy -- --rollback` 并核对服务状态。
