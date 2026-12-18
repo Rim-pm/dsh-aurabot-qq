@@ -94,6 +94,17 @@ export function createWeatherService({
     return hit
   }
 
+  function isDefaultCity(name) {
+    const def = cityName()
+    if (!def) return false
+    const reqKey = normKey(name)
+    const defKey = normKey(def)
+    if (!reqKey || reqKey === defKey) return true
+    const defEntry = cacheMap.get(defKey)
+    const defResolvedKey = defEntry && defEntry.data ? normKey(defEntry.data.city) : ''
+    return Boolean(defResolvedKey && reqKey === defResolvedKey)
+  }
+
   function refresh(city, force = false) {
     const name = String(city || '').trim() || cityName()
     if (!name) return Promise.reject(new Error('还没填城市（面板「天气」页填一下）'))
@@ -105,8 +116,9 @@ export function createWeatherService({
     const existing = inflightMap.get(key)
     if (existing) return existing
 
+    const district = isDefaultCity(name) ? areaName() : ''
     const p = (async () => {
-      const data = await resolver.resolve(name)
+      const data = await resolver.resolve(name, { district })
       setCityCache(name, data)
       failMap.delete(key)
       lastError = ''
@@ -170,6 +182,9 @@ export function createWeatherService({
           updatedAt: hit.at,
           stale: Date.now() - hit.at > ttlMs,
           summary: `${hit.data.desc} ${r0(hit.data.temp)}℃`,
+          warnings: Array.isArray(hit.data.warnings) ? hit.data.warnings : [],
+          aqi: hit.data.aqi || null,
+          liveSource: hit.data.liveSource || '',
         }
         : null,
       lastError,

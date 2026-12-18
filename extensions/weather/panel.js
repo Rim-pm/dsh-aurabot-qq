@@ -29,7 +29,7 @@ return function WeatherPanel({ settings, toast }) {
     .then((r) => { if (r && r.ok !== false) setStatus(r) })
     .catch(() => {})
 
-  useEffect(() => { loadStatus() }, [settings.city, settings.morningOn, settings.alertOn])
+  useEffect(() => { loadStatus() }, [settings.city, settings.morningOn, settings.alertOn, settings.cnLiveOn])
 
   async function runQuery() {
     setBusy('query')
@@ -68,6 +68,7 @@ return function WeatherPanel({ settings, toast }) {
   const morning = status && status.morning
   const cache = status && status.cache
   const alert = status && status.alert
+  const warnings = (status && Array.isArray(status.warnings)) ? status.warnings : []
 
   return h('div', { className: 'ab-grid' },
     h(ui.Card, {
@@ -82,7 +83,7 @@ return function WeatherPanel({ settings, toast }) {
             h('div', { className: 'meta' }, '天气缓存'),
             h('div', { className: 'body' },
               cache
-                ? `${cache.city} · ${cache.summary}（${fmtTime(cache.updatedAt)} 更新 · ${cache.source}${cache.stale ? ' · 待刷新' : ''}）`
+                ? `${cache.city} · ${cache.summary}${cache.aqi && cache.aqi.label ? ` · 空气${cache.aqi.label}` : ''}（${fmtTime(cache.updatedAt)} 更新 · ${cache.source}${cache.liveSource ? ` + ${cache.liveSource}实况` : ''}${cache.stale ? ' · 待刷新' : ''}）`
                 : '尚未拉取默认城市天气')),
           h('div', { className: 'ab-li' },
             h('div', { className: 'meta' }, '主动早安'),
@@ -96,6 +97,12 @@ return function WeatherPanel({ settings, toast }) {
               !alert || !alert.enabled
                 ? '已关闭'
                 : (alert.sentToday ? `今日已提醒：${alert.reason || '天气变化'}` : '待命中（临近降雨 / 降温≥6℃ / 恶劣天气）'))),
+          h('div', { className: 'ab-li' },
+            h('div', { className: 'meta' }, '生效预警'),
+            h('div', { className: 'body' },
+              warnings.length
+                ? warnings.map((w) => `[${w.level || '警'}] ${w.title || `${w.type}${w.levelText}`}`).join('；')
+                : '当前无生效官方预警')),
           status.lastError
             ? h('div', { className: 'ab-note err', style: { marginTop: 8 } }, '最近网络异常：' + status.lastError)
             : null)),
@@ -120,6 +127,7 @@ return function WeatherPanel({ settings, toast }) {
             { value: 1, label: '今天' },
             { value: 3, label: '3 天' },
             { value: 5, label: '5 天' },
+            { value: 7, label: '7 天' },
           ],
         })),
       h('div', { className: 'ab-flex', style: { gap: 8, marginTop: 8, flexWrap: 'wrap' } },
@@ -127,7 +135,7 @@ return function WeatherPanel({ settings, toast }) {
         h(ui.Btn, { kind: 'ghost', disabled: !!busy, onClick: runPreview }, busy === 'preview' ? '生成中…' : '预览早安话术')),
       out && out.weather
         ? h('div', { className: 'ab-note', style: { whiteSpace: 'pre-wrap', marginTop: 12 } },
-          out.weather + (out.source ? `\n\n[数据源: ${out.source}${out.stale ? ' · 离线兜底缓存' : ''}]` : ''))
+          out.weather + (out.source ? `\n\n[数据源: ${out.source}${out.liveSource ? ` + ${out.liveSource}实况` : ''}${out.stale ? ' · 离线兜底缓存' : ''}]` : ''))
         : null,
       out && out.sample
         ? h('div', { className: 'ab-note', style: { whiteSpace: 'pre-wrap', marginTop: 12 } }, '她大概会这么说：\n' + out.sample)
