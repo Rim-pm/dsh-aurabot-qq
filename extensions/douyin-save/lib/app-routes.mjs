@@ -112,6 +112,15 @@ export function createDouyinAppRouteDefs({ api, drafts } = {}) {
         if (rawHasTr && !['true', 'false', '1', '0'].includes(rawHasTr)) {
           return { ok: false, code: 400, message: 'hasTranscript 仅支持 true 或 false' }
         }
+        const rawHasBgm = q.hasBgm === undefined ? '' : String(q.hasBgm).trim()
+        if (rawHasBgm && !['true', 'false', '1', '0'].includes(rawHasBgm)) {
+          return { ok: false, code: 400, message: 'hasBgm 仅支持 true 或 false' }
+        }
+        const rawIncludeArchived = q.includeArchived === undefined ? '' : String(q.includeArchived).trim()
+        if (rawIncludeArchived && !['true', 'false', '1', '0'].includes(rawIncludeArchived)) {
+          return { ok: false, code: 400, message: 'includeArchived 仅支持 true 或 false' }
+        }
+        const keyword = q.q === undefined ? '' : String(q.q).trim()
         const limit = q.limit !== undefined && q.limit !== '' ? Number(q.limit) : 20
         const offset = q.offset !== undefined && q.offset !== '' ? Number(q.offset) : 0
         return drafts.listDrafts({
@@ -119,6 +128,9 @@ export function createDouyinAppRouteDefs({ api, drafts } = {}) {
           platform,
           kind,
           hasTranscript: rawHasTr || undefined,
+          hasBgm: rawHasBgm || undefined,
+          includeArchived: rawIncludeArchived || undefined,
+          q: keyword,
           limit,
           offset,
         })
@@ -272,6 +284,7 @@ export function createDouyinAppRouteDefs({ api, drafts } = {}) {
           id: typeof b.id === 'string' ? b.id.trim() : '',
           action: typeof b.action === 'string' ? b.action.trim() : '',
           count: b.count,
+          name: b.name,
           requestId,
         })
       },
