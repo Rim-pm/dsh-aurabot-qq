@@ -29,6 +29,7 @@ export function createScheduler({
   log,
 }) {
   const state = store.state
+  let alertBusy = false
 
   function windowOf(st, now) {
     let from = parseHM(st.morningFrom, 7 * 60)
@@ -91,16 +92,23 @@ export function createScheduler({
       '主动跟主人说声早安，顺口把要不要带伞、穿几件带上。像刚睡醒随手打的，一两句，别用天气预报的腔调，别列条目，也别解释你为什么发这条。',
     ].join('\n')
     log?.info?.('主动早安：交给会话')
+    let mutedByWrapUp = false
     await pushToSession(
       { chatId: `private:${owner}`, kind: 'private', userId: owner, nickname: cfg.ownerName || '主人' },
       [{ type: 'text', text: prompt }],
       '',
+      { onTurnEnd: (info) => { if (info?.muted) mutedByWrapUp = true } },
     )
+    if (mutedByWrapUp) {
+      log?.info?.('主动早安被主动静音暂缓')
+      return { ok: false, muted: true, warnedRain: false }
+    }
     return { ok: true, warnedRain: isRainWarned(w) }
   }
 
   /** 检查是否需要发突变天气提醒（每天最多 1 次，避开静默时段与早安后 90 分钟）。 */
   async function checkAlert() {
+    if (alertBusy) return false
     const st = settings()
     if (!st.alertOn) return false
     const cfg = config()
@@ -114,92 +122,103 @@ export function createScheduler({
     const min = minutesOf(now)
     if (min < 7 * 60 || min > 22 * 60 + 30) return false
 
-    let s = null
+    alertBusy = true
     try {
-      s = await service.ensureWeather()
-    } catch {
-      return false
-    }
-    if (!s) return false
+      let s = null
+      try {
+        s = await service.ensureWeather()
+      } catch {
+        return false
+      }
+      if (!s) return false
 
-    let reason = ''
-    let isSevereOfficialWarn = false
-    const notified = (state.notifiedWarnings && typeof state.notifiedWarnings === 'object') ? state.notifiedWarnings : {}
-    const warnings = Array.isArray(s.warnings) ? s.warnings : []
-    const freshWarnings = warnings.filter((w) => w && w.id && !notified[w.id])
-    const severeWarn = freshWarnings.find((w) => num(w.severity) >= 3)
-    const normalWarn = freshWarnings.find((w) => num(w.severity) > 0)
+      let reason = ''
+      let isSevereOfficialWarn = false
+      const notified = (state.notifiedWarnings && typeof state.notifiedWarnings === 'object') ? state.notifiedWarnings : {}
+      const warnings = Array.isArray(s.warnings) ? s.warnings : []
+      const freshWarnings = warnings.filter((w) => w && w.id && !notified[w.id])
+      const severeWarn = freshWarnings.find((w) => num(w.severity) >= 3)
+      const normalWarn = freshWarnings.find((w) => num(w.severity) > 0)
 
-    const p = service.pct()
-    const rainThreshold = Math.max(p, 60)
-    const inOfficialSevereWindow = min >= 7 * 60 && min <= 22 * 60 + 30
-    const isDaytime = min >= 9 * 60 && min <= 20 * 60 + 30
-    const isEvening = min >= 18 * 60 + 30 && min <= 21 * 60 + 30
-    const regularBlocked = state.alertDone === today || (hasGreetedToday(now) && Date.now() - state.greetedAt < 90 * 60_000)
+      const p = service.pct()
+      const rainThreshold = Math.max(p, 60)
+      const inOfficialSevereWindow = min >= 7 * 60 && min <= 22 * 60 + 30
+      const isDaytime = min >= 9 * 60 && min <= 20 * 60 + 30
+      const isEvening = min >= 18 * 60 + 30 && min <= 21 * 60 + 30
+      const regularBlocked = state.alertDone === today || (hasGreetedToday(now) && Date.now() - state.greetedAt < 90 * 60_000)
 
-    if (severeWarn && inOfficialSevereWindow) {
-      isSevereOfficialWarn = true
-      reason = `官方发布${severeWarn.title || `${severeWarn.type}${severeWarn.levelText}`}`
-    } else if (!regularBlocked) {
-      if (normalWarn && min >= 9 * 60 && min <= 21 * 60 + 30) {
-        reason = `官方发布${normalWarn.title || `${normalWarn.type}${normalWarn.levelText}`}`
-      } else if (isDaytime && state.morningWarnedRainDay !== today) {
-        if (s.severe) reason = `外面可能出现恶劣天气（${s.desc}${num(s.wind) >= 35 ? `，阵风 ${r0(s.wind)} km/h` : ''}）`
-        else if (s.snowNow) reason = '外面开始下雪了，出门注意带伞防滑'
-        else if (s.rainNow) reason = '外面开始下雨了，出门别忘带伞'
-        else if (num(s.pop3) >= rainThreshold) {
-          reason = `接下来两三小时大概率要下雨（概率 ${r0(s.pop3)}%），没带伞的话注意一下`
+      if (severeWarn && inOfficialSevereWindow) {
+        isSevereOfficialWarn = true
+        reason = `官方发布${severeWarn.title || `${severeWarn.type}${severeWarn.levelText}`}`
+      } else if (!regularBlocked) {
+        if (normalWarn && min >= 9 * 60 && min <= 21 * 60 + 30) {
+          reason = `官方发布${normalWarn.title || `${normalWarn.type}${normalWarn.levelText}`}`
+        } else if (isDaytime && state.morningWarnedRainDay !== today) {
+          if (s.severe) reason = `外面可能出现恶劣天气（${s.desc}${num(s.wind) >= 35 ? `，阵风 ${r0(s.wind)} km/h` : ''}）`
+          else if (s.snowNow) reason = '外面开始下雪了，出门注意带伞防滑'
+          else if (s.rainNow) reason = '外面开始下雨了，出门别忘带伞'
+          else if (num(s.pop3) >= rainThreshold) {
+            reason = `接下来两三小时大概率要下雨（概率 ${r0(s.pop3)}%），没带伞的话注意一下`
+          }
+        }
+
+        if (!reason && isEvening && Array.isArray(s.days) && s.days[1]) {
+          const curDay = s.days[0]
+          const nextDay = s.days[1]
+          const maxDrop = r0(num(curDay.max) - num(nextDay.max))
+          const minDrop = r0(num(curDay.min) - num(nextDay.min))
+          if (maxDrop >= 6) {
+            reason = `明天比今天明显降温 ${maxDrop}℃（${r0(nextDay.min)}~${r0(nextDay.max)}℃），记得添衣`
+          } else if (minDrop >= 6) {
+            reason = `明早最低温比今天降 ${minDrop}℃（${r0(nextDay.min)}~${r0(nextDay.max)}℃），早起注意保暖`
+          } else if (SEVERE_CODES.has(nextDay.code)) {
+            reason = `明天可能有${nextDay.desc}（${r0(nextDay.min)}~${r0(nextDay.max)}℃），提前留意`
+          }
         }
       }
 
-      if (!reason && isEvening && Array.isArray(s.days) && s.days[1]) {
-        const curDay = s.days[0]
-        const nextDay = s.days[1]
-        const maxDrop = r0(num(curDay.max) - num(nextDay.max))
-        const minDrop = r0(num(curDay.min) - num(nextDay.min))
-        if (maxDrop >= 6) {
-          reason = `明天比今天明显降温 ${maxDrop}℃（${r0(nextDay.min)}~${r0(nextDay.max)}℃），记得添衣`
-        } else if (minDrop >= 6) {
-          reason = `明早最低温比今天降 ${minDrop}℃（${r0(nextDay.min)}~${r0(nextDay.max)}℃），早起注意保暖`
-        } else if (SEVERE_CODES.has(nextDay.code)) {
-          reason = `明天可能有${nextDay.desc}（${r0(nextDay.min)}~${r0(nextDay.max)}℃），提前留意`
-        }
+      if (!reason) return false
+
+      const pickedWarn = isSevereOfficialWarn ? severeWarn : (normalWarn && reason.startsWith('官方发布') ? normalWarn : null)
+      const where = service.displayPlace('', s.city, true)
+      const prompt = [
+        '【系统提醒，不是主人说的话】',
+        `现在是${nowText()}，你刚留意到天气变化：${reason}。`,
+        `参考天气：\n${formatPlain(s, p, where)}`,
+        '用关心主人的口吻简短提醒他一句（1~2 句，别像天气播报，别列条目，别解释为什么发这条）。',
+      ].join('\n')
+
+      let mutedByWrapUp = false
+      const pushOpts = {
+        ...(isSevereOfficialWarn ? { bypassProactiveMute: true } : {}),
+        onTurnEnd: (info) => { if (info?.muted) mutedByWrapUp = true },
       }
-    }
-
-    if (!reason) return false
-
-    // 抢先落盘防重入；清理 3 天前的历史预警记录，避免 state.json 无限膨胀
-    if (!isSevereOfficialWarn) state.alertDone = today
-    const pickedWarn = isSevereOfficialWarn ? severeWarn : (normalWarn && reason.startsWith('官方发布') ? normalWarn : null)
-    if (pickedWarn && pickedWarn.id) {
-      const keepDays = new Set([
-        today,
-        dayKey(bjNow(Date.now() - 86_400_000)),
-        dayKey(bjNow(Date.now() - 2 * 86_400_000)),
-      ])
-      const cleaned = {}
-      for (const [k, v] of Object.entries(notified)) {
-        if (keepDays.has(v)) cleaned[k] = v
-      }
-      cleaned[pickedWarn.id] = today
-      state.notifiedWarnings = cleaned
-    }
-    store.saveState()
-
-    const where = service.displayPlace('', s.city, true)
-    const prompt = [
-      '【系统提醒，不是主人说的话】',
-      `现在是${nowText()}，你刚留意到天气变化：${reason}。`,
-      `参考天气：\n${formatPlain(s, p, where)}`,
-      '用关心主人的口吻简短提醒他一句（1~2 句，别像天气播报，别列条目，别解释为什么发这条）。',
-    ].join('\n')
-    try {
       await pushToSession(
         { chatId, kind: 'private', userId: owner, nickname: cfg.ownerName || '主人' },
         [{ type: 'text', text: prompt }],
         '',
+        pushOpts,
       )
+      if (mutedByWrapUp) {
+        log?.info?.('突变天气提醒被主动静音暂缓：', reason)
+        return false
+      }
+
+      // 确认未受主动静音拦截后再落盘；清理 3 天前的历史预警记录，避免 state.json 无限膨胀
+      if (!isSevereOfficialWarn) state.alertDone = today
+      if (pickedWarn && pickedWarn.id) {
+        const keepDays = new Set([
+          today,
+          dayKey(bjNow(Date.now() - 86_400_000)),
+          dayKey(bjNow(Date.now() - 2 * 86_400_000)),
+        ])
+        const cleaned = {}
+        for (const [k, v] of Object.entries(notified)) {
+          if (keepDays.has(v)) cleaned[k] = v
+        }
+        cleaned[pickedWarn.id] = today
+        state.notifiedWarnings = cleaned
+      }
       state.alertAt = Date.now()
       state.alertReason = reason
       store.saveState()
@@ -208,6 +227,8 @@ export function createScheduler({
     } catch (error) {
       log?.warn?.('突变天气提醒失败', (error && error.message) || error)
       return false
+    } finally {
+      alertBusy = false
     }
   }
 

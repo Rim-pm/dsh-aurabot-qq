@@ -9,7 +9,7 @@ import { createStickerStore } from '../src/features/stickers.js'
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 const base64 = 'base64://' + png.toString('base64')
 
-function makeStore(t, addFace) {
+function makeStore(t, addFace, { imageByPath = true } = {}) {
   const old = process.env.AURABOT_DATA_DIR
   const root = mkdtempSync(join(tmpdir(), 'aurabot-sticker-face-'))
   process.env.AURABOT_DATA_DIR = root
@@ -19,7 +19,7 @@ function makeStore(t, addFace) {
     rmSync(root, { recursive: true, force: true })
   })
   const calls = []
-  const cfg = normalize({ enabled: true, dryRun: false, stickers: { enabled: true, collect: true, caption: false } })
+  const cfg = normalize({ enabled: true, dryRun: false, files: { imageByPath }, stickers: { enabled: true, collect: true, caption: false } })
   const store = createStickerStore({
     dsh: null,
     getConfig: () => cfg,
@@ -77,4 +77,27 @@ test('#502 网关收藏超时保留本地表情', async (t) => {
   assert.equal(store.library().items[0].emojiId, '')
   assert.equal(calls.length, 1)
   assert.deepEqual(readFileSync(calls[0][1].file), png)
+})
+
+test('files.imageByPath 关闭时手动收藏改传 base64:// 并写入备注', async (t) => {
+  const { store, calls } = makeStore(t, (file) => {
+    assert.equal(file, base64)
+    return { emoji_id: 'e-b64-1' }
+  }, { imageByPath: false })
+  const r = await store.addFromBuffer(png, { name: '容器收藏' })
+  assert.equal(r.ok, true)
+  assert.equal(r.item.emojiId, 'e-b64-1')
+  assert.deepEqual(calls.map(([action]) => action), ['add_custom_face', 'modify_custom_face'])
+  assert.deepEqual(calls[1][1], { emoji_id: 'e-b64-1', desc: '容器收藏' })
+})
+
+test('files.imageByPath 关闭时自动收藏改传 base64:// 并记录 emojiId', async (t) => {
+  const { store, calls } = makeStore(t, (file) => {
+    assert.equal(file, base64)
+    return { emoji_id: 'e-b64-2' }
+  }, { imageByPath: false })
+  const r = await store.collect({ type: 'image', data: { file: base64 } }, 'private:1')
+  assert.equal(r.ok, true, r.reason)
+  assert.equal(r.item.emojiId, 'e-b64-2')
+  assert.deepEqual(calls.map(([action]) => action), ['add_custom_face'])
 })

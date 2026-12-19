@@ -97,10 +97,12 @@ export function pickEvict(items) {
 export function createStickerStore({ dsh, getConfig, onebot, log }) {
   const recent = [] // 每小时限额
 
-  /** NapCat 的 add_custom_face 接收已落盘的表情文件路径。 */
+  /** 默认按本地文件路径调 add_custom_face（兼容 NapCat）；显式关闭 imageByPath（如容器隔离部署）时改传 base64://。 */
   async function addToQQ(localPath, label) {
     try {
-      const r = await onebot.call('add_custom_face', { file: localPath })
+      const byPath = getConfig()?.files?.imageByPath !== false
+      const file = byPath ? localPath : ('base64://' + readFileSync(localPath).toString('base64'))
+      const r = await onebot.call('add_custom_face', { file })
       return String(r?.emoji_id || '')
     } catch (error) {
       log.debug(`收藏到 QQ 失败（本地已留档：${label}）`, error?.message || '未知错误')

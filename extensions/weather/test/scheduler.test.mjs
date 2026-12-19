@@ -10,7 +10,7 @@ import { createScheduler } from '../lib/scheduler.mjs'
 const realNow = Date.now
 after(() => { Date.now = realNow })
 
-function makeSchedulerEnv({ settings = {}, config = {}, snapshot = null, muted = false, lastOwnerChatAt = 0 } = {}) {
+function makeSchedulerEnv({ settings = {}, config = {}, snapshot = null, muted = false, wrapUpMuted = false, pushError = null, lastOwnerChatAt = 0 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'weather-sch-'))
   const store = createWeatherStore({ dataDir: (...p) => join(dir, ...p) })
   const st = {
@@ -21,6 +21,7 @@ function makeSchedulerEnv({ settings = {}, config = {}, snapshot = null, muted =
   }
   const cfg = { ownerQQ: '10001', ownerName: '教主', enabled: true, dryRun: false, ...config }
   const pushed = []
+  const state = { wrapUpMuted, pushError }
   const defaultSnap = snapshot || {
     at: Date.now(),
     day: '2026-11-05',
@@ -58,13 +59,20 @@ function makeSchedulerEnv({ settings = {}, config = {}, snapshot = null, muted =
     config: () => cfg,
     store,
     service,
-    pushToSession: async (chat, content) => { pushed.push({ chat, text: content[0].text }) },
+    pushToSession: async (chat, content, _tag, opts) => {
+      if (state.pushError) throw state.pushError
+      if (state.wrapUpMuted && !opts?.bypassProactiveMute) {
+        opts?.onTurnEnd?.({ ok: false, error: '收尾主动静音中', muted: true })
+        return
+      }
+      pushed.push({ chat, text: content[0].text, opts })
+    },
     ask: async () => '早呀～',
     getPersona: () => '你是琳。',
     isMuted: () => muted,
     getLastOwnerChatAt: () => lastOwnerChatAt,
   })
-  return { scheduler, pushed, store, st, cfg }
+  return { scheduler, pushed, store, st, cfg, state }
 }
 
 test('windowOf 周末顺延与 23:59 上限保护', () => {
@@ -138,4 +146,133 @@ test('官方预警提醒：橙/红预警可突破每日一次与早安 90 分钟
   // 同一个 alertid 不重复发送
   assert.equal(await env.scheduler.checkAlert(), false)
   assert.equal(env.pushed.length, 1)
+})
+
+test('wrapUp 主动静音拦截普通预警时不误记已发出，解除后可正常补发', async (t) => {
+  Date.now = () => new Date('2026-11-05T16:30:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const snap = {
+    at: Date.now(),
+    day: '2026-11-05',
+    source: 'open-meteo',
+    utcOffsetSeconds: 28800,
+    city: '合肥',
+    desc: '小雪',
+    code: 71,
+    temp: 1,
+    feels: -2,
+    min: -1,
+    max: 3,
+    pop: 80,
+    pop6: 80,
+    pop3: 80,
+    wind: 15,
+    rainNow: false,
+    snowNow: true,
+    severe: false,
+    warnings: [
+      { id: '340100_yellow_1', title: '安徽省气象台发布暴雪黄色预警', type: '暴雪', level: '黄', levelText: '黄色预警', severity: 2, scope: 'province' },
+    ],
+    days: [{ date: '2026-11-05', min: -1, max: 3, pop: 80, code: 71, desc: '小雪' }],
+  }
+
+  const env = makeSchedulerEnv({ snapshot: snap, wrapUpMuted: true })
+  assert.equal(await env.scheduler.checkAlert(), false)
+  assert.equal(env.pushed.length, 0)
+  assert.equal(env.store.state.alertDone, undefined)
+  assert.equal(env.store.state.notifiedWarnings, undefined)
+  assert.equal(env.store.state.alertAt, undefined)
+  assert.equal(env.store.state.alertReason, undefined)
+
+  // 解除静音后可正常发出并落盘
+  env.state.wrapUpMuted = false
+  assert.equal(await env.scheduler.checkAlert(), true)
+  assert.equal(env.pushed.length, 1)
+  assert.match(env.pushed[0].text, /暴雪黄色预警/)
+  assert.equal(env.store.state.alertDone, '2026-11-05')
+  assert.equal(env.store.state.notifiedWarnings['340100_yellow_1'], '2026-11-05')
+  assert.ok(env.store.state.alertAt > 0)
+  assert.match(env.store.state.alertReason, /暴雪黄色预警/)
+})
+
+test('wrapUp 主动静音下橙/红严重预警带 bypassProactiveMute 穿透发出', async (t) => {
+  Date.now = () => new Date('2026-11-05T16:30:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const snap = {
+    at: Date.now(),
+    day: '2026-11-05',
+    source: 'open-meteo',
+    utcOffsetSeconds: 28800,
+    city: '合肥',
+    desc: '暴雨',
+    code: 65,
+    temp: 20,
+    feels: 20,
+    min: 18,
+    max: 24,
+    pop: 95,
+    pop6: 95,
+    pop3: 95,
+    wind: 30,
+    rainNow: true,
+    snowNow: false,
+    severe: true,
+    warnings: [
+      { id: '340100_red_1', title: '安徽省合肥市气象台发布暴雨红色预警信号', type: '暴雨', level: '红', levelText: '红色预警', severity: 4, scope: 'city' },
+    ],
+    days: [{ date: '2026-11-05', min: 18, max: 24, pop: 95, code: 65, desc: '暴雨' }],
+  }
+
+  const env = makeSchedulerEnv({ snapshot: snap, wrapUpMuted: true })
+  assert.equal(await env.scheduler.checkAlert(), true)
+  assert.equal(env.pushed.length, 1)
+  assert.equal(env.pushed[0].opts?.bypassProactiveMute, true)
+  assert.equal(env.store.state.notifiedWarnings['340100_red_1'], '2026-11-05')
+})
+
+test('pushToSession 抛错时不污染 alertDone 与 notifiedWarnings', async (t) => {
+  Date.now = () => new Date('2026-11-05T16:30:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const snap = {
+    at: Date.now(),
+    day: '2026-11-05',
+    source: 'open-meteo',
+    utcOffsetSeconds: 28800,
+    city: '合肥',
+    desc: '小雨',
+    code: 61,
+    temp: 12,
+    feels: 11,
+    min: 9,
+    max: 14,
+    pop: 70,
+    pop6: 70,
+    pop3: 70,
+    wind: 10,
+    rainNow: true,
+    snowNow: false,
+    severe: false,
+    warnings: [
+      { id: '340100_blue_1', title: '合肥市气象台发布大风蓝色预警信号', type: '大风', level: '蓝', levelText: '蓝色预警', severity: 1, scope: 'city' },
+    ],
+    days: [{ date: '2026-11-05', min: 9, max: 14, pop: 70, code: 61, desc: '小雨' }],
+  }
+
+  const env = makeSchedulerEnv({ snapshot: snap, pushError: new Error('gateway down') })
+  assert.equal(await env.scheduler.checkAlert(), false)
+  assert.equal(env.store.state.alertDone, undefined)
+  assert.equal(env.store.state.notifiedWarnings, undefined)
+})
+
+test('greet 被 wrapUp 主动静音拦截时返回 muted 标记且不报成功', async (t) => {
+  Date.now = () => new Date('2026-11-05T07:30:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const env = makeSchedulerEnv({ wrapUpMuted: true })
+  const res = await env.scheduler.greet()
+  assert.deepEqual(res, { ok: false, muted: true, warnedRain: false })
+  assert.equal(env.pushed.length, 0)
 })
