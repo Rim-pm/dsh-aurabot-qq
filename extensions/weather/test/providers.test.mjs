@@ -185,7 +185,9 @@ test('中文省市拆词与重名消歧：辽宁朝阳 vs 北京朝阳', async (
   assert.equal(s.lat, 41.57)
 })
 
-test('中文风向、蒲福风力换算与 7 天格式化输出', () => {
+test('中文风向、蒲福风力换算与 7 天格式化输出', (t) => {
+  Date.now = () => new Date('2026-11-05T10:00:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
   assert.equal(windDirection(315), '西北风')
   assert.equal(windDirection(0), '北风')
   assert.equal(beaufortScale(24).level, 4)
