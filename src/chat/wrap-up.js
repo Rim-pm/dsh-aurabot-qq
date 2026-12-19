@@ -536,7 +536,7 @@ export function createWrapUpController({
       maxWaitSec: num(w.maxWaitSec, 1800, 1, 3600),
       closeSec: num(w.closeSec, 43200, 0, 86400),
       proactiveMuteSec: num(w.proactiveMuteSec, 7200, 0, 86400),
-      replyDelaySec: num(w.replyDelaySec, 1, 0, 60),
+      replyDelaySec: num(w.replyDelaySec, 4, 0, 60),
     }
   }
 

@@ -104,7 +104,10 @@ test('切换非 rim 人格时外挂自动静默，切回 rim 恢复', async () =
   assert.equal(c1.length, 1)
 
   env.setPersona('rim')
-  assert.match(env.rules[0]('private'), /一对一跨次元私聊/)
+  const privRule = env.rules[0]('private')
+  assert.match(privRule, /一对一跨次元私聊/)
+  assert.match(privRule, /不当养生监工/)
+  assert.match(privRule, /晚安或简短收口时直接接住就收/)
   const c2 = await env.runPrompt('你的镰刀是朋友吗')
   assert.equal(c2.length > 1, true)
 })

@@ -302,7 +302,7 @@ test('配置：wrapUp 默认等 5 分钟、收尾留 12 小时，数值夹回合
   assert.equal(c.wrapUp.waitSec, 300, '默认等 5 分钟')
   assert.equal(c.wrapUp.maxWaitSec, 1800)
   assert.equal(c.wrapUp.closeSec, 43200, '默认收尾状态保留 12 小时')
-  assert.equal(c.wrapUp.replyDelaySec, 1)
+  assert.equal(c.wrapUp.replyDelaySec, 4)
   assert.equal(c.wrapUp.recap, true)
   assert.equal(c.wrapUp.questionGuard, true)
   assert.equal(c.wrapUp.proactiveMute, true)
