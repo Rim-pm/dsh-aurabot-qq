@@ -65,6 +65,53 @@
   - **`RE-P1-03`（`personas/rim.md`）**：原位净减精简“不当养生监工/接住最后一句就收”（55→45 字，新增 Core 规则 0 条）。
 - **运维同步说明**：随本轮上线已规划将生产机 `~/.dsh/plugins-data/aurabot/personas/rim.md` 同步更新为新版 `personas/rim.md`，并把残留备份 `personas/rim.md.bak-*` 移出 `personas/` 目录外（`~/.dsh/plugins-data/aurabot/.persona-backup/`）。
 
-### 4. 远期可选增强
+### 4. 2026-12-19 实聊体检、记忆清洗、会话重置与节奏治理记录
+
+- **体检基线（2026-12-16～12-19 四天实聊 + 运行数据 6 维评分）**：
+  - 视角与人设保真：`2.0 / 5`（近 6 篇空间日记 100% 夺舍为主人第一人称且 5/6 复读「想吃白米饭」；`memory.sqlite` `profiles` 残留「教主」与提醒依赖描述，705 条记忆含 27 条「教主 + 养生监工」`abstract`；偶发网感口癖与跨语种串词）
+  - 反模板与反养生监工：`1.5 / 5`（晚安 4/4 次在道别后继续安排起居；高频出现喝热水/穿厚点/路滑慢走模板与客服收尾）
+  - 对话节奏与防刷屏：`2.5 / 5`（单日 `received: 41 / sent: 78`，因 `wrapUp.replyDelaySec=1` 把 `<wait>` 下连发合并压缩到 1 秒，触发 `steer` 插队与跨轮重复回话）
+  - 主动触达质量与频次：`2.5 / 5`（`maxPerDay=6`、`awakeFrom=8` 导致早间抢占 `weather` 早安问候，且短口误更正被误采为主动种子）
+  - 人格扩展协同：`3.0 / 5`（`meme-wiki` 易把日常词误注入互联网热梗，`livin` 已停用仍常驻加载）
+  - 工程可靠性与工具链：`4.5 / 5`（核心与扩展稳定运行，仅 12/19 13:49 前存在已关闭的 `voice` 合成告警）
+- **代码仓合入与上线**：
+  - **PR #48**（merge `15455904`）：合入原滞留分支 `fix/weather-mute-sticker-b64-heal-stale`（静音期天气预警防丢失、表情 `base64://` 兜底、启动自愈清理失效会话映射），并修复 `extensions/weather/test/providers.test.mjs` 18:00 后未冻结时钟的定时性断言失败；同步清理 4 个已合入旧分支。
+  - **PR #49**（merge `c14f1800`，已 `npm run deploy` 上线）：`src/features/qzone.js` 移除「想吃的白米饭」硬编码并补充日记视角隔离约束；`src/purpose/engine.js` 新增短口误/纯填充噪声过滤并禁止模板式起居催促；`src/core/config.js` / `src/chat/wrap-up.js` 将默认 `wrapUp.replyDelaySec` 由 `1` 调至 `4` 秒；`extensions/rim-tavern/lib/scene-masks.mjs` 私聊面具补充短句克制、不当养生监工与晚安即收口规则。
+- **生产数据清洗与会话重置明细（停机维护，Docker SnowLuma 全程不断线）**：
+  - **备份位置**：`~/.dsh/plugins-data/aurabot/backups/pre-rim-reset-20261219/`（完整备份 `memory.sqlite`、`local-vectors.json`、`config.json`、`sessions.json`、`wrap-up.json`、`diary.json`、`purpose/purpose-state.json`，校验全部非空后方执行写入）。
+  - **记忆库清洗（`memory.sqlite`）**：
+    - `items`：`705 -> 597`（共删除 `108` 条：27 条「教主/起居催促」`abstract`、7 条 `2026-12-16`～`12-19` 夺舍 `diary`、73 条含「教主」旧 `diary`、1 条旧误称记忆 `d91e6b9a`）；其余 1 条含「教主」事件记忆（`ab58c3c1`）已替换为「舞雩」。
+    - 解除 127 条指向已删 `abstract` 或残留「教主」的悬挂 `compressedInto` / `supersededText` 字段；核验最终 `items` 与 `profiles` 中「教主」残留均为 `0`。
+    - `kv.profiles`：重写主人档案文本，移除「也是琳口中的教主」及「习惯将日常琐事交给琳提醒」，保留真实偏好与生活背景。
+    - `kv.styles.self`：清空 6 条误记入机器人自身风格的用户口癖（保留 `qq:*` 与 `group:*` 风格记录）；`kv.shortTerm` 置空；删除 `kv.assoc` 与 `kv.assocSig` 待自动重建。
+    - `local-vectors.json`：同步剔除已删/已改条目向量与签名（`468 -> 418`）。
+  - **生产配置前后对照（`config.json`）**：
+
+    | 配置项 | 变更前 | 变更后 |
+    |---|---|---|
+    | `wrapUp.replyDelaySec` | `1` | `4` |
+    | `ext.purpose.maxPerDay` | `6` | `3` |
+    | `ext.purpose.pacing` | 默认（`1x`） | `conservative`（`1.5x`） |
+    | `ext.purpose.awakeFrom` | 继承 `8` | `9`（错开早安窗口） |
+    | `modules.livin.enabled` | `true`（内部已关） | `false` |
+    | `modules.meme-wiki.enabled` | `true` | `false`（观察一周） |
+
+  - **会话与主动状态重置**：
+    - `sessions.json`：移除 `private:<owner>`、`system:diary`、`system:purpose-score:score`（保留 `system:autotelic-*` 与 `system:ext-little-notes`）。
+    - `wrap-up.json`：重置为空表 `{"v": 1, "chats": {}}`。
+    - `purpose/purpose-state.json`：清空 `goals`（`30 -> 0`）、`observations`（`80 -> 0`）、`pending`（`0 -> 0`），`drives` 归中为 `0.5`（保留 `replyHours` / `replyWeekday` / `replyHoursSeen` 习惯直方图）。
+  - **启动核验**：`rimbot-dsh.service` 为 `active`，OneBot WS `connected`，安静时段已派生为 `23:00 ~ 09:00`，`livin` 与 `meme-wiki` 未再加载，零启动报错。
+- **回滚方法（如出现不良影响）**：
+  - **代码回滚**：执行 `npm run deploy -- --rollback`（切回部署前版本并重启服务）。
+  - **数据/配置回滚**：停 `rimbot-dsh.service` → 将 `~/.dsh/plugins-data/aurabot/backups/pre-rim-reset-20261219/` 内 7 个文件拷回数据目录原路径（先清掉多余的 `memory.sqlite-wal` / `-shm`）→ 重启 `rimbot-dsh.service` 并确认 OneBot WS 重连。
+- **3～5 天复盘验收清单**（下次评估 Bot 状态时逐项对照）：
+  1. 新生成的空间日记是否稳定保持琳自身视角、不再写主人去食堂/工位/买衣服，且不再复读「白米饭」；
+  2. 新压缩生成的 `abstract` 长期印象及私聊回复是否做到 **0 次「教主」**、**0 次跨语种串词**；
+  3. 晚安/简短道别是否干净收口，养生监工体与反问结尾频率是否显著下降；
+  4. 单日回复/输入比（`sent / received`）是否从 `~1.9` 回落，语音/图文连发是否减少 `steer` 插队与跨轮重复回话；
+  5. `purpose` 主动触达是否稳定在每日 2～3 次、不再抢占早安问候、不再拿口误短句开场；
+  6. 关闭 `meme-wiki` 后，日常语感是否更干净克制（若反而丢失期望的接梗体验，可随时在面板重新启用）。
+
+### 5. 远期可选增强
 - 为 `extensions/rim-tavern/` 补充 `panel.js`，支持在 Web 面板直接增删“冷笑话小本本”条目、查看每条梗的接梗/冷场命中情况；
 - 若未来开放 QQ 群聊白名单，再针对性补跑一次 `OOC-05` 群聊实测验收。
