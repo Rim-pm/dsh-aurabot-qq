@@ -60,7 +60,7 @@ export default {
       config: () => api.config(),
       store,
       service,
-      pushToSession: (chat, content, tag) => api.core.hub.pushToSession(chat, content, tag),
+      pushToSession: (chat, content, tag, opts) => api.core.hub.pushToSession(chat, content, tag, opts),
       ask: (opts) => api.ask(opts),
       getPersona: () => api.core?.personas?.current?.() || '',
       isMuted: (chatId) => Boolean(api.core?.mutes?.muted?.(chatId)),

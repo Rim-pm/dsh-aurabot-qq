@@ -891,7 +891,8 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     let n = 0
     let failed = 0
     let stopped = false
-    for (const entry of Object.values(m.chats || {})) {
+    const stale = []
+    for (const [chatId, entry] of Object.entries(m.chats || {})) {
       if (disposed) { stopped = true; break }
       const sid = String(entry?.sessionId || '')
       // 已挂上的跳过；已归档的不捞（那是「重新开始」明确丢掉的会话，捞回来违背主人的操作）
@@ -900,8 +901,29 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
         await ws.attachSession(sid)
         n++
       } catch (error) {
-        failed++
-        log.debug(`会话 ${sid.slice(-8)} 挂不回工作区（${error.message}）`)
+        const msg = String(error?.message || '')
+        const missing = /session persistence holds no such session|session\s+["']?[^"']+["']?\s+not found/i.test(msg)
+        if (missing) {
+          stale.push([chatId, sid])
+          log.debug(`会话 ${sid.slice(-8)} 在宿主中已不存在，将清理陈旧映射（${msg}）`)
+        } else {
+          failed++
+          log.debug(`会话 ${sid.slice(-8)} 挂不回工作区（${msg}）`)
+        }
+      }
+    }
+    if (stale.length) {
+      const latest = map()
+      let pruned = 0
+      for (const [chatId, sid] of stale) {
+        if (latest.chats?.[chatId]?.sessionId === sid) {
+          delete latest.chats[chatId]
+          pruned++
+        }
+      }
+      if (pruned > 0) {
+        saveMap(latest)
+        log.info(`自愈：清理了 ${pruned} 个已失效的旧会话映射`)
       }
     }
     if (n) log.info(`自愈：把 ${n} 个掉出「${WORKSPACE_TITLE}」的 QQ 会话重新挂了回去`)

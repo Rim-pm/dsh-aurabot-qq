@@ -1,7 +1,7 @@
 // QQ 会话自愈：启动后把掉出「Aurabot · QQ」工作区的会话按 sessions.json 重新挂回去。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -260,4 +260,41 @@ test('host 在 boot 完成后调用一次 hub.healWorkspace，并把会话挂上
   await settle()
   assert.equal(called, 1, 'boot 完成后应调用一次自愈')
   assert.deepEqual([...ws.sessionIds].sort(), ['sid-a', 'sid-b'])
+})
+
+test('遇到已不存在的旧会话时清理陈旧映射并置位 workspaceHealed', async (t) => {
+  const { hub, fake, ws, data } = setup(t, { chats: chatsOf('sid-alive', 'sid-dead-1', 'sid-dead-2') })
+  fake.registry.attachBehavior = (sid) => {
+    if (sid === 'sid-dead-1') throw new Error(`cannot validate session '${sid}': session persistence holds no such session`)
+    if (sid === 'sid-dead-2') throw new Error(`session "${sid}" not found`)
+  }
+  assert.equal(await hub.healWorkspace(), 1)
+  assert.deepEqual(ws.sessionIds, ['sid-alive'])
+  const saved = JSON.parse(readFileSync(join(data, 'sessions.json'), 'utf8'))
+  assert.deepEqual(Object.keys(saved.chats), ['private:1000'])
+  assert.equal(saved.chats['private:1000'].sessionId, 'sid-alive')
+  assert.ok(fake.logs.some((line) => /自愈：清理了 2 个已失效的旧会话映射/.test(line)))
+
+  const attachCount = fake.registry.attachCalls.length
+  assert.equal(await hub.healWorkspace(), 0, '清理后应置位 once，不再反复尝试')
+  assert.equal(fake.registry.attachCalls.length, attachCount)
+})
+
+test('清理陈旧映射前若 chatId 已换绑新 sessionId，不误删新映射', async (t) => {
+  const { hub, fake, ws, data } = setup(t, { chats: chatsOf('sid-old', 'sid-ok') })
+  fake.registry.attachBehavior = (sid) => {
+    if (sid === 'sid-old') {
+      // 模拟挂载失败前，sessions.json 中的 private:1000 已被并发换绑为新会话
+      const cur = JSON.parse(readFileSync(join(data, 'sessions.json'), 'utf8'))
+      cur.chats['private:1000'] = { sessionId: 'sid-new', createdAt: Date.now() }
+      writeFileSync(join(data, 'sessions.json'), JSON.stringify(cur))
+      throw new Error(`cannot validate session '${sid}': session persistence holds no such session`)
+    }
+  }
+  assert.equal(await hub.healWorkspace(), 1)
+  assert.deepEqual(ws.sessionIds, ['sid-ok'])
+  const saved = JSON.parse(readFileSync(join(data, 'sessions.json'), 'utf8'))
+  assert.equal(saved.chats['private:1000'].sessionId, 'sid-new')
+  assert.equal(saved.chats['private:1001'].sessionId, 'sid-ok')
+  assert.ok(!fake.logs.some((line) => /自愈：清理了/.test(line)))
 })
