@@ -1476,3 +1476,22 @@ test('正向搭话：主人在说话（busy）时让位，不占今日次数', a
   const st = JSON.parse(readFileSync(stateFile(), 'utf8'))
   assert.equal(st.countToday, before, '让位不该占掉今天的次数')
 })
+
+test('噪声过滤与反模板关心约束：短口误更正不进种子，提示词禁止起居模板催促', () => {
+  const now = Date.now()
+  const seeds = engine.minePurposeSeeds({
+    now,
+    roleName: '琳',
+    materials: [
+      { id: 'm1', source: 'qq', kind: 'owner', at: now - 3600_000, who: '主人', text: '哦哦哦，是会关，打错了', meta: { key: `private:${OWNER}` } },
+      { id: 'm2', source: 'qq', kind: 'owner', at: now - 3500_000, who: '主人', text: '嗯嗯好喔', meta: { key: `private:${OWNER}` } },
+      { id: 'm3', source: 'qq', kind: 'owner', at: now - 3400_000, who: '主人', text: '明天上午要开组会汇报初稿，有点紧张', meta: { key: `private:${OWNER}` } },
+    ],
+  })
+  assert.equal(seeds.some((s) => s.sourceId === 'm1'), false, '短口误更正不进主动种子')
+  assert.equal(seeds.some((s) => s.sourceId === 'm2'), false, '纯语气填充不进主动种子')
+  assert.equal(seeds.some((s) => s.sourceId === 'm3'), true, '真实计划仍保留')
+
+  const prompt = engine.buildPurposePrompt({ now, ownerUin: OWNER, ownerName: '舞雩' })
+  assert.match(prompt, /不要反复围着「多喝热水 \/ 穿厚点 \/ 路滑慢走 \/ 吃饭了吗 \/ 盖好被子」发模板式起居催促/)
+})

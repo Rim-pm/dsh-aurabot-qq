@@ -263,3 +263,21 @@ test('tick：短重试耗尽后进待补队列，恢复后补上（不永久跳�
   assert.equal(calls, 5)
   assert.equal(saved.history[0].ok, true)
 })
+
+test('writeDiary 提示词去除白米饭硬编码并包含视角隔离约束', async () => {
+  let capturedPrompt = ''
+  const hub = {
+    chatLogOf: () => [{ t: Date.now(), chatId: 'private:10000001', who: '主人', text: '今天去食堂吃了排骨，准备回寝室' }],
+    async runSystemTurn(_name, _title, prompt) {
+      capturedPrompt = prompt
+      return '幽灵塔里今日无事，倒是听说那头去食堂吃了排骨。'
+    },
+  }
+  const cfg = { enabled: true, dryRun: false, diary: { enabled: true, visibility: 'all', minChars: 8, maxChars: 120, attachImage: false } }
+  const qzone = createQzone({ getConfig: () => cfg, onebot: mockOnebot([{ tid: 't2' }]), hub, log: noopLog })
+  const r = await qzone.writeDiary({ preview: true })
+  assert.equal(r.ok, true)
+  assert.equal(capturedPrompt.includes('白米饭'), false, '不再硬编码「想吃的白米饭」')
+  assert.match(capturedPrompt, /视角隔离/)
+  assert.match(capturedPrompt, /非「我」的发言是对方的生活经历/)
+})

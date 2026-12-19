@@ -977,6 +977,15 @@ const DESIRE_RE = /想玩|想吃|想买|想去|想要|好想|想试试|想学|�
 const PLAN_RE = /明天|后天|周末|下周|考试|面试|加班|出差|回家|生日|旅行|医院|搬家|开会|比赛|约会|放假|开学/;
 const QUESTION_RE = /[?？]|吗|呢|怎么|为什么|有没有|要不要|能不能|是不是|咋/;
 const PROMISE_RE = /回头|下次|改天|待会|晚点|明天|之后|再聊|再告诉|再说/;
+const TRIVIAL_NOISE_RE = /打错了|发错了|手滑|拼错了|输入法/;
+const PURE_FILLER_RE = /^[哦嗯啊哈嘿哼喔咯啦呀嘛吧好行okOK对是的呢\s，。！？!?,~～…]+$/;
+
+function isTrivialOwnerNoise(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return true;
+  if (s.length <= 16 && (TRIVIAL_NOISE_RE.test(s) || PURE_FILLER_RE.test(s))) return true;
+  return false;
+}
 
 // ── 需求维度：把「看到的东西」抽象成「我想要什么」────────────────────────────
 // 这不是心理学定论，而是一套可解释、可单测的近似：
@@ -2098,6 +2107,7 @@ export function minePurposeSeeds({
     if (m.kind === 'memory-follow-up') {
       add('memory-follow-up', `想顺口问问：${m.meta.question}`, m, FOLLOW_UP_WEIGHT, { need: 'care', action: 'follow' });
     } else if (m.kind === 'owner') {
+      if (isTrivialOwnerNoise(text)) continue;
       if (QUESTION_RE.test(text) && !answeredAfter(m.at)) {
         add('curiosity', `想接上主人之前问的「${clip(text, 36)}」`, m, 1.25, {
           need: 'connect', action: 'curiosity',
@@ -2523,7 +2533,7 @@ export function buildPurposePrompt({
   lines.push(`2) 按这个目的给${owner}发 1~2 条私聊（只发私聊，不要 @ 人、不要发群）：`);
   lines.push('   - 分享：说具体的那件事 / 那个念头 / 那点🧀（你脑子里刚冒出来的想法），别只发「想你了」；');
   lines.push('   - 索取：要具体、要小 —— 想让他陪你聊会儿、想知道一件事、想让他给你看个东西、想一起做点什么；不要要钱、不要要贵重东西，除非主人之前主动提过；');
-  lines.push('   - 关心：问一件具体的事，别查户口；');
+  lines.push('   - 关心：问一件具体的事，别查户口；不要反复围着「多喝热水 / 穿厚点 / 路滑慢走 / 吃饭了吗 / 盖好被子」发模板式起居催促；');
   lines.push('   - 不要每句都提问；不要复述素材原文；不要提群友 QQ 号 / 群号；群友的私事只说事不说人。');
   lines.push('3) 像突然想起来一样自然。不要写「定时 / 机制 / 任务 / 我刚醒 / 系统提示」，也不要说「我刚看到你的消息」（根本没有消息）。');
   if (String(mode) === 'reserved2') {

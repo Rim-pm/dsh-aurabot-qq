@@ -383,7 +383,7 @@ export const DEFAULTS = {
   //   recap：等满没等到人说话时，给她记一句兜底摘要（下一轮带给她）；
   //   questionGuard：收尾那句是问句时，<close> 不生效，改成等一会儿（对方回的是答案，不是新话题）；
   //   proactiveMute：收尾后到对方再开口之前，主动搭话 / 目的引擎不来找这个人
-  wrapUp: { enabled: true, waitSec: 300, maxWaitSec: 1800, closeSec: 43200, proactiveMuteSec: 7200, replyDelaySec: 1, recap: true, questionGuard: true, proactiveMute: true },
+  wrapUp: { enabled: true, waitSec: 300, maxWaitSec: 1800, closeSec: 43200, proactiveMuteSec: 7200, replyDelaySec: 4, recap: true, questionGuard: true, proactiveMute: true },
   memory: {
     adaptStyle: true, // 允许从旧记忆注入说话方式/相处建议；关闭不删除记忆
     groupExtraction: {}, // 群长期记忆：未单独设置时只整理相关对话
@@ -952,7 +952,7 @@ export function normalize(raw) {
   c.wrapUp.maxWaitSec = Math.max(c.wrapUp.waitSec, num(c.wrapUp.maxWaitSec, 1800, 1, 3600))
   c.wrapUp.closeSec = num(c.wrapUp.closeSec, 43200, 0, 86400)
   c.wrapUp.proactiveMuteSec = num(c.wrapUp.proactiveMuteSec, 7200, 0, 86400)
-  c.wrapUp.replyDelaySec = num(c.wrapUp.replyDelaySec, 1, 0, 60)
+  c.wrapUp.replyDelaySec = num(c.wrapUp.replyDelaySec, 4, 0, 60)
   c.memory.recallCount = num(c.memory.recallCount, 6, 0, BIG)
   // 总数护栏：0 表示不限制（直接 recallCount + 联想 assoc.recall）；设了就封顶，防止上下文爆掉
   c.memory.recallTotal = Math.round(num(c.memory.recallTotal, 0, 0, BIG))
