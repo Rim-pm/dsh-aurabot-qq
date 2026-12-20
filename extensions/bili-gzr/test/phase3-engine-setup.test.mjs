@@ -383,7 +383,15 @@ test('judge：clipSmart 自然断句、多要点支持与提示词规则', () =>
   assert.match(req.system, /禁止任何 Markdown/)
   assert.match(req.system, /具体月日与星期/)
   assert.match(req.system, /忽略动态末尾固定的游戏下载导流脚标/)
+  assert.match(req.system, /角色介绍、CV 介绍/)
+  assert.match(req.system, /简短悬念预告/)
+  assert.match(req.system, /同人美图/)
+  assert.doesNotMatch(req.system, /角色介绍、CV 介绍、日常问候这类，不推/)
   assert.match(req.text, /pub="/)
+
+  assert.deepEqual(judgeMod.resolveTag({ kind: 'draw' }, { tag: '角色情报' }), { icon: '✨', label: '角色情报' })
+  assert.deepEqual(judgeMod.resolveTag({ kind: 'draw' }, { tag: '官方美图' }), { icon: '🎨', label: '官方美图' })
+  assert.deepEqual(judgeMod.resolveTag({ kind: 'draw' }, { tag: '玩法前瞻' }), { icon: '🆕', label: '玩法前瞻' })
 })
 
 test('index.mjs：setup 自动把旧布尔 aiFilterLink 与 800 字上限平滑升级', () => {
