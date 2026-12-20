@@ -355,7 +355,7 @@ describe('muse-notify 扩展集成测试', () => {
       assert.equal(host.sentMessages.length, 1)
       assert.equal(host.sentMessages[0].chatId, 'private:10001')
       assert.match(host.sentMessages[0].text, /主人别忘啦/)
-      assert.deepEqual(host.sentMessages[0].opts, { proactive: true, proactiveCause: 'muse-notify' })
+      assert.deepEqual(host.sentMessages[0].opts, { proactive: true, proactiveCause: 'muse-notify', queue: false })
 
       const ack = mockServer.ackCalls.find((c) => c.id === rem.reminderId)
       assert.equal(ack.body.channel, 'qq')
@@ -391,7 +391,7 @@ describe('muse-notify 扩展集成测试', () => {
       await exported.pollPending()
       assert.equal(askCalled, false)
       assert.equal(host.sentMessages.length, 2)
-      assert.equal(host.sentMessages[1].opts, undefined)
+      assert.deepEqual(host.sentMessages[1].opts, { queue: false })
       assert.match(host.sentMessages[1].text, /【闹钟到了】/)
       assert.ok(mockServer.ackCalls.some((c) => c.id === r2.reminderId))
     } finally {
@@ -429,6 +429,15 @@ describe('muse-notify 扩展集成测试', () => {
       await host.emit('onebot/state', 'connected')
       await waitFor(() => mockServer.ackCalls.some((c) => c.id === rem.reminderId))
       assert.equal(host.sentMessages.length, 1)
+
+      const queued = mockServer.addPending({ reminderId: 'rem_queued_2' })
+      host.setSendBehavior(async (chatId, text, opts) => {
+        host.sentMessages.push({ chatId, text, opts })
+        return { queued: true, queuedId: 'q1' }
+      })
+      await exported.pollPending()
+      assert.equal(mockServer.ackCalls.some((c) => c.id === queued.reminderId), false)
+      assert.equal(exported.getRuntimeStatus().recentDelivered.some((r) => r.reminderId === queued.reminderId), false)
     } finally {
       exported.dispose()
     }

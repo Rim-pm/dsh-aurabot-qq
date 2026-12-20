@@ -1487,7 +1487,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
   // quiet：这一条是额外的（比如语音后面补发的表情），失败了不算到这一轮头上（deliver 按 failStore 里的条数判断整条有没有发出去）。
   // queueKind / queueTtlMs：网关短暂不可达时，确定没发出去的消息进入本地补发队列。
   async function sendSegments(chatId, message, note, opts = {}) {
-    const { force = false, isCurrent = null, throwOnError = false, timeoutMs, quiet = false, queueKind = 'reply', queueTtlMs, sensitive = false } = opts
+    const { force = false, isCurrent = null, throwOnError = false, timeoutMs, quiet = false, queue = true, queueKind = 'reply', queueTtlMs, sensitive = false } = opts
     if (disposed) return null
     const replyCurrent = () => outputScope.getStore()?.chatId !== chatId || !outputScope.getStore()?.incomingReply || groupChatAllowed(chatId)
     if (!replyCurrent()) return null
@@ -1595,7 +1595,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     } catch (error) {
       // 网关预热/短暂不可达：确定没发出去的消息放进补发队列，连上后按 TTL 补发。
       // 超时（uncertain）不入队，避免同一条消息发两次。
-      if (!sensitive && outbox && isDefiniteFailure(error)) {
+      if (queue && !sensitive && outbox && isDefiniteFailure(error)) {
         const q = outbox.add({
           action, params, chatId, note, kind: queueKind, ttlMs: queueTtlMs, deliveryScope,
           // #327：入队时记下「这条是主动发言」，补发成功后由宿主回调补流水，不能因为断线就当没说过。
