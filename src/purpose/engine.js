@@ -1626,15 +1626,22 @@ function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster
   const relation = RELATION_RE.test(event.text) && /人机|机器人|ai|爱情|关系|陪伴/.test(event.text.toLowerCase());
 
   if (event.subject === 'owner') {
-    // 「早早」「晚安」这种招呼不构成一个持续目标；只有当主人说了具体的事/计划/问题时才算。
+    // 「早早」「晚安」这种招呼、纯媒体/表情占位、以及临睡收口短句不构成持续目标；只有当主人说了具体的事/计划/问题时才算。
     const ownerText = String(event.material?.text ?? '').trim();
     const convKey = String(event.material?.meta?.key ?? '');
     const isPrivate = convKey.startsWith('private:');
-    const looksPlan = PLAN_RE.test(ownerText) || QUESTION_RE.test(ownerText);
+    const strippedText = ownerText
+      .replace(/\[(?:动画表情|图片|语音|视频|表情|表情包|文件|定位|合并转发|聊天记录|戳一戳|名片|小程序|音乐|红包|转账|窗口抖动|商城表情|超级表情)\]/g, '')
+      .replace(/^(?:\[[^\]]{1,8}\]\s*)+$/, '')
+      .trim();
+    const looksPlan = PLAN_RE.test(strippedText) || QUESTION_RE.test(strippedText);
     const isLife = event.domain === 'care' || event.domain === 'connect'
-      || PLAN_RE.test(ownerText) || NEGATIVE_RE.test(ownerText) || POSITIVE_RE.test(ownerText);
-    const meaningful = (ownerText.length >= 6 || looksPlan)
-      && !/^(早|早安|晚安|在吗|在嘛|嗨|哈喽|你好|好|嗯|哦|哈哈)[~～!！。. ]*$/.test(ownerText);
+      || PLAN_RE.test(strippedText) || NEGATIVE_RE.test(strippedText) || POSITIVE_RE.test(strippedText);
+    const trivialAckOrClose = /^(?:早+|早安+|早呀|晚安+|晚晚安安|在吗|在嘛|嗨|哈喽|你好|好+|好哦+|好喔+|好的|嗯+|哦+|噢+|哈+|ok|收到|行吧|可以)[~～!！。.，,、 ]*$/i.test(strippedText)
+      || /^(?:(?:嗯+|好+|行|好的|回(?:到)?寝室了)[，,、\s]*)*(?:准备|先|是得|得|要)?(?:去)?(?:睡|睡觉|休息|晚安)(?:了|啦|呀|啊|咯|喔)?(?:[，,、\s]*晚安+)?[~～!！。. ]*$/.test(strippedText);
+    const meaningful = Boolean(strippedText)
+      && (strippedText.length >= 6 || looksPlan)
+      && !trivialAckOrClose;
     // 群聊里主人说的话不是「主动私聊找主人」的素材：那是群聊回合该处理的事。
     if (!isPrivate) return out;
     if (!meaningful) return out;
