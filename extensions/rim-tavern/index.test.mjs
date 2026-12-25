@@ -299,3 +299,16 @@ test('RE-P1-02：明确只想安静说话时屏蔽新笑料候选与待收网包
   assert.equal(clearedPrompt.some((p) => p.text.includes('上一轮的半截冷笑话')), false)
   assert.equal(env.exported.stateOf(chatId).pendingPunchline, null)
 })
+
+test('日常高频话题关键词可命中冷笑话候选，且静聊与危机仍阻断', async () => {
+  const dailyQueries = ['今天又赖床了', '刚开完组会', '在改初稿', '刚买了杯咖啡', '顺路去拿快递', '实验还在跑着']
+  for (const q of dailyQueries) {
+    const env = createMockApi({ personaId: 'rim', initialSettings: { actionRate: 0, jokeCooldownTurns: 4 } })
+    const p = await env.runPrompt(q, { chatId: `private:daily-${q}` })
+    assert.equal(p.some((b) => b.text.includes('灵感备忘')), true, `未命中冷笑话候选: ${q}`)
+  }
+
+  const envBlocked = createMockApi({ personaId: 'rim', initialSettings: { actionRate: 0, jokeCooldownTurns: 4 } })
+  const quiet = await envBlocked.runPrompt('刚开完组会好崩溃撑不住了，只想安静说两句话')
+  assert.equal(quiet.some((b) => b.text.includes('灵感备忘')), false)
+})
