@@ -267,6 +267,36 @@ test('归属置信度公式：一条只出现一次的素材 confidence 不高�
   assert.ok(care.confidence >= 0.7, `主人直接说的事置信度高（实际 ${care?.confidence}）`)
 })
 
+test('归属过滤：纯媒体/表情占位与临睡短应答不生成主人目标，带正文的媒体消息仍保留', () => {
+  const now = Date.now()
+  const noiseTexts = [
+    '[动画表情]',
+    '[动画表情] [图片]',
+    '[嗯嗯]',
+    '嗯嗯，是得睡了',
+    '回到寝室了，准备睡觉了',
+    '好哦好哦',
+  ]
+  for (const text of noiseTexts) {
+    const r = engine.formGoalHypotheses({
+      materials: [{ id: `n-${text}`, source: 'qq', kind: 'owner', at: now, who: '主人', text, meta: { key: `private:${OWNER}` } }],
+      goals: [], observations: [], now, lastMasterAt: now - 3600_000,
+      roleName: '琳', persona: { hasText: false, traits: [], text: '', bias: {} },
+    })
+    assert.equal(r.goals.filter((g) => g.owner === 'owner').length, 0, `应过滤噪声消息: ${text}`)
+  }
+
+  const kept = engine.formGoalHypotheses({
+    materials: [
+      { id: 'k1', source: 'qq', kind: 'owner', at: now, who: '主人', text: '[图片] 看，我在做你的桌宠', meta: { key: `private:${OWNER}` } },
+      { id: 'k2', source: 'qq', kind: 'owner', at: now, who: '主人', text: '我明天要去医院复查，有点紧张', meta: { key: `private:${OWNER}` } },
+    ],
+    goals: [], observations: [], now, lastMasterAt: now - 3600_000,
+    roleName: '琳', persona: { hasText: false, traits: [], text: '', bias: {} },
+  })
+  assert.equal(kept.goals.filter((g) => g.owner === 'owner').length, 2, '带正文的媒体消息与正事计划应保留')
+})
+
 // ---------- 回执反馈（引擎纯逻辑） ----------
 
 test('回执：主人正面回复 → confirmed 置信度涨；负面 → rejected 不再主动提', () => {
