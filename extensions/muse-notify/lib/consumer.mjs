@@ -190,11 +190,9 @@ export function createNotifyConsumer({
       const { text: finalText, style: usedStyle } = await composeText(reminder)
       const st = getSettings()
       const sendOpts = st.recordChatLog !== false
-        ? { proactive: true, proactiveCause: 'muse-notify' }
-        : undefined
-      const sendRes = sendOpts
-        ? await sendText(to, finalText, sendOpts)
-        : await sendText(to, finalText)
+        ? { proactive: true, proactiveCause: 'muse-notify', queue: false }
+        : { queue: false }
+      const sendRes = await sendText(to, finalText, sendOpts)
 
       if (!sendRes) {
         log?.warn?.(`Muse 提醒发送返回空结果（未 ack，保留 pending 等待补发）：${id}`)
@@ -204,6 +202,11 @@ export function createNotifyConsumer({
       const deliveredAt = new Date(nowFn()).toISOString()
       const messageId = sendRes && typeof sendRes === 'object' ? (sendRes.message_id ?? null) : null
       const queued = Boolean(sendRes && typeof sendRes === 'object' && sendRes.queued)
+
+      if (queued || !messageId) {
+        log?.warn?.(`Muse 提醒没有取得有效 QQ 送达回执（${id}），保留 pending 等待下次消费`)
+        return { ok: false, skipped: queued ? 'send-queued' : 'send-unconfirmed' }
+      }
 
       store.recordDelivered(reminder, {
         sentText: finalText,

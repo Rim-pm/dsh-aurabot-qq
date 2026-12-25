@@ -523,6 +523,20 @@ test('网关明确没连上时，发送失败的消息进补发队列', { timeou
   assert.equal(outbox.status().count, 1, '消息应进补发队列')
 })
 
+test('调用方关闭 queue 时，明确失败不进入通用补发队列', async (t) => {
+  const { createOutbox } = await import('../src/onebot/outbox.js')
+  const dir = mkdtempSync(join(root, 'outbox-no-queue-'))
+  const outbox = createOutbox({ log: { info() {}, warn() {}, debug() {} }, file: join(dir, 'queue.json') })
+  const onebot = {
+    connected: false,
+    async call() { throw new OneBotError('send_private_msg', { message: '没连上 QQ 网关' }, { transport: true }) },
+  }
+  const { hub } = setup(t, { cfg: config({ dryRun: false }), onebot, outbox })
+  const r = await hub.sendText('private:' + OTHER, 'Muse 待发', undefined, undefined, undefined, { queue: false })
+  assert.equal(r, null)
+  assert.equal(outbox.status().count, 0)
+})
+
 test('LA-27 敏感命令发送失败时不记录参数、回执和网关错误，也不补发', async (t) => {
   const { createOutbox } = await import('../src/onebot/outbox.js')
   const dir = mkdtempSync(join(root, 'outbox-'))
