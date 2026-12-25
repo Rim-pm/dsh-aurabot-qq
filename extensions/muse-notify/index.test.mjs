@@ -438,6 +438,8 @@ describe('muse-notify 扩展集成测试', () => {
       await exported.pollPending()
       assert.equal(mockServer.ackCalls.some((c) => c.id === queued.reminderId), false)
       assert.equal(exported.getRuntimeStatus().recentDelivered.some((r) => r.reminderId === queued.reminderId), false)
+      // 清理本用例故意未 ack 的模拟提醒，避免串扰后续共用 mockServer 的用例
+      queued.state = 'delivered'
     } finally {
       exported.dispose()
     }
