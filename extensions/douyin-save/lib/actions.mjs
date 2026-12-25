@@ -62,6 +62,9 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
     if (Date.now() - r.at > RECENT_MS) { groupRecent.delete(groupKey(msg)); return '' }
     return r.link
   }
+  const clearGroupLink = (msg) => {
+    groupRecent.delete(groupKey(msg))
+  }
 
   /** 带短时缓存的统一解析（同一个链接 5 分钟内查评论 / 转写 / 试看不重复拉页）。 */
   const resolvePost = async (text) => {
@@ -77,7 +80,7 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
     return { post: res.post, link: res.link || link }
   }
 
-  const sendSpecialCard = async (chat, post, link) => {
+  const sendSpecialCard = async (chat, post, link, { recordHistory = true } = {}) => {
     const name = platformNameOf(post.platform)
     const label = post.kind === 'live' ? '直播间' : '作者主页'
     const meta = formatPostMeta(post)
@@ -95,20 +98,22 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
     }
     await api.sendText(chat.chatId, lines.join('\n'))
     const summary = `${name}${label}：${oneLine(post.title, 40)}${meta ? `（${oneLine(meta, 40)}）` : ''}`
-    history.record({
-      action: 'save',
-      platform: post.platform,
-      kind: post.kind,
-      contentId: post.contentId,
-      url: link,
-      title: oneLine(post.title, 60),
-      author: oneLine(post.author?.name, 30),
-      cover: post.cover,
-      durationMs: 0,
-      chatId: chat.chatId,
-      ok: true,
-      summary,
-    })
+    if (recordHistory) {
+      history.record({
+        action: 'save',
+        platform: post.platform,
+        kind: post.kind,
+        contentId: post.contentId,
+        url: link,
+        title: oneLine(post.title, 60),
+        author: oneLine(post.author?.name, 30),
+        cover: post.cover,
+        durationMs: 0,
+        chatId: chat.chatId,
+        ok: true,
+        summary,
+      })
+    }
     return {
       ok: true,
       link,
@@ -119,16 +124,16 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
     }
   }
 
-  const saveNow = async (chat, text) => {
+  const saveNow = async (chat, text, { recordHistory = true } = {}) => {
     const { post: data, link } = await resolvePost(text)
     if (!data || !data.kind) {
       return { ok: false, message: '没解析出这个作品' }
     }
     if (data.kind === 'live' || data.kind === 'profile') {
-      return await sendSpecialCard(chat, data, link)
+      return await sendSpecialCard(chat, data, link, { recordHistory })
     }
     const out = await deliver(api, chat, data, settings(), { fetchImpl })
-    if (out.ok) {
+    if (out.ok && recordHistory) {
       remember(chat.chatId, data, link)
       history.bumpSaved()
       history.record({
@@ -160,10 +165,10 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
   }
 
   /** 转存视频 / 图集或识别直播 / 主页。 */
-  const save = async (chat, text) => {
+  const save = async (chat, text, opts = {}) => {
     if (!pickLink(text)) return { ok: false, message: '这段话里没有抖音 / B站链接' }
     try {
-      return await saveNow(chat, text)
+      return await saveNow(chat, text, opts)
     } catch (error) {
       return { ok: false, message: error.message }
     }
@@ -469,6 +474,7 @@ export function createDouyinActions({ api, settings, resolver, history: givenHis
     alreadySent,
     rememberGroupLink,
     groupLinkOf,
+    clearGroupLink,
     save,
     bgm,
     transcript,

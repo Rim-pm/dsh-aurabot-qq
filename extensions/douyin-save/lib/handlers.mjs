@@ -1,6 +1,7 @@
 // 抖音转存扩展的路由、工具、命令、消息监听与上下文/规则装配。
 
-import { pickLink, parseBlacklist, inBlacklist } from './links.mjs'
+import { pickLink, parseIdList, inGroupList, parseBlacklist, inBlacklist } from './links.mjs'
+import { parseOnebotGroupMsg, createGroupGuard } from './group-guard.mjs'
 import { LOOK_IMAGES, lookResultBlocks } from './media.mjs'
 import { DEDUPE_MS, RESEND_RE } from './actions.mjs'
 
@@ -8,6 +9,9 @@ import { DEDUPE_MS, RESEND_RE } from './actions.mjs'
 const GROUP_DOWNLOAD_RE = /下载|下一下|发我|发给我|存一下|存下来|转存|保存|取下来|取一下|来一份|要一份|帮我下/i
 
 const MODE_WORDS = [
+  { mode: 'bans', re: /^(bans|黑名单)(?=$|[\s:：])/i },
+  { mode: 'unban', re: /^(unban|取消拉黑|解封)(?=$|[\s:：])/i },
+  { mode: 'ban', re: /^(ban|拉黑|屏蔽)(?=$|[\s:：])/i },
   { mode: 'bgm', re: /^(bgm|音乐|原声|音频|伴奏)/i },
   { mode: 'comments', re: /^(评论|热评|留言)/ },
   { mode: 'transcript', re: /^(转写|转文字|文字稿|文字|字幕|总结|摘要|概括)/ },
@@ -198,13 +202,31 @@ export function registerDouyinHandlers({ api, settings, actions }) {
     ]
   })
 
+  const guard = createGroupGuard({ api, settings })
+
   api.command({
     name: 'dy',
     aliases: ['抖音'],
-    desc: '抖音 / B站链接 → 视频 / 图集；支持「/dy bgm <链接>」「/dy 转写 <链接>」「/dy 评论 <链接>」',
+    desc: '抖音 / B站链接 → 视频 / 图集；支持「/dy bgm|转写|评论 <链接>」「/dy ban|unban <群号或QQ>」「/dy bans」',
     run: async (arg, msg) => {
       try {
         const { mode, text } = parseCommand(arg)
+        if (mode === 'bans') {
+          const list = parseBlacklist(settings().groupBlacklist)
+          return list.length ? `群聊下载黑名单（${list.length} 个）：${list.join(' ')}` : '群聊下载黑名单现在是空的'
+        }
+        if (mode === 'ban' || mode === 'unban') {
+          const ids = parseIdList(text).filter((id) => /^\d{5,12}$/.test(id))
+          if (!ids.length) return `请提供 5～12 位数字群号或 QQ，例如：/dy ${mode} 123456789`
+          const cur = parseBlacklist(settings().groupBlacklist)
+          const next = mode === 'ban'
+            ? [...new Set([...cur, ...ids])]
+            : cur.filter((id) => !ids.includes(id))
+          await api.saveSettings?.({ groupBlacklist: next.join(' ') })
+          return mode === 'ban'
+            ? `已加入下载黑名单：${ids.join(' ')}（当前共 ${next.length} 个）`
+            : `已移出下载黑名单：${ids.join(' ')}（当前共 ${next.length} 个）`
+        }
         const r = mode === 'bgm' ? await actions.bgm(msg, text)
           : mode === 'transcript' ? await actions.transcript(msg, text)
             : mode === 'comments' ? await actions.comments(msg, text)
@@ -221,25 +243,38 @@ export function registerDouyinHandlers({ api, settings, actions }) {
     const s = settings()
 
     if (msg.kind === 'group') {
-      if (!s.groupAuto) return false
-      if (inBlacklist(parseBlacklist(s.groupBlacklist), msg)) return false
+      const isDirectGroup = inGroupList(parseIdList(s.groupDirectGroups), msg)
+      if (!isDirectGroup && !s.groupAuto) return false
+      const silent = { handled: true, noMemory: true }
+      if (inBlacklist(parseBlacklist(s.groupBlacklist), msg)) return isDirectGroup ? silent : false
       const here = pickLink(msg.text)
       if (here) actions.rememberGroupLink(msg, here)
-      if (!msg.mentioned || !GROUP_DOWNLOAD_RE.test(String(msg.text || ''))) return false
-      const link = here || (msg.replyId ? await quotedGroupLink(api, msg) : '') || actions.groupLinkOf(msg)
-      if (!link) return false
+      if (!msg.mentioned) return isDirectGroup ? silent : false
+      const hasKeyword = GROUP_DOWNLOAD_RE.test(String(msg.text || ''))
+      if (!isDirectGroup && !hasKeyword) return false
+      let link = here
+      let fromRecent = false
+      if (!link && msg.replyId) link = await quotedGroupLink(api, msg)
+      if (!link && (!isDirectGroup || hasKeyword || !String(msg.text || '').trim())) {
+        link = actions.groupLinkOf(msg)
+        fromRecent = Boolean(link)
+      }
+      if (!link) return isDirectGroup ? silent : false
       try {
-        const r = await actions.save(msg, link)
-        if (r.ok) api.log.info('群链接已转存：' + r.message)
-        else {
-          api.log.info('群链接没转成：' + r.message)
-          await api.sendText(msg.chatId, `这个链接没转成：${r.message}`).catch(() => {})
+        const res = await guard.runWithSlot(async () => await actions.save(msg, link))
+        if (res?.skipped) return isDirectGroup ? silent : true
+        if (res.ok) {
+          if (isDirectGroup && (fromRecent || here)) actions.clearGroupLink?.(msg)
+          api.log.info('群链接已转存：' + res.message)
+        } else {
+          api.log.info('群链接没转成：' + res.message)
+          await api.sendText(msg.chatId, `这个链接没转成：${res.message}`).catch(() => {})
         }
       } catch (error) {
         api.log.warn('群链接自动转存失败：', error.message)
-        return false
+        return isDirectGroup ? silent : false
       }
-      return true
+      return isDirectGroup ? silent : true
     }
 
     if (!s.auto) return false
@@ -266,6 +301,64 @@ export function registerDouyinHandlers({ api, settings, actions }) {
       return false
     }
     return !talk
+  })
+
+  api.on('onebot', async (ev) => {
+    try {
+      const s = settings()
+      if (s.groupDefaultDirect !== true) return
+      const cfg = api.config?.() || {}
+      if (cfg.enabled === false || cfg.debug === true) return
+      const selfId = String(ev?.self_id || cfg.botQQ || '').trim()
+      const allowedGroups = new Set((cfg.allow?.groups || []).map(String))
+      const blacklist = parseBlacklist(s.groupBlacklist)
+
+      if (ev?.post_type === 'notice' && ev?.notice_type === 'group_increase' && selfId && String(ev.user_id || '') === selfId) {
+        const gid = String(ev.group_id || '').trim()
+        if (!gid || allowedGroups.has(gid) || inBlacklist(blacklist, { groupId: gid, userId: '' })) return
+        await guard.notifyOwnerDefaultGroup({ groupId: gid, reason: 'join' })
+        return
+      }
+
+      const msg = parseOnebotGroupMsg(ev, selfId)
+      if (!msg || allowedGroups.has(msg.groupId)) return
+      if (api.core?.mutes?.muted?.(msg.chatId)) return
+      if (inBlacklist(blacklist, msg)) return
+
+      const here = pickLink(msg.text)
+      if (here) actions.rememberGroupLink(msg, here)
+      if (!msg.mentioned) return
+
+      const hasKeyword = GROUP_DOWNLOAD_RE.test(String(msg.text || ''))
+      let link = here
+      let fromRecent = false
+      if (!link && msg.replyId) link = await quotedGroupLink(api, msg)
+      if (!link && (hasKeyword || !String(msg.text || '').trim())) {
+        link = actions.groupLinkOf(msg)
+        fromRecent = Boolean(link)
+      }
+      if (!link) return
+
+      const gate = guard.allowDefaultGroup(msg.groupId, link, msg.text)
+      if (!gate.ok) {
+        api.log.info(`默认群 ${msg.groupId} 跳过转存（${gate.reason === 'dedupe' ? '60 秒内同链去重' : '达到每小时上限'}）`)
+        return
+      }
+
+      void guard.notifyOwnerDefaultGroup({ groupId: msg.groupId, reason: 'trigger' })
+
+      const res = await guard.runWithSlot(async () => await actions.save(msg, link, { recordHistory: false }))
+      if (res?.skipped) return
+      if (res.ok) {
+        if (fromRecent || here) actions.clearGroupLink?.(msg)
+        api.log.info(`默认群 ${msg.groupId} 链接已转存：` + res.message)
+      } else {
+        api.log.info(`默认群 ${msg.groupId} 链接没转成：` + res.message)
+        await api.sendText(msg.chatId, `这个链接没转成：${res.message}`).catch(() => {})
+      }
+    } catch (error) {
+      api.log.warn('默认群原始事件处理失败：', error.message)
+    }
   })
 
   api.context(({ chat }) => {

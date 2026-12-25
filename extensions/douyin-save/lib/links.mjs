@@ -170,9 +170,22 @@ export function classifyLink(url) {
   throw new Error('不支持的链接域名')
 }
 
+/** 解析 ID 列表：群号或 QQ，空格 / 逗号 / 顿号 / 分号分隔。 */
+export function parseIdList(text) {
+  return String(text || '').split(/[\s,，、;；]+/).map((s) => s.trim()).filter(Boolean)
+}
+
 /** 群聊黑名单：群号或 QQ，空格 / 逗号 / 顿号 / 分号分隔；默认全放行，手动往里加才拦。 */
 export function parseBlacklist(text) {
-  return String(text || '').split(/[\s,，、;；]+/).map((s) => s.trim()).filter(Boolean)
+  return parseIdList(text)
+}
+
+/** 这条消息的群号是否在指定群列表中？ */
+export function inGroupList(list, msg) {
+  if (!Array.isArray(list) || !list.length || !msg) return false
+  const gid = String(msg.groupId || '')
+  if (!gid) return false
+  return new Set(list.map(String)).has(gid)
 }
 
 /** 这条消息的群号或发信人在黑名单里吗？两边任一命中就跳过。 */

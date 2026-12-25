@@ -31,7 +31,7 @@ function defineTool({ name, description, properties = {}, required = [], execute
 import mod, {
   pickLink, platformOf,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
-  cutText, lookResultBlocks, parseBlacklist, inBlacklist,
+  cutText, lookResultBlocks, parseIdList, inGroupList, parseBlacklist, inBlacklist, parseOnebotGroupMsg,
 } from './index.mjs'
 import { extractLinkFromOnebotMsg } from './lib/handlers.mjs'
 
@@ -478,6 +478,301 @@ test('群聊开关不影响私聊：groupAuto 开着、auto 关着，主人私�
   assert.equal(await box.onMessage({ chatId: 'private:1', kind: 'private', userId: '1', text: 'https://v.douyin.com/abc/' }), false)
 })
 
+test('纯下载群：groupAuto 关着时，命中群静默且不记流水，其他群不接管', async () => {
+  const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9, 10' } })
+  assert.deepEqual(await box.onMessage(groupMsg({ groupId: '9', chatId: 'group:9', text: '大家今天吃啥' })), { handled: true, noMemory: true })
+  assert.deepEqual(await box.onMessage(groupMsg({ groupId: '10', chatId: 'group:10', text: '随便聊聊' })), { handled: true, noMemory: true })
+  assert.equal(await box.onMessage(groupMsg({ groupId: '11', chatId: 'group:11', text: '普通群消息' })), false)
+  assert.equal(parseIdList('9, 10；11\n12').join(','), '9,10,11,12')
+  assert.equal(inGroupList(['9', '10'], groupMsg({ groupId: '9' })), true)
+  assert.equal(inGroupList(['9', '10'], groupMsg({ groupId: '11' })), false)
+})
+
+test('纯下载群：任何人 @她 带链接无需关键词即可下载发群', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-direct-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9' }, config: { workspaceDir: dir } })
+    const r = await box.onMessage(groupMsg({ userId: '888', text: 'https://v.douyin.com/abc/', mentioned: true }))
+    assert.deepEqual(r, { handled: true, noMemory: true })
+    assert.ok(f.calls.includes('parse_url'))
+    assert.equal(box.onebot[0].action, 'send_group_msg')
+    assert.equal(Number(box.onebot[0].params.group_id), 9)
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('纯下载群：引用带链接或分享卡片消息并裸 @她 可下载发群', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-direct-reply-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({
+      settings: { groupAuto: false, groupDirectGroups: '9' },
+      config: { workspaceDir: dir },
+      getMsg: async ({ message_id }) => (String(message_id) === '9900'
+        ? {
+          message: [{
+            type: 'json',
+            data: {
+              data: JSON.stringify({
+                meta: { detail_1: { desc: '分享视频', qqdocurl: 'https://v.douyin.com/abc/' } },
+              }),
+            },
+          }],
+        }
+        : { message: [] }),
+    })
+    const r = await box.onMessage(groupMsg({ userId: '6', text: '', mentioned: true, replyId: '9900' }))
+    assert.deepEqual(r, { handled: true, noMemory: true })
+    assert.ok(f.calls.includes('parse_url'))
+    assert.equal(box.onebot[0].action, 'get_msg')
+    assert.equal(box.onebot[1].action, 'send_group_msg')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('纯下载群：先发链接保持静默，紧接着裸 @她 下载并清除缓存避免重复', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-direct-recent-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9' }, config: { workspaceDir: dir } })
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: 'https://v.douyin.com/abc/', mentioned: false })), { handled: true, noMemory: true })
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: '', mentioned: true })), { handled: true, noMemory: true })
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 1)
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: '', mentioned: true })), { handled: true, noMemory: true })
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 1, '已消费的最近链接不重复下载')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('纯下载群：@她 发无链接闲聊 / 未知命令 / 非支持域名保持静默且不误触缓存', async () => {
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9' } })
+    await box.onMessage(groupMsg({ userId: '5', text: 'https://v.douyin.com/abc/', mentioned: false }))
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: '在吗', mentioned: true })), { handled: true, noMemory: true })
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: '/unknown', mentioned: true })), { handled: true, noMemory: true })
+    assert.deepEqual(await box.onMessage(groupMsg({ userId: '5', text: 'https://example.com/file.zip', mentioned: true })), { handled: true, noMemory: true })
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+    assert.equal(box.sent.length, 0)
+  } finally {
+    f.restore()
+  }
+})
+
+test('纯下载群：命中黑名单的成员保持静默且不下载', async () => {
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9', groupBlacklist: '5' } })
+    const r = await box.onMessage(groupMsg({ userId: '5', text: 'https://v.douyin.com/abc/', mentioned: true }))
+    assert.deepEqual(r, { handled: true, noMemory: true })
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+  } finally {
+    f.restore()
+  }
+})
+
+test('纯下载群：下载失败或抛错时仍返回静默接管，不漏给 AI 聊天', async () => {
+  const original = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
+  try {
+    const box = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9' } })
+    const rFail = await box.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/', mentioned: true }))
+    assert.deepEqual(rFail, { handled: true, noMemory: true })
+    assert.equal(box.sent.length, 1)
+    assert.match(box.sent[0], /没转成/)
+  } finally {
+    globalThis.fetch = original
+  }
+
+  const boxThrow = fakeApi({ settings: { groupAuto: false, groupDirectGroups: '9' } })
+  boxThrow.api.sendText = async () => { throw new Error('send boom') }
+  const origFetch2 = globalThis.fetch
+  globalThis.fetch = async () => { throw new Error('ECONNREFUSED') }
+  try {
+    const rThrow = await boxThrow.onMessage(groupMsg({ text: 'https://v.douyin.com/abc/', mentioned: true }))
+    assert.deepEqual(rThrow, { handled: true, noMemory: true })
+  } finally {
+    globalThis.fetch = origFetch2
+  }
+})
+
+// ---------- 方案 A：非白名单群默认纯下载 + 并发/频控/去重/提醒/拉黑 ----------
+
+const rawGroupEv = (over = {}) => ({
+  post_type: 'message',
+  message_type: 'group',
+  self_id: 999,
+  group_id: 88888,
+  user_id: 55555,
+  message_id: 1001,
+  sender: { card: '群友A', nickname: 'A' },
+  message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' https://v.douyin.com/abc/' } }],
+  ...over,
+})
+
+test('parseOnebotGroupMsg：支持数组段、JSON 卡片、CQ 码并过滤机器人自身消息', () => {
+  const arr = parseOnebotGroupMsg(rawGroupEv({
+    message: [
+      { type: 'reply', data: { id: '77' } },
+      { type: 'at', data: { qq: '999' } },
+      { type: 'json', data: { data: JSON.stringify({ meta: { detail_1: { desc: '标题', qqdocurl: 'https://b23.tv/xyz' } } }) } },
+    ],
+  }), '999')
+  assert.equal(arr.chatId, 'group:88888')
+  assert.equal(arr.mentioned, true)
+  assert.equal(arr.replyId, '77')
+  assert.match(arr.text, /https:\/\/b23\.tv\/xyz/)
+
+  const cq = parseOnebotGroupMsg(rawGroupEv({
+    message: '[CQ:reply,id=88][CQ:at,qq=999] https://v.douyin.com/cq/',
+  }), '999')
+  assert.equal(cq.mentioned, true)
+  assert.equal(cq.replyId, '88')
+  assert.equal(cq.text, 'https://v.douyin.com/cq/')
+
+  assert.equal(parseOnebotGroupMsg(rawGroupEv({ user_id: 999 }), '999'), null)
+  assert.equal(parseOnebotGroupMsg({ post_type: 'message', message_type: 'private', user_id: 1 }, '999'), null)
+})
+
+test('默认群：开关关闭不响应；开启后免关键词直下、不记 50 条历史、首次私聊提醒主人且不重复', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-def-'))
+  const data = mkdtempSync(join(tmpdir(), 'dy-def-data-'))
+  const f = fakeService()
+  try {
+    const off = fakeApi({ settings: { groupDefaultDirect: false }, config: { workspaceDir: dir, allow: { groups: ['111'] } }, dataDir: data })
+    await off.onOnebot(rawGroupEv())
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+
+    const on = fakeApi({ settings: { groupDefaultDirect: true }, config: { workspaceDir: dir, allow: { groups: ['111'] } }, dataDir: data })
+    await on.onOnebot(rawGroupEv())
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 1)
+    assert.ok(on.onebot.some((c) => c.action === 'send_group_msg' && Number(c.params.group_id) === 88888))
+    const hist = await on.routes['/history']()
+    assert.equal(hist.items.length, 0, '非白名单默认群不污染最近 50 条历史')
+    const ownerNotes = on.chatIds.filter((id) => id === 'private:1')
+    assert.equal(ownerNotes.length, 1, '首次触发私聊提醒主人')
+    assert.match(on.sent[0], /\/dy ban 88888/)
+
+    // 换另一条链接再次触发，不应重复提醒主人
+    await on.onOnebot(rawGroupEv({ message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' https://v.douyin.com/def/' } }] }))
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 2)
+    assert.equal(on.chatIds.filter((id) => id === 'private:1').length, 1, '已见群不重复提醒')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(data, { recursive: true, force: true })
+  }
+})
+
+test('默认群：跳过白名单群、总开关关闭、调试模式与黑名单', async () => {
+  const f = fakeService()
+  try {
+    const wl = fakeApi({ settings: { groupDefaultDirect: true }, config: { allow: { groups: ['88888'] } } })
+    await wl.onOnebot(rawGroupEv())
+    const disabled = fakeApi({ settings: { groupDefaultDirect: true }, config: { enabled: false, allow: { groups: [] } } })
+    await disabled.onOnebot(rawGroupEv())
+    const dbg = fakeApi({ settings: { groupDefaultDirect: true }, config: { debug: true, allow: { groups: [] } } })
+    await dbg.onOnebot(rawGroupEv())
+    const banned = fakeApi({ settings: { groupDefaultDirect: true, groupBlacklist: '88888' }, config: { allow: { groups: [] } } })
+    await banned.onOnebot(rawGroupEv())
+    assert.equal(f.calls.filter((n) => n === 'parse_url').length, 0)
+  } finally {
+    f.restore()
+  }
+})
+
+test('默认群：60 秒同链去重（说再发放行）与单群每小时上限', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-def-rate-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({
+      settings: { groupDefaultDirect: true, groupDefaultMaxPerHour: 2, groupDefaultNotifyOwner: false },
+      config: { workspaceDir: dir, allow: { groups: [] } },
+    })
+    const sentCount = () => box.onebot.filter((c) => c.action === 'send_group_msg').length
+    await box.onOnebot(rawGroupEv())
+    assert.equal(sentCount(), 1)
+    await box.onOnebot(rawGroupEv())
+    assert.equal(sentCount(), 1, '60 秒内同链去重')
+    await box.onOnebot(rawGroupEv({ message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' 再发一遍 https://v.douyin.com/abc/' } }] }))
+    assert.equal(sentCount(), 2, '明说再发一遍放行（命中解析缓存仍重新发群）')
+    await box.onOnebot(rawGroupEv({ message: [{ type: 'at', data: { qq: '999' } }, { type: 'text', data: { text: ' https://v.douyin.com/third/' } }] }))
+    assert.equal(sentCount(), 2, '超过每小时上限静默拦截')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('默认群：并发闸按 groupMaxConcurrent=1 串行排队，队满时静默跳过', async () => {
+  const { createGroupGuard } = await import('./lib/group-guard.mjs')
+  const guard = createGroupGuard({
+    api: { config: () => ({}), dataDir: () => join(tmpdir(), 'g.json'), log: { warn() {} } },
+    settings: () => ({ groupMaxConcurrent: 1 }),
+    maxQueue: 1,
+  })
+  const order = []
+  let releaseFirst
+  const p1 = guard.runWithSlot(async () => {
+    order.push('start-1')
+    await new Promise((r) => { releaseFirst = r })
+    order.push('end-1')
+    return 'ok-1'
+  })
+  const p2 = guard.runWithSlot(async () => {
+    order.push('start-2')
+    order.push('end-2')
+    return 'ok-2'
+  })
+  const p3 = guard.runWithSlot(async () => {
+    order.push('start-3')
+    return 'ok-3'
+  })
+  const r3 = await p3
+  assert.deepEqual(r3, { skipped: true, reason: 'busy' })
+  releaseFirst()
+  assert.equal(await p1, 'ok-1')
+  assert.equal(await p2, 'ok-2')
+  assert.deepEqual(order, ['start-1', 'end-1', 'start-2', 'end-2'])
+})
+
+test('默认群：收到机器人入群事件提醒主人并标记已见，后续首条下载不重复提醒', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dy-def-join-'))
+  const data = mkdtempSync(join(tmpdir(), 'dy-def-join-data-'))
+  const f = fakeService()
+  try {
+    const box = fakeApi({ settings: { groupDefaultDirect: true }, config: { workspaceDir: dir, allow: { groups: [] } }, dataDir: data })
+    await box.onOnebot({ post_type: 'notice', notice_type: 'group_increase', self_id: 999, group_id: 77777, user_id: 999 })
+    assert.equal(box.chatIds.filter((id) => id === 'private:1').length, 1)
+    assert.match(box.sent[0], /已加入非白名单群 77777/)
+    await box.onOnebot(rawGroupEv({ group_id: 77777 }))
+    assert.equal(box.chatIds.filter((id) => id === 'private:1').length, 1, '已因入群提醒过，首次下载不重复提醒')
+  } finally {
+    f.restore()
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(data, { recursive: true, force: true })
+  }
+})
+
+test('/dy ban / bans / unban 管理群聊下载黑名单并校验格式', async () => {
+  const box = fakeApi({ settings: { groupBlacklist: '' } })
+  assert.match(await box.command.run('bans', ownerChat), /空的/)
+  assert.match(await box.command.run('ban abc', ownerChat), /5～12 位数字/)
+  assert.match(await box.command.run('ban 88888 99999', ownerChat), /已加入/)
+  assert.equal(box.currentSettings().groupBlacklist, '88888 99999')
+  assert.match(await box.command.run('bans', ownerChat), /88888 99999/)
+  assert.match(await box.command.run('unban 88888', ownerChat), /已移出/)
+  assert.equal(box.currentSettings().groupBlacklist, '99999')
+})
+
 test('auto 转存完，模型再调 douyin_save 不会重复发；说「再发一遍」才放行', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dy-auto-'))
   const f = fakeService()
@@ -825,17 +1120,22 @@ test('auto 开着：明说「再发一遍」就去重让路', async () => {
 // ---------- 挂载与设置 ----------
 
 function fakeApi({ settings = {}, sent = [], files = [], voices = [], config = {}, visual = false, imageLib = null, transcript = '大家好，今天讲三件事。', dataDir = mkdtempSync(join(tmpdir(), 'dy-data-')), getMsg = null } = {}) {
-  const box = { factory: null, rule: null, command: null, onMessage: null, context: null, sent, files, voices, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [] }
+  let curSettings = { ...mod.defaults, ...settings }
+  const box = { factory: null, rule: null, command: null, onMessage: null, onOnebot: null, context: null, sent, files, voices, segments: [], routes: {}, chatIds: [], onebot: [], vuCalls: [], currentSettings: () => curSettings }
   box.api = {
     id: mod.id,
-    config: () => ({ ownerQQ: '1', workspaceDir: '', ...config }),
-    settings: () => ({ ...mod.defaults, ...settings }),
+    config: () => ({ ownerQQ: '1', botQQ: '999', workspaceDir: '', ...config }),
+    settings: () => curSettings,
+    saveSettings: (patch) => { curSettings = { ...curSettings, ...patch }; return curSettings },
     dataDir: (name) => join(dataDir, name),
     defineTool,
     tool: (fn) => { box.factory = fn },
     route: (path, handler) => { box.routes[path] = handler },
     command: (c) => { box.command = c },
-    on: (event, fn) => { if (event === 'message') box.onMessage = fn },
+    on: (event, fn) => {
+      if (event === 'message') box.onMessage = fn
+      if (event === 'onebot') box.onOnebot = fn
+    },
     rule: (fn) => { box.rule = fn },
     context: (fn) => { box.context = fn },
     use: (id) => (id === 'video-understand' ? {

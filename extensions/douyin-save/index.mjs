@@ -3,7 +3,7 @@
 // 解析走内置纯 JS 解析器：抖音走移动端分享页 _ROUTER_DATA 免签名解析；B 站走公开 Web API
 // （支持多 P 与码率自适应选流）。转写软依赖内置模块 video-understand（B 站先免费字幕，其余走宿主 ASR）。
 
-import { pickLink, platformOf, parseBlacklist, inBlacklist } from './lib/links.mjs'
+import { pickLink, platformOf, parseIdList, inGroupList, parseBlacklist, inBlacklist } from './lib/links.mjs'
 import { createMediaResolver } from './lib/providers/index.mjs'
 import { createHistoryStore } from './lib/history.mjs'
 import {
@@ -11,13 +11,14 @@ import {
 } from './lib/media.mjs'
 import { createDouyinActions } from './lib/actions.mjs'
 import { wantsRead, chatIntent, parseCommand, registerDouyinHandlers } from './lib/handlers.mjs'
+import { parseOnebotGroupMsg } from './lib/group-guard.mjs'
 import { createDraftStore } from './lib/drafts.mjs'
 import { mountDouyinAppRoutes } from './lib/app-routes.mjs'
 
 export {
   pickLink, platformOf,
   splitText, parseCommand, formatComments, transcriptText, wantsRead, chatIntent,
-  cutText, lookResultBlocks, parseBlacklist, inBlacklist, detectFfmpeg, formatPostMeta,
+  cutText, lookResultBlocks, parseIdList, inGroupList, parseBlacklist, inBlacklist, detectFfmpeg, formatPostMeta, parseOnebotGroupMsg,
 }
 
 export default {
@@ -30,6 +31,11 @@ export default {
   defaults: {
     auto: false,
     groupAuto: false,
+    groupDirectGroups: '',
+    groupDefaultDirect: false,
+    groupDefaultMaxPerHour: 20,
+    groupMaxConcurrent: 2,
+    groupDefaultNotifyOwner: true,
     groupBlacklist: '',
     videoMode: 'video',
     bgmMode: 'auto',
@@ -54,6 +60,11 @@ export default {
   settings: [
     { key: 'auto', label: '收到链接就自动发', type: 'switch', hint: '关着时只有主人明确让她「下载发我」才会做' },
     { key: 'groupAuto', label: '群聊里 @我 下载链接', type: 'switch', hint: '开着时：同条带上链接、同人 30 分钟内刚发过链接，或引用带链接的消息，再 @她 说「下载 / 发我 / 存一下」，才把媒体发到那个群；只发链接或只 @ 都不动。默认关' },
+    { key: 'groupDirectGroups', label: '纯下载群（@发链即下、其余静默）', type: 'text', hint: '群号，空格 / 逗号分隔。这些群里任何人 @她 带抖音 / B站链接（或引用带链接的消息，或发链后紧接着 @她）即直接下载发群，无需说「下载」；其余消息保持静默且不记入聊天流水（建议同时在「聊天 → 群聊」将该群设为「仅模块」以关闭戳一戳等默认互动）' },
+    { key: 'groupDefaultDirect', label: '非白名单群默认纯下载（@发链即下）', type: 'switch', hint: '开启后：通过原始网关事件监听未加入白名单的群，任何人 @她 提供抖音 / B站链接即自动下载发群（不污染 AI 聊天、记忆、日记和最近 50 条历史）；黑名单内群或人始终静默。默认关' },
+    { key: 'groupDefaultMaxPerHour', label: '默认群每群每小时上限', type: 'number', min: 0, max: 200, step: 1, hint: '仅约束非白名单默认群的下载次数；0 = 不限。默认 20' },
+    { key: 'groupMaxConcurrent', label: '群下载同时并发上限', type: 'number', min: 1, max: 10, step: 1, hint: '所有群共享同时执行的下载/合并任务上限，超出排队，队满跳过。默认 2' },
+    { key: 'groupDefaultNotifyOwner', label: '默认群首次触发时私聊提醒主人', type: 'switch', hint: '非白名单群首次触发下载或收到机器人入群事件时私聊提醒主人（附 /dy ban 快捷命令）。默认开' },
     { key: 'groupBlacklist', label: '群聊下载黑名单', type: 'text', hint: '群号或 QQ，空格 / 逗号分隔；命中的群或人不触发。默认全放行，手动往这里加才拦' },
     { key: 'videoMode', label: '视频怎么发', type: 'select', options: [{ value: 'video', label: '视频消息（发不了自动改文件）' }, { value: 'file', label: '当文件发' }] },
     { key: 'bgmMode', label: 'BGM / 原声怎么发', type: 'select', options: [{ value: 'auto', label: '短音发语音条，长音改发文件（推荐）' }, { value: 'voice', label: '优先语音条' }, { value: 'file', label: '一律当音频文件发' }] },
