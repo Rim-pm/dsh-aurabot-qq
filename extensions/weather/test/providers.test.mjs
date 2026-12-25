@@ -337,3 +337,88 @@ test('NMC 地面实况校准（9999 哨兵过滤与 m/s 换算）与 Open-Meteo 
   assert.doesNotMatch(contextBlock({ ...offSnap, aqi: { value: 40, label: '优' } }), /空气/)
   assert.match(contextBlock(s), /空气轻度污染（AQI 135）/)
 })
+
+test('severe 判定排除日常冬夏极温，仅响应强天气码/大风/强阵风，且 NMC 实况风速会重算 severe', async (t) => {
+  Date.now = () => new Date('2026-12-25T09:00:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const runOpenMeteo = async (currentOverrides, dailyOverrides) => {
+    const store = makeTempStore()
+    const resolver = createWeatherResolver({
+      store,
+      settings: () => ({ cnLiveOn: false }),
+      fetchOpts: { retryDelayMs: 0 },
+      fetchImpl: async (url) => {
+        const u = new URL(String(url))
+        if (u.hostname.includes('geocoding')) {
+          return reply({ results: [{ name: '合肥', admin1: '安徽省', country_code: 'CN', latitude: 31.86, longitude: 117.28 }] })
+        }
+        if (u.hostname.includes('air-quality-api')) return reply({ current: {} })
+        return reply({
+          ...SAMPLE_OPEN_METEO,
+          current: { ...SAMPLE_OPEN_METEO.current, ...currentOverrides },
+          daily: { ...SAMPLE_OPEN_METEO.daily, ...dailyOverrides },
+        })
+      },
+    })
+    return resolver.resolve('合肥')
+  }
+
+  const winterClear = await runOpenMeteo(
+    { weather_code: 0, wind_speed_10m: 24, wind_gusts_10m: 47 },
+    { temperature_2m_min: [-2, -4], temperature_2m_max: [6, 2] },
+  )
+  assert.equal(winterClear.severe, false)
+
+  const summerClear = await runOpenMeteo(
+    { weather_code: 0, wind_speed_10m: 10, wind_gusts_10m: 18 },
+    { temperature_2m_min: [27, 26], temperature_2m_max: [37, 36] },
+  )
+  assert.equal(summerClear.severe, false)
+
+  const storm = await runOpenMeteo({ weather_code: 95, wind_speed_10m: 12, wind_gusts_10m: 20 }, {})
+  assert.equal(storm.severe, true)
+
+  const highWind = await runOpenMeteo({ weather_code: 0, wind_speed_10m: 36, wind_gusts_10m: 40 }, {})
+  assert.equal(highWind.severe, true)
+
+  const highGust = await runOpenMeteo({ weather_code: 0, wind_speed_10m: 24, wind_gusts_10m: 52 }, {})
+  assert.equal(highGust.severe, true)
+
+  // NMC 实况风速 10.5 m/s = 37.8 km/h，校准后重算 severe 为 true
+  const nmcStore = makeTempStore()
+  const nmcResolver = createWeatherResolver({
+    store: nmcStore,
+    settings: () => ({ cnLiveOn: true }),
+    fetchOpts: { retryDelayMs: 0 },
+    fetchImpl: async (url) => {
+      const u = new URL(String(url))
+      if (u.hostname.includes('geocoding')) {
+        return reply({ results: [{ name: '合肥', admin1: '安徽省', country_code: 'CN', latitude: 31.86, longitude: 117.28 }] })
+      }
+      if (u.pathname === '/rest/province/AAH') {
+        return reply([{ code: 'xqcji', province: '安徽省', city: '合肥' }])
+      }
+      if (u.pathname === '/rest/weather') {
+        return reply({
+          data: {
+            real: {
+              weather: { temperature: 6.5, feelst: 1.0, humidity: 40, rain: 0, info: '晴' },
+              wind: { direct: '北风', degree: 355, power: '5级', speed: 10.5 },
+            },
+          },
+        })
+      }
+      if (u.hostname.includes('nmc.cn')) return reply({ msg: 'success', code: 0, data: { page: { list: [] }, provinceAlarms: [] } })
+      if (u.hostname.includes('air-quality-api')) return reply({ current: {} })
+      return reply({
+        ...SAMPLE_OPEN_METEO,
+        current: { ...SAMPLE_OPEN_METEO.current, weather_code: 0, wind_speed_10m: 20, wind_gusts_10m: 30 },
+        daily: { ...SAMPLE_OPEN_METEO.daily, temperature_2m_min: [-2, -4], temperature_2m_max: [6, 2] },
+      })
+    },
+  })
+  const nmcUpdated = await nmcResolver.resolve('合肥')
+  assert.equal(nmcUpdated.wind, 37.8)
+  assert.equal(nmcUpdated.severe, true)
+})

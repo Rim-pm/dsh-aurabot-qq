@@ -276,3 +276,94 @@ test('greet 被 wrapUp 主动静音拦截时返回 muted 标记且不报成功',
   assert.deepEqual(res, { ok: false, muted: true, warnedRain: false })
   assert.equal(env.pushed.length, 0)
 })
+
+test('白天突变提醒：晴天低温（含旧缓存 severe: true）不误报，强阵风提示防风，强天气码报恶劣天气', async (t) => {
+  Date.now = () => new Date('2026-12-25T10:00:00+08:00').getTime()
+  t.after(() => { Date.now = realNow })
+
+  const winterClear = makeSchedulerEnv({
+    snapshot: {
+      at: Date.now(),
+      day: '2026-12-25',
+      source: 'open-meteo',
+      utcOffsetSeconds: 28800,
+      city: '合肥',
+      desc: '晴',
+      code: 0,
+      temp: 3,
+      feels: -1,
+      min: -2,
+      max: 6,
+      pop: 0,
+      pop6: 0,
+      pop3: 0,
+      wind: 24,
+      windDir: 351,
+      windGust: 47,
+      rainNow: false,
+      snowNow: false,
+      severe: true,
+      days: [{ date: '2026-12-25', min: -2, max: 6, pop: 0, code: 0, desc: '晴' }],
+    },
+  })
+  assert.equal(await winterClear.scheduler.checkAlert(), false)
+  assert.equal(winterClear.pushed.length, 0)
+
+  const windyClear = makeSchedulerEnv({
+    snapshot: {
+      at: Date.now(),
+      day: '2026-12-25',
+      source: 'open-meteo',
+      utcOffsetSeconds: 28800,
+      city: '合肥',
+      desc: '晴',
+      code: 0,
+      temp: 5,
+      feels: 0,
+      min: -1,
+      max: 7,
+      pop: 0,
+      pop6: 0,
+      pop3: 0,
+      wind: 24,
+      windDir: 351,
+      windGust: 55,
+      rainNow: false,
+      snowNow: false,
+      severe: true,
+      days: [{ date: '2026-12-25', min: -1, max: 7, pop: 0, code: 0, desc: '晴' }],
+    },
+  })
+  assert.equal(await windyClear.scheduler.checkAlert(), true)
+  assert.equal(windyClear.pushed.length, 1)
+  assert.match(windyClear.pushed[0].text, /防风/)
+  assert.match(windyClear.pushed[0].text, /阵风/)
+  assert.doesNotMatch(windyClear.pushed[0].text, /恶劣天气（晴）/)
+
+  const thunder = makeSchedulerEnv({
+    snapshot: {
+      at: Date.now(),
+      day: '2026-12-25',
+      source: 'open-meteo',
+      utcOffsetSeconds: 28800,
+      city: '合肥',
+      desc: '雷阵雨',
+      code: 95,
+      temp: 22,
+      feels: 22,
+      min: 18,
+      max: 26,
+      pop: 90,
+      pop6: 90,
+      pop3: 90,
+      wind: 12,
+      rainNow: true,
+      snowNow: false,
+      severe: true,
+      days: [{ date: '2026-12-25', min: 18, max: 26, pop: 90, code: 95, desc: '雷阵雨' }],
+    },
+  })
+  assert.equal(await thunder.scheduler.checkAlert(), true)
+  assert.equal(thunder.pushed.length, 1)
+  assert.match(thunder.pushed[0].text, /外面可能出现恶劣天气（雷阵雨）/)
+})

@@ -1,6 +1,7 @@
 // 天气数据源编排：优先 Open-Meteo，网络故障时自动回退 wttr.in；
 // 中国城市并发叠加中央气象台官方预警与地面观测实况，全球城市按需补齐空气质量 AQI。
 
+import { isSevereWeather } from '../format.mjs'
 import { CityNotFoundError } from './http.mjs'
 import { fetchOpenMeteo } from './open-meteo.mjs'
 import { fetchWttr } from './wttr.mjs'
@@ -22,6 +23,7 @@ function mergeNmcLive(snap, live) {
   if (live.windDir !== null) snap.windDir = live.windDir
   if (live.rain !== null && live.rain > 0.1) snap.rainNow = true
   if (live.aqi) snap.aqi = live.aqi
+  snap.severe = isSevereWeather(snap)
   snap.liveSource = live.source || 'nmc'
 }
 

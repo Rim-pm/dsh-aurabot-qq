@@ -4,7 +4,7 @@ import {
   CODE_TEXT,
   RAIN_CODES,
   SNOW_CODES,
-  SEVERE_CODES,
+  isSevereWeather,
   bjNow,
   dayKey,
   num,
@@ -72,7 +72,7 @@ export async function fetchWttr(name, fetchOpts) {
   const pop6 = upcomingPops.length ? Math.max(...upcomingPops) : today.pop
   const rainNow = RAIN_CODES.has(code) || num(cur.precipMM) > 0.1
   const snowNow = SNOW_CODES.has(code)
-  const severe = SEVERE_CODES.has(code) || wind >= 35 || today.max >= 35 || today.min <= 0
+  const severe = isSevereWeather({ code, wind })
 
   return {
     at: Date.now(),

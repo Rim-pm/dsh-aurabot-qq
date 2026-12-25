@@ -61,6 +61,14 @@ export function formatWindText(windKmh, windDirDeg = null, windGustKmh = null) {
   return text
 }
 
+/** 判断当前实况是否属于突发恶劣天气（强天气码或大风/强阵风；日常冬夏极温不归入突变恶劣天气）。 */
+export function isSevereWeather(s) {
+  if (!s) return false
+  const wind = num(s.wind)
+  const gust = s.windGust !== null && s.windGust !== undefined ? num(s.windGust) : 0
+  return SEVERE_CODES.has(num(s.code, -1)) || wind >= 35 || gust >= 50
+}
+
 /** 过滤可见预警（群聊/非主人场景剔除主人隐私区县 scope='district' 预警）。 */
 export function visibleWarnings(s, allowDistrict = true) {
   const list = Array.isArray(s && s.warnings) ? s.warnings : []

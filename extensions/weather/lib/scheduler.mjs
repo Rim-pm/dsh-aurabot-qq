@@ -12,6 +12,8 @@ import {
   r0,
   dayOf,
   formatPlain,
+  formatWindText,
+  isSevereWeather,
   SEVERE_CODES,
 } from './format.mjs'
 
@@ -106,6 +108,21 @@ export function createScheduler({
     return { ok: true, warnedRain: isRainWarned(w) }
   }
 
+  function severeReason(s) {
+    const codeSevere = SEVERE_CODES.has(num(s.code, -1))
+    const wind = num(s.wind)
+    const gust = s.windGust !== null && s.windGust !== undefined ? num(s.windGust) : 0
+    const strongWind = wind >= 35 || gust >= 50
+    if (!codeSevere && !strongWind) return ''
+    const windDetail = strongWind
+      ? (formatWindText(wind, s.windDir, gust) || (gust >= 50 ? `阵风 ${r0(gust)} km/h` : `风速 ${r0(wind)} km/h`))
+      : ''
+    if (codeSevere) {
+      return `外面可能出现恶劣天气（${s.desc}${windDetail ? `，${windDetail}` : ''}）`
+    }
+    return `外面风挺大的（${windDetail}），出门注意防风`
+  }
+
   /** 检查是否需要发突变天气提醒（每天最多 1 次，避开静默时段与早安后 90 分钟）。 */
   async function checkAlert() {
     if (alertBusy) return false
@@ -154,7 +171,8 @@ export function createScheduler({
         if (normalWarn && min >= 9 * 60 && min <= 21 * 60 + 30) {
           reason = `官方发布${normalWarn.title || `${normalWarn.type}${normalWarn.levelText}`}`
         } else if (isDaytime && state.morningWarnedRainDay !== today) {
-          if (s.severe) reason = `外面可能出现恶劣天气（${s.desc}${num(s.wind) >= 35 ? `，阵风 ${r0(s.wind)} km/h` : ''}）`
+          const severeMsg = isSevereWeather(s) ? severeReason(s) : ''
+          if (severeMsg) reason = severeMsg
           else if (s.snowNow) reason = '外面开始下雪了，出门注意带伞防滑'
           else if (s.rainNow) reason = '外面开始下雨了，出门别忘带伞'
           else if (num(s.pop3) >= rainThreshold) {

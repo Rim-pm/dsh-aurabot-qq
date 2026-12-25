@@ -4,7 +4,7 @@ import {
   CODE_TEXT,
   RAIN_CODES,
   SNOW_CODES,
-  SEVERE_CODES,
+  isSevereWeather,
   localNow,
   dayKey,
   num,
@@ -187,7 +187,7 @@ export function buildSnapshot(j, g, requestedName) {
     : null
   const rainNow = RAIN_CODES.has(code) || num(c.precipitation) > 0.1
   const snowNow = SNOW_CODES.has(code)
-  const severe = SEVERE_CODES.has(code) || wind >= 35 || (windGust !== null && windGust >= 50) || today.max >= 35 || today.min <= 0
+  const severe = isSevereWeather({ code, wind, windGust })
   const tempDropTomorrow = days[1] ? r0(today.max - days[1].max) : 0
 
   return {
