@@ -63,6 +63,7 @@ before(async () => {
   installExt('oas-notify', dataDir)
   installExt('muse-notify', dataDir)
   installExt('douyin-save', dataDir)
+  installExt('agy-console', dataDir)
 
   const { createFakeDsh } = await import('../../../test/helpers/fake-dsh.js')
   const { savePainting } = await import('../../../src/features/paintings.js')
@@ -622,6 +623,47 @@ test('douyin-save 反向挂载、/overview douyinBox 摘要、/drafts/file 错�
   assert.equal(ovRe.moduleOff, false)
 })
 
+test('agy-console 反向挂载、/overview agyConsole 摘要与停用降级', async () => {
+  const noAuth = await fake.call(BASE + '/agy/overview', null, {}, '203.0.113.7')
+  assert.equal(noAuth.json().code, 401)
+
+  const agyOv = (await fake.call(BASE + '/agy/overview', null, { host: 'evil.example', ...auth() }, '203.0.113.7')).json()
+  assert.equal(agyOv.ok, true)
+  assert.equal(agyOv.workstationOnline, false)
+
+  const rootOv = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(rootOv.agyConsole.workstationOnline, false)
+
+  // 停用 agy-console：回 moduleOff:true，/overview 省略 agyConsole
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'agy-console': { enabled: false } },
+  })
+  await api.modules.sync()
+
+  const offOv = (await fake.call(BASE + '/agy/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(offOv.ok, true)
+  assert.equal(offOv.moduleOff, true)
+
+  const offSessions = (await fake.call(BASE + '/agy/sessions', null, auth(), '203.0.113.7')).json()
+  assert.equal(offSessions.ok, false)
+  assert.equal(offSessions.moduleOff, true)
+
+  const rootOvOff = (await fake.call(BASE + '/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal('agyConsole' in rootOvOff, false)
+
+  // 恢复启用：通过 module/start 自动补挂
+  api.setConfig({
+    ...api.getConfig(),
+    modules: { ...(api.getConfig().modules || {}), 'agy-console': { enabled: true } },
+  })
+  await api.modules.sync()
+
+  const reOv = (await fake.call(BASE + '/agy/overview', null, auth(), '203.0.113.7')).json()
+  assert.equal(reOv.ok, true)
+  assert.equal(reOv.moduleOff, undefined)
+})
+
 test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify 回休眠态、停用 mobile-console 回 403', async () => {
   const ov1 = await fake.call(BASE + '/oas/overview', null, auth(), '203.0.113.7')
   assert.equal(ov1.status, 200)
@@ -692,4 +734,8 @@ test('OAS 联动反向挂载与停用降级：启用正常、停用 oas-notify �
   assert.equal(blockedDouyinOv.status, 403)
   const blockedDouyinFile = await fake.call(BASE + '/douyin/drafts/file?id=abcdef&asset=video', null, auth(), '203.0.113.7')
   assert.equal(blockedDouyinFile.status, 403)
+  const blockedAgyOv = await fake.call(BASE + '/agy/overview', null, auth(), '203.0.113.7')
+  assert.equal(blockedAgyOv.status, 403)
+  const blockedAgyWatch = await fake.call(BASE + '/agy/watch', { conversationId: 's1', watched: true }, { ...auth(), 'content-type': 'application/json' }, '203.0.113.7', 'POST')
+  assert.equal(blockedAgyWatch.status, 403)
 })

@@ -44,6 +44,15 @@ const DOUYIN_SLOTS = [
   { subpath: '/drafts/prune', opts: { write: true, json: true, max: 6, bucket: 'douyin:prune' } },
 ]
 
+const AGY_ID = 'agy-console'
+const AGY_SLOTS = [
+  { subpath: '/overview', opts: { max: 60, bucket: 'agy:overview' } },
+  { subpath: '/sessions', opts: { max: 60, bucket: 'agy:sessions' } },
+  { subpath: '/events', opts: { max: 60, bucket: 'agy:events' } },
+  { subpath: '/watch', opts: { write: true, json: true, max: 30, bucket: 'agy:watch' } },
+  { subpath: '/settings', opts: { write: true, json: true, max: 20, bucket: 'agy:settings' } },
+]
+
 export function oasOverviewDefaults(config = {}) {
   const ext = config.ext?.[OAS_ID] || {}
   const mode = ['paused', 'off'].includes(ext.mainMode) ? ext.mainMode : 'on'
@@ -157,10 +166,28 @@ export function createNamespaceRegistry(kit, api, { dataRoot } = {}) {
     }
   }
 
+  const agyOffResponse = (subpath) => {
+    const { enabled, installed } = moduleState(AGY_ID)
+    const reason = 'Antigravity 控制台模块' + (!enabled ? '没加载' : installed ? '没在运行' : '没装')
+    if (subpath !== '/overview') return { ok: false, moduleOff: true, message: reason }
+    return {
+      ok: true,
+      moduleOff: true,
+      reason,
+      workstationOnline: false,
+      lastHeartbeatAt: 0,
+      counts: { running: 0, waiting: 0, chatWait: 0, attention: 0, watched: 0, idle: 0 },
+      watchedSessions: [],
+      recentEvents: [],
+      updatedAt: Date.now(),
+    }
+  }
+
   const slottedNamespaces = new Map([
     ['oas', { slots: new Map(), defs: OAS_SLOTS, offResponse: oasOffResponse }],
     ['muse-notify', { slots: new Map(), defs: MUSE_SLOTS, offResponse: museOffResponse }],
     ['douyin', { slots: new Map(), defs: DOUYIN_SLOTS, offResponse: douyinOffResponse }],
+    ['agy', { slots: new Map(), defs: AGY_SLOTS, offResponse: agyOffResponse }],
   ])
 
   // 预先注册精确槽位（模块路由器是精确匹配，提前占位才能在停用时返回带鉴权的 moduleOff 休眠态）。

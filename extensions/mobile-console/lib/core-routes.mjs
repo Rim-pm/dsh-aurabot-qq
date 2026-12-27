@@ -152,6 +152,8 @@ export function mountCoreRoutes(kit, api, {
     try { museNotify = await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}
     let douyinBox
     try { douyinBox = await api.use?.('douyin-save')?.getMobileSummary?.() } catch {}
+    let agyConsole
+    try { agyConsole = await api.use?.('agy-console')?.getMobileSummary?.() } catch {}
     return {
       ok: true,
       mood: { value: m.value ?? 0, label: m.label ?? '', reason: m.reason ?? '', emotionTop: m.emotionTop ?? null },
@@ -161,6 +163,7 @@ export function mountCoreRoutes(kit, api, {
       ...(magpie ? { magpie } : {}),
       ...(museNotify ? { museNotify } : {}),
       ...(douyinBox ? { douyinBox } : {}),
+      ...(agyConsole ? { agyConsole } : {}),
     }
   })
 

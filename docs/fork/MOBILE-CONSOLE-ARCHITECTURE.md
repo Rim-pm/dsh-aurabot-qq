@@ -83,6 +83,14 @@
 - `POST /muse-notify/control`（`max: 30/分`）：严格字段白名单与控制字符校验 + `requestId` 60 秒内存幂等（同 `requestId` 改参数回 `400`），调用 `consumer.applyControl` 执行 `snooze` / `mute_today` / `complete` / `resume`（传 `game` 时强制映射 `scope: "game:<游戏名>"` 不误用汇总 `reminderId`）；上游 `400` / `404`、断连 `502`、超时 `504` 语义映射。
 - `POST /poll`、`GET /preview`、`POST /ack` 仅保留在 `muse-notify` 桌面面板与内部消费链路使用，不开放给手机端。
 
+### 12. Antigravity 控制台反向挂载（5 条，由 `agy-console` 挂载）
+- `GET /agy/overview`（`max: 60/分`）：工作站在线态、10 态计数、`watchedSessions`、`attentionSessions`、`recentEvents`、脱敏 `settings` 与 `rev`。
+- `GET /agy/sessions`（`max: 60/分`，`?group=all|active|waiting|attention|done&watchedOnly=0|1&project=&limit=50`）：会话列表与等待详情。
+- `GET /agy/events`（`max: 60/分`，`?limit=30&after=&before=`）：提醒事件游标分页。
+- `POST /agy/watch`（`max: 30/分`）：开启/取消显式盯守（字段白名单 + 60 秒 `requestId` 幂等 + 未知会话 `404`）。
+- `POST /agy/settings`（`max: 20/分`）：白名单提醒设置修改（带 `rev` 409 乐观锁，严禁修改 `ingestToken` 与 `target`）。
+- 完整契约见 [AGY-CONSOLE-DESIGN.md](AGY-CONSOLE-DESIGN.md)。
+
 ---
 
 ## 三、扩展反向挂载协议（`registerNamespace`）
@@ -90,8 +98,8 @@
 `mobile-console` 导出 `registerNamespace(ns, defs, { moduleId })` 与 `unregisterNamespace(ns)`：
 1. **命名空间校验**：仅允许 `/^[a-z0-9-]+$/`，禁止占用核心保留词（`info`、`send`、`overview`、`self`、`memory`、`memories`、`expression`、`platforms`、`system`、`logs`、`persona`、`backup`、`stickers`、`sticker`、`gallery`、`image`、`little-notes`、`network`、`usage`、`budget`、`models`、`magpie`）。
 2. **乱序启动与热卸载**：挂载方（如 `oas-notify`、`muse-notify`）在 `setup` 时尝试挂载并监听 `api.on('module/start', id => ...)`；在 `api.onDispose` 主动注销。`mobile-console` 同步监听 `module/stop` 兜底清理。
-3. **OAS 与 Muse 休眠预占位**：`mobile-console` 预先注册 `/oas/*`（10 条）与 `/muse-notify/*`（3 条：`/overview`、`/reminders`、`/control`）精确路径槽位；`oas-notify` 或 `muse-notify` 未装/停用时先验 Bearer（无密钥回 `401`），再回 `moduleOff: true` 与脱敏休眠默认态（`/muse-notify/overview` 返回 `{ ok: true, moduleOff: true, ... }`，其余两条返回 `{ ok: false, moduleOff: true, message }`），避免误落宿主管理面返回 HTTP `403`。
-4. **总览轻量摘要联动**：`GET /overview` 通过 `try { await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}` 可选附带 `museNotify` 轻量摘要（4 秒短 TTL 缓存 + 1.5 秒超时探测 `/health` 与 `/v1/controls`，结合 `store` 过滤已静音/完成的 `uncheckedGames` 并按 `pending > unchecked > snoozed > offline > null` 计算 `activeAlert`）；扩展未运行/已关闭或返回 `undefined` 时自动省略该键。
+3. **OAS、Muse 与 Antigravity 休眠预占位**：`mobile-console` 预先注册 `/oas/*`（10 条）、`/muse-notify/*`（3 条）与 `/agy/*`（5 条）精确路径槽位；对应扩展未装/停用时先验 Bearer（无密钥回 `401`），再回 `moduleOff: true` 与脱敏休眠默认态，避免误落宿主管理面返回 HTTP `403`。
+4. **总览轻量摘要联动**：`GET /overview` 通过 `try { await api.use?.('muse-notify')?.getMobileSummary?.() } catch {}` 与 `try { await api.use?.('agy-console')?.getMobileSummary?.() } catch {}` 可选附带 `museNotify` / `agyConsole` 轻量摘要；扩展未运行/已关闭或返回 `undefined` 时自动省略对应键。
 
 ---
 

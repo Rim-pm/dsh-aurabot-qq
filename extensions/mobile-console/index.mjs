@@ -165,6 +165,7 @@ export default {
           oasNotify: Boolean(api.has?.('oas-notify')),
           museNotify: Boolean(api.has?.('muse-notify')),
           douyinSave: Boolean(api.has?.('douyin-save')),
+          agyConsole: Boolean(api.has?.('agy-console')),
           network: networkCtrl.isConfigured(),
           magpie: magpieCtrl.isConfigured(),
           usage: true,
