@@ -49,6 +49,8 @@ before(async () => {
   fake = createFakeDsh({ brain: async () => '嗯' })
   fake.ctx.webServer.port = 5123
   const host = await import('../src/host.js')
+  delete fake.ctx.interval
+  assert.ok(!host.inject.includes('timer'))
   api = host.apply(fake.ctx)
   await api.ready.catch(() => {})
 })
