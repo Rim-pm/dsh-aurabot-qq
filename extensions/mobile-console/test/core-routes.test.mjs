@@ -397,3 +397,38 @@ test('douyin 休眠占位槽位（含 /drafts/file 真实 401/503）、/overview
   assert.equal((await env.call('/douyin/overview')).moduleOff, true)
   assert.equal((await env.callWithRes('/douyin/drafts/file')).res.statusCode, 503)
 })
+
+test('agy-console 休眠占位槽位、/overview 轻量摘要与 status().modules.agyConsole', async (t) => {
+  const sampleAgy = {
+    workstationOnline: true,
+    lastHeartbeatAt: 1700000000000,
+    runningCount: 1,
+    chatWaitCount: 1,
+    attentionCount: 0,
+    watchedCount: 1,
+    headline: '1 个会话正在 chat_wait',
+  }
+  const env = makeEnv(t, {
+    mods: {
+      'agy-console': {
+        getMobileSummary: async () => sampleAgy,
+      },
+    },
+  })
+
+  assert.equal(env.exports.status().modules.agyConsole, true)
+  const ov = await env.call('/overview')
+  assert.deepEqual(ov.agyConsole, sampleAgy)
+
+  const envOff = makeEnv(t)
+  assert.equal(envOff.exports.status().modules.agyConsole, false)
+  const offOv = await envOff.call('/agy/overview')
+  assert.equal(offOv.ok, true)
+  assert.equal(offOv.moduleOff, true)
+  assert.equal(offOv.workstationOnline, false)
+  const offSess = await envOff.call('/agy/sessions')
+  assert.equal(offSess.ok, false)
+  assert.equal(offSess.moduleOff, true)
+  const ovNoAgy = await envOff.call('/overview')
+  assert.equal('agyConsole' in ovNoAgy, false)
+})

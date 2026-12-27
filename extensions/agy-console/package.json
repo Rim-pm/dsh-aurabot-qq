@@ -1,0 +1,15 @@
+{
+  "name": "aurabot-agy-console",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 的 Antigravity 会话状态控制台扩展：接收单向脱敏快照、管理显式盯守列表、反向挂载手机端路由并以琳口吻发送 QQ 提醒",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test index.test.mjs test/*.test.mjs",
+    "install:module": "node scripts/install.mjs"
+  }
+}
