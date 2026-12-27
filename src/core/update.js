@@ -7,25 +7,32 @@ import { redact } from './redact.js'
 import { assertPublicUrl } from './net.js'
 import { preflightV2 } from './v2-preflight.js'
 
-const STAGE = { alpha: 1, beta: 2, rc: 3 }
 const PLATFORM_LABEL = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' }
 const REPO = 'aureth-labs/dsh-aurabot'
-const MANIFEST = 'https://raw.githubusercontent.com/' + REPO + '/v2/package.json'
+const MANIFEST = 'https://github.com/' + REPO + '/releases/download/v2-development/latest.json'
+const SOURCE = 'https://raw.githubusercontent.com/' + REPO + '/v2/package.json'
 const V2_VERSION = /^2\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 const FIRST_V2_AUTO_PROMPT = '2.0.1'
 
 /** 比较 x.y.z、x.y.z-beta.n、x.y.z-rc.n：a > b 返回正数；同一版本号里 beta < rc < 正式版。 */
 export function compareVersions(a, b) {
-  const [ca, ba] = String(a || '0').split('-')
-  const [cb, bb] = String(b || '0').split('-')
-  const pa = ca.split('.').map((n) => parseInt(n, 10) || 0)
-  const pb = cb.split('.').map((n) => parseInt(n, 10) || 0)
-  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0)
-  if (!ba || !bb) return (ba ? 0 : 1) - (bb ? 0 : 1)
-  const [sa, na] = ba.split('.')
-  const [sb, nb] = bb.split('.')
-  if (sa !== sb) return (STAGE[sa] || 0) - (STAGE[sb] || 0)
-  return (parseInt(na, 10) || 0) - (parseInt(nb, 10) || 0)
+  const parts = value => String(value || '0').split('+')[0].match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/)
+  const left = parts(a), right = parts(b)
+  if (!left || !right) return 0
+  for (let i = 1; i <= 3; i++) {
+    const delta = Number(left[i]) - Number(right[i])
+    if (delta) return delta
+  }
+  if (!left[4] || !right[4]) return Number(!left[4]) - Number(!right[4])
+  const x = left[4].split('.'), y = right[4].split('.')
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    if (x[i] === y[i]) continue
+    const xn = /^\d+$/.test(x[i]), yn = /^\d+$/.test(y[i])
+    if (xn && yn) return Number(x[i]) - Number(y[i])
+    if (xn !== yn) return xn ? -1 : 1
+    return x[i] < y[i] ? -1 : 1
+  }
+  return x.length - y.length
 }
 
 /** 找 dsh CLI：桌面版优先用安装目录里的 cli，找不到就用 PATH 里的 dsh。 */
@@ -143,7 +150,14 @@ async function retryStep(run, report = () => {}, wait = delay) {
 async function readVersion(mirror, { pkg, env, fetchImpl, signal }) {
   if (!mirror.id) await assertPublicUrl(mirror.prefix)
   const options = { signal, redirect: 'error', headers: { 'Cache-Control': 'no-cache' } }
-  const response = await fetchImpl(mirror.prefix + MANIFEST, options)
+  let response
+  try {
+    response = await fetchImpl(mirror.prefix + MANIFEST, options)
+    if (!response.ok) throw Error('清单 HTTP ' + response.status)
+  } catch (error) {
+    signal.throwIfAborted()
+    response = await fetchImpl(mirror.prefix + SOURCE, options)
+  }
   if (!response.ok) throw Error('清单 HTTP ' + response.status)
   const { name, version } = await response.json()
   if (name !== pkg.name || typeof version !== 'string' || !V2_VERSION.test(version)) throw Error('无效的 V2 清单')
@@ -297,7 +311,7 @@ export async function installV2({ plan, pkg, manager, profileDir, runCli, report
   }
   // V2 起不来时 V1 已被替换，用户没有面板可用，所以先按 V2 的启动规则检查数据目录。
   report({ phase: 'check' })
-  const ready = await preflight()
+  const ready = await preflight(process.env, plan.latest)
   if (!ready.ok) return ready
   const file = await retryStep(() => prepare(plan, profileDir, report), report, wait)
   const args = plan.args.map((arg) => arg === plan.installUrl ? file : arg)

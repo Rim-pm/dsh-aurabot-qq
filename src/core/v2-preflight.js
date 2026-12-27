@@ -9,10 +9,14 @@ const FOLDERS = ['logs', 'data', 'config', 'mappings']
 const KNOWN_CONFIG_KEYS = ['ext', 'modules', 'owners', 'inboundAccess', 'persona', 'ownerQQ', 'chat', 'workspaceDir']
 const LEGACY_V2 = /^(?:modules(?:-data)?|module-homes|personas?|persona-data|sessions\.json|chatlog|audit|bots|dev-build\.(?:pid|lock)|(?:identity|memory|usage|database)\.sqlite(?:-wal|-shm)?|quotes\.db(?:-wal|-shm)?)$/
 
-export function v2Paths(env = process.env) {
+export function v2Paths(env = process.env, version = '') {
   const host = resolve(env.DSH_HOME || join(homedir(), '.dsh'))
   const base = resolve(env.AURABOT_DATA_DIR || join(host, 'plugins-data', 'aurabot'))
-  const root = basename(base) === 'v2' ? base : join(base, 'v2')
+  const phase = /^2\.\d+\.\d+-([a-z]+)\.\d+$/.exec(version)?.[1]
+  const folder = !version || phase === 'beta' ? 'v2' : phase === 'canvas' ? 'canvas'
+    : phase === 'dive' || phase?.startsWith('e') ? phase : 'harbor'
+  const parent = ['v2', 'canvas', 'dive', 'harbor'].includes(basename(base).toLowerCase()) ? dirname(base) : base
+  const root = join(parent, folder)
   return { host, base, root }
 }
 
@@ -29,8 +33,8 @@ function inside(root, path) {
 }
 
 // 同步检查即可：只看几个目录项，不读数据内容。返回空字符串表示可以升级。
-export function v2StorageProblem(env = process.env, { openDatabase } = {}) {
-  const { host, base, root } = v2Paths(env)
+export function v2StorageProblem(env = process.env, { openDatabase, version } = {}) {
+  const { host, base, root } = v2Paths(env, version)
   for (const path of [homedir(), host, tmpdir(), process.cwd()]) {
     if (inside(root, resolve(path))) return '数据目录 ' + root + ' 包含了系统或 DSH 自己的目录，V2 不会在这里启动。请改用单独的文件夹。'
   }
@@ -51,7 +55,7 @@ export function v2StorageProblem(env = process.env, { openDatabase } = {}) {
       const entries = readdirSync(root).filter((name) => !FOLDERS.includes(name) && name !== '.backup')
       let previous = false
       try { previous = readFileSync(join(dirname(root), 'config', '.layout-v2'), 'utf8').trim() === '2' } catch {}
-      if (previous && readdirSync(root).length) return '发现未初始化的 v2 目录 ' + root + '，里面已有文件。请先备份并移走它再升级。'
+      if (basename(root) === 'v2' && previous && readdirSync(root).length) return '发现未初始化的 v2 目录 ' + root + '，里面已有文件。请先备份并移走它再升级。'
       if (entries.length && existsSync(join(root, 'config.json'))) {
         let config = null
         try { config = JSON.parse(readFileSync(join(root, 'config.json'), 'utf8').replace(/^﻿/, '')) } catch {}
@@ -84,12 +88,12 @@ export function v2StorageProblem(env = process.env, { openDatabase } = {}) {
   return ''
 }
 
-export async function preflightV2(env = process.env) {
+export async function preflightV2(env = process.env, version = '') {
   let openDatabase
   try {
     const { DatabaseSync } = await import('node:sqlite')
     openDatabase = (file) => new DatabaseSync(file)
   } catch {}
-  const problem = v2StorageProblem(env, { openDatabase })
+  const problem = v2StorageProblem(env, { openDatabase, version })
   return problem ? { ok: false, preflight: true, message: '暂不升级：' + problem } : { ok: true }
 }
