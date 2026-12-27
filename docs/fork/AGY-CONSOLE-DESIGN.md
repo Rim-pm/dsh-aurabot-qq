@@ -1,6 +1,6 @@
 # Antigravity 会话控制台扩展（`agy-console`）架构与接口设计
 
-> 状态：阶段 1 已实现（PR 待合入与部署）  
+> 状态：已上线（PR #52 合入 `main`，`txc-stack` 生产栈 + 本机 PM2 守护 + `RimBotAppStart v0.24.0` 三端联通）  
 > 适用扩展：`extensions/agy-console` + `extensions/mobile-console`（反向挂载前缀 `/aurabot/api/ext/mobile-console/agy/*`）  
 > 关联契约：[MOBILE-CONSOLE-ARCHITECTURE.md](MOBILE-CONSOLE-ARCHITECTURE.md)、[SERVER-DEPLOY.md](SERVER-DEPLOY.md)
 
