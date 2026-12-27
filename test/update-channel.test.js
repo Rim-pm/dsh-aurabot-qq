@@ -33,7 +33,8 @@ test('V1 正式版能看到 V2 预览版，清单和可安装包均来自指定�
   assert.equal(r.autoPrompt, false)
   assert.equal(r.latest, latest)
   assert.equal(r.installUrl, 'https://gh-proxy.com/' + asset)
-  assert.deepEqual(calls, ['https://gh-proxy.com/' + manifest, r.installUrl])
+  assert.match(calls[0], /\?t=\d+$/)
+  assert.deepEqual([calls[0].split('?')[0], ...calls.slice(1)], ['https://gh-proxy.com/' + manifest, r.installUrl])
 })
 
 test('V2 始终允许手动升级，只有从 2.0.1 起的正式版会主动弹窗', async () => {

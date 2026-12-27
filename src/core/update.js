@@ -150,13 +150,14 @@ async function retryStep(run, report = () => {}, wait = delay) {
 async function readVersion(mirror, { pkg, env, fetchImpl, signal }) {
   if (!mirror.id) await assertPublicUrl(mirror.prefix)
   const options = { signal, redirect: 'error', headers: { 'Cache-Control': 'no-cache' } }
+  const revision = '?t=' + Math.floor(Date.now() / 60_000)
   let response
   try {
-    response = await fetchImpl(mirror.prefix + MANIFEST, options)
+    response = await fetchImpl(mirror.prefix + MANIFEST + revision, options)
     if (!response.ok) throw Error('清单 HTTP ' + response.status)
   } catch (error) {
     signal.throwIfAborted()
-    response = await fetchImpl(mirror.prefix + SOURCE, options)
+    response = await fetchImpl(mirror.prefix + SOURCE + revision, options)
   }
   if (!response.ok) throw Error('清单 HTTP ' + response.status)
   const { name, version } = await response.json()
