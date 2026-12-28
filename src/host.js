@@ -53,6 +53,7 @@ import { createModules, API_VERSION } from './core/modules.js'
 import { createCommunity, REGISTRY_URL, GITEE_MIRROR } from './core/community.js'
 import { createApprovalRelay } from './security/approval.js'
 import { createNoticeRelay, normalizeWorkspace } from './features/notice.js'
+import { workspacePath } from './core/workspace-path.js'
 import { captureSystemPrompt } from './security/leak-guard.js'
 import { applyPendingRestore, cancelRestore, createBackup, listBackups, pendingModules, pendingRestore, setPendingModules, stageReceivedBackup, stageRestore } from './core/backup.js'
 import { pushBackup, listWebdavBackups, downloadWebdavBackup } from './core/backup-push.js'
@@ -190,7 +191,8 @@ export function apply(ctx) {
   // 会话压缩线的落地状态：patch 在 DSH 启动时读一次，改完要重启才生效，面板据此提示
   let compactionState = { ok: true, changed: false, error: '' }
   const syncCompaction = () => {
-    const result = applyCompactionConfig(cfg.model)
+    // 有 environments 的就是 DSH 0.4 以后的宿主
+    const result = applyCompactionConfig(cfg.model, { retainTail: Boolean(ctx.workspaceRegistry?.environments) })
     compactionState = { ok: result.ok !== false, changed: Boolean(result.changed), error: result.error || '', ...normalizeRatios(cfg.model) }
     if (result.error) log.warn('会话压缩阈值没写进 patch：' + result.error)
     else if (result.changed) log.info(`会话压缩阈值已写进 patch（${compactionState.thresholdRatio} / 保留 ${compactionState.retainRatio}），重启 DSH 后生效`)
@@ -1162,7 +1164,7 @@ export function apply(ctx) {
     const sid = String(sessionId || '')
     if (!sid) return ''
     const hit = workspaceList().find((w) => (w?.sessionIds || []).some((x) => String(x) === sid))
-    return hit ? String(hit.path || '') : ''
+    return hit ? workspacePath(ctx.workspaceRegistry, hit) : ''
   }
   // 上一次往私人会话推提醒的时间：10 秒内不再推，避免连着进来几批时刷屏
   let lastNoticePush = 0
@@ -1581,7 +1583,7 @@ export function apply(ctx) {
     const c = loadConfig()
     const n = c.notice || {}
     const workspaces = workspaceList().map((w) => {
-      const path = String(w?.path || '')
+      const path = workspacePath(ctx.workspaceRegistry, w)
       const key = normalizeWorkspace(path)
       const o = n.workspaces?.[key] || {}
       return {
