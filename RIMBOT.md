@@ -72,7 +72,7 @@ dsh web          # 等价于 dsh --profile web，默认 127.0.0.1:3080
 [core] 接入机器人号： 机器人号（pid 64708）已接入
 ```
 
-> **历史本机运行说明**：迁移前在本机运行数据时，**SnowLuma 是宿主的子进程**，宿主一停它就跟着退（端口 5099/3000/3001 一起没），所以当时需要保持本机 `dsh web` 常驻。迁移后常驻运行已交由 Linux 服务器的 Docker SnowLuma 与 `rimbot-dsh.service` 承担，本机日常只做离线开发、测试与 `npm run deploy` 发布。
+> **历史本机运行说明**：迁移前在本机运行数据时，**SnowLuma 是宿主的子进程**，宿主一停它就跟着退（端口 5099/3000/3001 一起没），所以当时需要保持本机 `dsh web` 常驻。迁移后常驻运行已交由无头 Linux 服务器上的统一容器栈（Docker Compose：`rimbot-dsh` + `snowluma` + `magpie` + Tailscale Sidecar）承担，本机日常只做离线开发与测试，发版与巡检统一走独立控制面仓（详见 [`docs/fork/SERVER-DEPLOY.md`](docs/fork/SERVER-DEPLOY.md)）。
 
 ## 已端到端验证
 
@@ -155,7 +155,7 @@ npm test                              # 2521 条；e2e / hub-lifecycle 个别用
 
 ## Linux 服务器无头部署
 
-生产环境若迁移到无桌面的 Linux 服务器，推荐采用「**Docker SnowLuma（无头 Linux QQNT）+ Magpie（`systemd --user`）+ DSH `web` profile & Aurabot（`systemd --user`）**」分层方案，全部服务端口只绑 `127.0.0.1`、通过聚合 SSH 隧道访问面板。完整架构、systemd 模板、跨平台备份恢复与切号注意事项见 [`docs/fork/SERVER-DEPLOY.md`](docs/fork/SERVER-DEPLOY.md)。
+现行生产形态为无头 Linux 服务器上的**统一可移植 Docker Compose 容器栈**（`rimbot-dsh` + `snowluma` + `magpie` + Tailscale Sidecar），由独立控制面仓统一编排、发布与巡检，所有应用端口不直接暴露公网。早期的「Docker SnowLuma + 宿主机 `systemd --user`」散装部署方案仍保留在 [`docs/fork/SERVER-DEPLOY.md`](docs/fork/SERVER-DEPLOY.md) 中作为历史参考。
 
 ## 注意
 

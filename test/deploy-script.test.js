@@ -27,6 +27,7 @@ test('loadDeployConfig：无配置文件时回退默认值并支持三层优先�
     const missing = join(dir, 'missing.json')
     const def = loadDeployConfig({ configPath: missing, env: {} })
     assert.equal(def.sshHost, '')
+    assert.equal(def.mode, 'systemd')
     assert.equal(def.appDir, DEFAULT_DEPLOY_CONFIG.appDir)
     assert.equal(def.proxy.localPort, 7890)
     assert.equal(def.proxy.remotePort, 17890)
@@ -35,6 +36,7 @@ test('loadDeployConfig：无配置文件时回退默认值并支持三层优先�
     writeFileSync(cfgPath, JSON.stringify({
       deploy: {
         sshHost: 'demo-file',
+        mode: 'container-stack',
         appDir: '/srv/rimbot/app',
         tunnelLocalPort: 24080,
         proxy: { localPort: 8888, remotePort: 18888 }
@@ -43,6 +45,7 @@ test('loadDeployConfig：无配置文件时回退默认值并支持三层优先�
 
     const fromFile = loadDeployConfig({ configPath: cfgPath, env: {} })
     assert.equal(fromFile.sshHost, 'demo-file')
+    assert.equal(fromFile.mode, 'container-stack')
     assert.equal(fromFile.appDir, '/srv/rimbot/app')
     assert.equal(fromFile.tunnelLocalPort, 24080)
     assert.equal(fromFile.proxy.localPort, 8888)
@@ -52,6 +55,7 @@ test('loadDeployConfig：无配置文件时回退默认值并支持三层优先�
       configPath: cfgPath,
       env: {
         RIMBOT_DEPLOY_HOST: 'demo-env',
+        RIMBOT_DEPLOY_MODE: 'systemd',
         RIMBOT_PROXY_REMOTE_PORT: '19999'
       },
       overrides: {
@@ -59,15 +63,17 @@ test('loadDeployConfig：无配置文件时回退默认值并支持三层优先�
       }
     })
     assert.equal(fromEnv.sshHost, 'demo-env')
+    assert.equal(fromEnv.mode, 'systemd')
     assert.equal(fromEnv.proxy.localPort, 8888, 'undefined 覆盖项不能抹掉下层配置')
     assert.equal(fromEnv.proxy.remotePort, 19999)
 
     const fromOverride = loadDeployConfig({
       configPath: cfgPath,
-      env: { RIMBOT_DEPLOY_HOST: 'demo-env' },
-      overrides: { sshHost: 'demo-cli', proxy: { localPort: 7891 } }
+      env: { RIMBOT_DEPLOY_HOST: 'demo-env', RIMBOT_DEPLOY_MODE: 'systemd' },
+      overrides: { sshHost: 'demo-cli', mode: 'container-stack', proxy: { localPort: 7891 } }
     })
     assert.equal(fromOverride.sshHost, 'demo-cli')
+    assert.equal(fromOverride.mode, 'container-stack')
     assert.equal(fromOverride.proxy.localPort, 7891)
     assert.equal(fromOverride.proxy.remotePort, 18888)
   } finally {
@@ -90,6 +96,10 @@ test('loadDeployConfig：非法端口、相对路径或错误 ref 抛出可读�
     assert.throws(
       () => loadDeployConfig({ configPath: missing, env: {}, overrides: { remoteRef: 'heads/main' } }),
       /refs\//
+    )
+    assert.throws(
+      () => loadDeployConfig({ configPath: missing, env: {}, overrides: { mode: 'docker' } }),
+      /systemd 或 container-stack/
     )
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -118,8 +128,11 @@ test('parseDeployArgs：支持全部开关并拒绝未知参数', () => {
     allowBranch: true,
     skipLint: true,
     restart: false,
+    legacySystemd: false,
     help: false
   })
+
+  assert.equal(parseDeployArgs(['--legacy-systemd']).legacySystemd, true)
 
   assert.throws(() => parseDeployArgs(['--unknown']), /未知参数/)
   assert.throws(() => parseDeployArgs(['--host']), /缺少取值/)
@@ -285,4 +298,38 @@ test('CLI 冒烟：deploy --help 与 server-proxy --dry-run 正常输出', () =>
   assert.match(proxyDry.stdout, /-o ExitOnForwardFailure=yes/)
   assert.match(proxyDry.stdout, /-R 127\.0\.0\.1:17890:127\.0\.0\.1:7890/)
   assert.match(proxyDry.stdout, /'HTTPS_PROXY=http:\/\/127\.0\.0\.1:17890'/)
+})
+
+test('CLI 护栏：container-stack 模式下拦截 deploy 但放行 server-proxy', () => {
+  const stackEnv = { ...process.env, RIMBOT_DEPLOY_MODE: 'container-stack' }
+
+  const deployDry = spawnSync(
+    process.execPath,
+    [join(ROOT, 'scripts', 'deploy.mjs'), '--dry-run', '--host', 'demo-box'],
+    { cwd: ROOT, encoding: 'utf8', env: stackEnv }
+  )
+  assert.notEqual(deployDry.status, 0)
+  assert.match(deployDry.stderr, /container-stack/)
+  assert.match(deployDry.stderr, /--legacy-systemd/)
+
+  const deployStatus = spawnSync(
+    process.execPath,
+    [join(ROOT, 'scripts', 'deploy.mjs'), '--status', '--host', 'demo-box'],
+    { cwd: ROOT, encoding: 'utf8', env: stackEnv }
+  )
+  assert.notEqual(deployStatus.status, 0)
+  assert.match(deployStatus.stderr, /container-stack/)
+
+  const proxyDry = spawnSync(
+    process.execPath,
+    [
+      join(ROOT, 'scripts', 'server-proxy.mjs'),
+      '--dry-run',
+      '--host', 'demo-box',
+      '--',
+      'curl', '-I', 'https://github.com'
+    ],
+    { cwd: ROOT, encoding: 'utf8', env: stackEnv }
+  )
+  assert.equal(proxyDry.status, 0, proxyDry.stderr)
 })

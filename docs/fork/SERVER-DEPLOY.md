@@ -256,6 +256,8 @@ ssh -N -L 23080:127.0.0.1:3080 -L 23430:127.0.0.1:3430 -L 25099:127.0.0.1:5099 -
 
 ### 1. 本机部署配置（`.local/rimbot.json`，已 gitignore）
 
+> **容器栈防误触提醒**：统一容器栈宿主请在 `.local/rimbot.json` 的 `deploy` 段设置 `"mode": "container-stack"`（会自动拦截误执行旧 `npm run deploy`，不影响 `npm run server:proxy`），并将 `remotePort` 对齐为容器栈宿主机回环桥接端口 `13080`（如需使用归档拉取脚本）。
+
 在本机工作区 `.local/rimbot.json` 填写目标服务器别名与端口参数（严禁写进已跟踪文件）：
 
 ```json
