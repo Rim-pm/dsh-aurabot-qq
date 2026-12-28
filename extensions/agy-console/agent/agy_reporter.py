@@ -36,6 +36,10 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 # --- 轨迹解析正则（复用 my-chat-wait 思路） ---
 _TASK_ID_RE = re.compile(r"Tool is running as a background task with task id:\s*([^\s\"'<>]+)")
+_SUBAGENT_CREATED_RE = re.compile(
+    r'(?:^|\n)Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([^"]+)"',
+    re.IGNORECASE,
+)
 _TASK_DESC_RE = re.compile(r"Task Description:\s*(.+)")
 _CRON_PROMPT_RE = re.compile(r"^Cron:.*?,\s*Prompt:\s*(.+)")
 _CRON_ITER_RE = re.compile(r"\(iteration\s+(\d+)\)\s*(?:</SYSTEM_MESSAGE>)?\s*$", re.IGNORECASE)
@@ -228,6 +232,8 @@ def inspect_transcript(
         "lastToolNames": [],
         "pendingTasks": [],
         "pendingTaskDetails": [],
+        "pendingSubagents": [],
+        "hasDaemonTasks": False,
         "waitingUser": False,
     }
     try:
@@ -259,8 +265,11 @@ def inspect_transcript(
     cron_tasks: set[str] = set()
     cron_max_iters: dict[str, int] = {}
     finished_tasks: set[str] = set()
+    known_subagents: set[str] = set()
+    pending_subagents: set[str] = set()
     turn_has_list = False
     turn_starts_task = False
+    turn_invokes_subagent = False
     last_snippet = ""
     last_planner_tools: list[str] = []
     last_run_cmds: list[str] = []
@@ -285,6 +294,7 @@ def inspect_transcript(
                         last_snippet = content
                     turn_has_list = False
                     turn_starts_task = False
+                    turn_invokes_subagent = False
                     last_planner_tools = []
                     last_run_cmds = []
                     for tc in obj.get("tool_calls") or []:
@@ -321,9 +331,42 @@ def inspect_transcript(
                                     finished_tasks.add(tid)
                             elif action == "list":
                                 turn_has_list = True
+                        elif tc_name == "invoke_subagent":
+                            turn_invokes_subagent = True
+                        elif tc_name == "manage_subagents":
+                            action = str(args.get("Action") or "").strip().strip('"').lower()
+                            if action == "kill_all":
+                                pending_subagents.clear()
+                            elif action == "kill":
+                                raw_ids = args.get("ConversationIds")
+                                ids: list[Any] = []
+                                if isinstance(raw_ids, list):
+                                    ids = raw_ids
+                                elif isinstance(raw_ids, str):
+                                    try:
+                                        parsed = json.loads(raw_ids)
+                                        if isinstance(parsed, list):
+                                            ids = parsed
+                                    except json.JSONDecodeError:
+                                        ids = []
+                                for item in ids:
+                                    cid_kill = str(item or "").strip().strip('"')
+                                    if cid_kill:
+                                        pending_subagents.discard(cid_kill)
+                        elif tc_name == "send_message":
+                            recipient = str(args.get("Recipient") or "").strip().strip('"')
+                            if recipient and recipient in known_subagents:
+                                pending_subagents.add(recipient)
                 elif obj_type == "GENERIC":
                     content = str(obj.get("content") or "")
                     status = str(obj.get("status") or "").strip().upper()
+                    if turn_invokes_subagent:
+                        m_sub = _SUBAGENT_CREATED_RE.search(content)
+                        if m_sub:
+                            scid = m_sub.group(1).strip()
+                            if scid:
+                                known_subagents.add(scid)
+                                pending_subagents.add(scid)
                     if status == "RUNNING":
                         m_tid = _TASK_ID_RE.search(content)
                         if m_tid:
@@ -361,6 +404,8 @@ def inspect_transcript(
                     m_sender = _SENDER_RE.search(content)
                     if m_sender:
                         sender = m_sender.group(1).strip()
+                        if sender in pending_subagents:
+                            pending_subagents.discard(sender)
                         if sender in started_tasks:
                             if sender in timer_tasks:
                                 finished_tasks.add(sender)
@@ -409,6 +454,8 @@ def inspect_transcript(
 
     info["pendingTasks"] = pending_ids
     info["pendingTaskDetails"] = details
+    info["pendingSubagents"] = sorted(pending_subagents)
+    info["hasDaemonTasks"] = len(daemon_tasks) > 0
     info["lastSummary"] = sanitize_text(last_snippet, 120)
     info["lastToolNames"] = last_planner_tools
     info["waitingUser"] = "ask_question" in last_planner_tools
@@ -439,6 +486,7 @@ class AntigravityScanner:
 
         uri = f"file:{urllib.parse.quote(str(self.db_path))}?mode=ro"
         rows: list[tuple[Any, ...]] = []
+        active_rows: list[tuple[Any, ...]] = []
         parent_map: dict[str, str] = {}
         try:
             con = sqlite3.connect(uri, uri=True, timeout=3.0)
@@ -456,6 +504,16 @@ class AntigravityScanner:
                     """,
                     (max(limit * 5, 200),),
                 ).fetchall()
+                # 补查活跃/未彻底空闲行，避免活跃子代理被 LIMIT 截断
+                active_rows = cur.execute(
+                    """
+                    SELECT conversation_id, status, parent_conversation_id,
+                           not_fully_idle, killed
+                    FROM conversation_summaries
+                    WHERE status = ? OR not_fully_idle != 0
+                    """,
+                    (_ACTIVE_RUN_STATUS,),
+                ).fetchall()
                 try:
                     for cid, pid in cur.execute("SELECT conversation_id, parent_id FROM conversation_parents").fetchall():
                         if cid and pid:
@@ -468,18 +526,33 @@ class AntigravityScanner:
             return []
 
         title_by_id: dict[str, str] = {}
-        running_children: dict[str, int] = {}
+        child_state_map: dict[str, tuple[str, bool, bool]] = {}
+        running_children_sets: dict[str, set[str]] = {}
         for row in rows:
-            cid, title, preview, _steps, _mtime, status, _proj, parent_id, _nfi, killed, _uinput = row
+            cid, title, preview, _steps, _mtime, status, _proj, parent_id, nfi, killed, _uinput = row
             cid_s = str(cid or "").strip()
             if not cid_s:
                 continue
             ann = load_annotation(self.ann_dir, cid_s, self._ann_cache)
             display_title = sanitize_text(ann.get("title") or title or preview or "", 80)
             title_by_id[cid_s] = display_title
+            nfi_b = bool(nfi)
+            killed_b = bool(killed)
+            child_state_map[cid_s] = (str(status or ""), nfi_b, killed_b)
             effective_parent = str(parent_id or parent_map.get(cid_s) or "").strip()
-            if effective_parent and status == _ACTIVE_RUN_STATUS and not killed:
-                running_children[effective_parent] = running_children.get(effective_parent, 0) + 1
+            if effective_parent and not killed_b and (status == _ACTIVE_RUN_STATUS or nfi_b):
+                running_children_sets.setdefault(effective_parent, set()).add(cid_s)
+        for arow in active_rows:
+            acid, astatus, aparent_id, anfi, akilled = arow
+            acid_s = str(acid or "").strip()
+            if not acid_s:
+                continue
+            anfi_b = bool(anfi)
+            akilled_b = bool(akilled)
+            child_state_map[acid_s] = (str(astatus or ""), anfi_b, akilled_b)
+            effective_parent = str(aparent_id or parent_map.get(acid_s) or "").strip()
+            if effective_parent and not akilled_b and (astatus == _ACTIVE_RUN_STATUS or anfi_b):
+                running_children_sets.setdefault(effective_parent, set()).add(acid_s)
 
         results: list[dict[str, Any]] = []
         for row in rows:
@@ -503,9 +576,21 @@ class AntigravityScanner:
 
             pending_details = tinfo.get("pendingTaskDetails") or []
             pending_count = len(pending_details)
-            sub_count = running_children.get(cid_s, 0)
             last_activity_ms = max(updated_ms, int(tinfo.get("mtimeMs") or 0))
             stale_for_sec = max(0, (now - last_activity_ms) // 1000) if last_activity_ms > 0 else 0
+            parent_not_fully_idle = bool(not_fully_idle)
+            active_sub_ids = set(running_children_sets.get(cid_s, set()))
+            for scid in tinfo.get("pendingSubagents") or []:
+                if scid in child_state_map:
+                    c_status, c_nfi, c_killed = child_state_map[scid]
+                    if c_killed:
+                        continue
+                    if c_status != _ACTIVE_RUN_STATUS and not c_nfi and not parent_not_fully_idle:
+                        continue
+                    active_sub_ids.add(scid)
+                elif parent_not_fully_idle or stale_for_sec < 60:
+                    active_sub_ids.add(scid)
+            sub_count = len(active_sub_ids)
 
             wait_obj: dict[str, Any] | None = None
             if killed:
@@ -543,6 +628,9 @@ class AntigravityScanner:
                 wait_obj = {"kind": "subagent", "label": f"等待 {sub_count} 个子代理完成"}
             elif tinfo.get("waitingUser"):
                 norm_state = "waiting_user"
+            elif parent_not_fully_idle and not tinfo.get("hasDaemonTasks"):
+                norm_state = "waiting_task"
+                wait_obj = {"kind": "task", "label": "存在未完成的后台操作"}
             else:
                 norm_state = "idle"
 
@@ -579,7 +667,7 @@ def _load_reporter_config(config_path: Path | None) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "serverUrl": os.environ.get("RIMBOT_AGY_URL", "").strip(),
         "token": os.environ.get("RIMBOT_AGY_TOKEN", "").strip(),
-        "workstationId": os.environ.get("RIMBOT_WORKSTATION_ID", "").strip() or socket.gethostname() or "win-main",
+        "workstationId": os.environ.get("RIMBOT_WORKSTATION_ID", "").strip(),
     }
     candidates = [config_path] if config_path else [Path.home() / ".gemini" / "config" / "agy-reporter.json"]
     for fp in candidates:
@@ -592,10 +680,24 @@ def _load_reporter_config(config_path: Path | None) -> dict[str, Any]:
                             cfg[k] = str(raw[k]).strip()
             except (OSError, json.JSONDecodeError):
                 pass
+    if not cfg["workstationId"]:
+        cfg["workstationId"] = socket.gethostname() or "win-main"
     return cfg
 
 
-def _post_json(server_url: str, path: str, token: str, payload: dict[str, Any], timeout_sec: float = 10.0) -> dict[str, Any]:
+def _format_log_line(msg: str, now_dt: datetime.datetime | None = None) -> str:
+    dt = now_dt or datetime.datetime.now()
+    return f"[{dt.strftime('%Y-%m-%d %H:%M:%S')}] [agy_reporter] {msg}"
+
+
+def _log(stream: Any, msg: str) -> None:
+    if stream is None:
+        return
+    stream.write(_format_log_line(msg) + "\n")
+    stream.flush()
+
+
+def _post_json(server_url: str, path: str, token: str, payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
     base = server_url.rstrip("/")
     url = f"{base}{path}"
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -639,6 +741,8 @@ def cmd_daemon(args: argparse.Namespace) -> int:
 
     scanner = AntigravityScanner()
     interval = max(2, int(args.interval or 15))
+    consecutive_failures = 0
+    _log(sys.stdout, f"启动常驻上报（workstation={cfg['workstationId']}, interval={interval}s, limit={args.limit}）")
     while True:
         try:
             sessions = scanner.scan(limit=args.limit, stale_seconds=args.stale_seconds)
@@ -652,11 +756,14 @@ def cmd_daemon(args: argparse.Namespace) -> int:
                     "sessions": sessions,
                 },
             )
+            if consecutive_failures > 0:
+                _log(sys.stdout, f"上报已恢复（此前连续失败 {consecutive_failures} 次）")
+                consecutive_failures = 0
             hint = int(resp.get("pollHintSec") or 15)
             interval = max(2, min(120, hint))
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-            sys.stderr.write(f"[agy_reporter] 上报失败：{exc}\n")
-            sys.stderr.flush()
+            consecutive_failures += 1
+            _log(sys.stderr, f"上报失败（连续第 {consecutive_failures} 次）：{exc}")
             interval = min(60, max(5, interval))
         if args.once:
             return 0
