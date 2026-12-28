@@ -277,3 +277,130 @@ print(json.dumps({'line': line}, ensure_ascii=False))
   assert.match(res.line, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[agy_reporter\] /)
   assert.equal(res.line, '[2026-12-28 14:55:01] [agy_reporter] 测试日志')
 })
+
+test('长等待唤醒不误报 stale，持续 running 满阈值后仍会报警', { skip: !PYTHON }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rep-wake-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const res = runPy(`${PY_SETUP}
+t0_iso = '2026-12-28T12:14:40+00:00'
+t0_ms = ar.parse_timestamp_ms(t0_iso)
+t0_sec = t0_ms / 1000.0
+parent_id = 'parent-wake'
+sub_id = 'sub-wake'
+
+def set_mtime(cid, sec):
+    fp = brain_dir / cid / '.system_generated' / 'logs' / 'transcript.jsonl'
+    os.utime(fp, (sec, sec))
+
+write_transcript(parent_id, [
+    {'type': 'PLANNER_RESPONSE', 'tool_calls': [{'name': 'invoke_subagent', 'args': {'TypeName': 'research'}}]},
+    {'type': 'GENERIC', 'status': 'DONE', 'content': 'Created the following subagent:\\n{\\n  "conversationId": "' + sub_id + '"\\n}'},
+])
+set_mtime(parent_id, t0_sec)
+
+# t0: 正在等待子代理
+create_db([
+    (parent_id, 'Main', '', 100, t0_iso, 'CASCADE_RUN_STATUS_IDLE', '', '', 1, 0, t0_iso),
+    (sub_id, 'Worker', '', 10, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', parent_id, 1, 0, t0_iso),
+])
+scanner = ar.AntigravityScanner(agy_dir=agy_dir, projects_dir=proj_dir)
+s1 = scanner.scan(limit=10, stale_seconds=600, now_ms=t0_ms)
+
+# t0 + 900s: 子代理刚发系统消息唤醒主会话，status 已变 RUNNING 但 last_modified_time 与 transcript mtime 仍停在 t0
+write_transcript(parent_id, [
+    {'type': 'PLANNER_RESPONSE', 'tool_calls': [{'name': 'invoke_subagent', 'args': {'TypeName': 'research'}}]},
+    {'type': 'GENERIC', 'status': 'DONE', 'content': 'Created the following subagent:\\n{\\n  "conversationId": "' + sub_id + '"\\n}'},
+    {'type': 'SYSTEM_MESSAGE', 'content': '<SYSTEM_MESSAGE>\\n[Message] timestamp=2026-12-28T12:29:40Z sender=' + sub_id + ' content=done\\n</SYSTEM_MESSAGE>'},
+])
+set_mtime(parent_id, t0_sec)
+create_db([
+    (parent_id, 'Main', '', 100, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', '', 1, 0, t0_iso),
+    (sub_id, 'Worker', '', 12, t0_iso, 'CASCADE_RUN_STATUS_IDLE', '', parent_id, 0, 0, t0_iso),
+])
+s2 = scanner.scan(limit=10, stale_seconds=600, now_ms=t0_ms + 900_000)
+
+# t0 + 1499s: 连续 running 599s，仍不应触发 stale
+s3 = scanner.scan(limit=10, stale_seconds=600, now_ms=t0_ms + 1_499_000)
+
+# t0 + 1500s: 连续 running 满 600s 无进展，应转为 stale 且 staleForSec == 600
+s4 = scanner.scan(limit=10, stale_seconds=600, now_ms=t0_ms + 1_500_000)
+
+print(json.dumps({'s1': s1[0], 's2': s2[0], 's3': s3[0], 's4': s4[0]}, ensure_ascii=False))
+`, { dir })
+
+  assert.equal(res.s1.state, 'waiting_subagent')
+  assert.equal(res.s2.state, 'running')
+  assert.equal(res.s2.staleForSec, undefined)
+  assert.equal(res.s3.state, 'running')
+  assert.equal(res.s4.state, 'stale')
+  assert.equal(res.s4.staleForSec, 600)
+})
+
+test('冷启动首扫：近期子会话/新用户输入维持 running，真无进展仍判 stale', { skip: !PYTHON }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rep-cold-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const res = runPy(`${PY_SETUP}
+t0_iso = '2026-12-28T12:00:00+00:00'
+t_recent_iso = '2026-12-28T12:14:55+00:00'
+t0_ms = ar.parse_timestamp_ms(t0_iso)
+t0_sec = t0_ms / 1000.0
+now_ms = t0_ms + 900_000
+
+for cid in ('p-child', 'p-input', 'p-stuck'):
+    write_transcript(cid, [{'type': 'PLANNER_RESPONSE', 'content': 'working'}])
+    os.utime(brain_dir / cid / '.system_generated' / 'logs' / 'transcript.jsonl', (t0_sec, t0_sec))
+
+create_db([
+    ('p-child', 'Recent Child', '', 20, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', '', 0, 0, t0_iso),
+    ('sub-recent', 'Worker', '', 5, t_recent_iso, 'CASCADE_RUN_STATUS_IDLE', '', 'p-child', 0, 0, t0_iso),
+    ('p-input', 'Recent Input', '', 20, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', '', 0, 0, t_recent_iso),
+    ('p-stuck', 'Stuck', '', 20, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', '', 0, 0, t0_iso),
+])
+items = ar.AntigravityScanner(agy_dir=agy_dir, projects_dir=proj_dir).scan(limit=10, stale_seconds=600, now_ms=now_ms)
+by_id = {x['id']: x for x in items}
+print(json.dumps({
+    'child': by_id['p-child'],
+    'input': by_id['p-input'],
+    'stuck': by_id['p-stuck'],
+}, ensure_ascii=False))
+`, { dir })
+
+  assert.equal(res.child.state, 'running')
+  assert.equal(res.input.state, 'running')
+  assert.equal(res.stuck.state, 'stale')
+  assert.equal(res.stuck.staleForSec, 900)
+})
+
+test('RUNNING 且存在挂起 expctl 后台任务时超时回落为 waiting_exp 不误报 stale', { skip: !PYTHON }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rep-exp-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const res = runPy(`${PY_SETUP}
+t0_iso = '2026-12-28T12:00:00+00:00'
+t0_ms = ar.parse_timestamp_ms(t0_iso)
+t0_sec = t0_ms / 1000.0
+cid = 'sess-exp'
+
+create_db([
+    (cid, 'Exp Runner', '', 30, t0_iso, 'CASCADE_RUN_STATUS_RUNNING', '', '', 1, 0, t0_iso),
+])
+write_transcript(cid, [
+    {
+        'type': 'PLANNER_RESPONSE',
+        'tool_calls': [{'name': 'run_command', 'args': {'CommandLine': 'expctl wait --job j123'}}],
+    },
+    {
+        'type': 'GENERIC',
+        'status': 'RUNNING',
+        'content': 'Tool is running as a background task with task id: ' + cid + '/task-exp\\nTask Description: expctl wait --job j123',
+    },
+])
+os.utime(brain_dir / cid / '.system_generated' / 'logs' / 'transcript.jsonl', (t0_sec, t0_sec))
+
+items = ar.AntigravityScanner(agy_dir=agy_dir, projects_dir=proj_dir).scan(limit=10, stale_seconds=600, now_ms=t0_ms + 900_000)
+print(json.dumps(items[0], ensure_ascii=False))
+`, { dir })
+
+  assert.equal(res.state, 'waiting_exp')
+  assert.equal(res.staleForSec, undefined)
+  assert.equal(res.wait?.kind, 'expctl')
+})

@@ -472,6 +472,8 @@ class AntigravityScanner:
         self.projects_dir = projects_dir or (Path.home() / ".gemini" / "config" / "projects")
         self._transcript_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._ann_cache: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._running_since: dict[str, int] = {}
+        self._has_baseline: bool = False
 
     def scan(
         self,
@@ -528,6 +530,7 @@ class AntigravityScanner:
         title_by_id: dict[str, str] = {}
         child_state_map: dict[str, tuple[str, bool, bool]] = {}
         running_children_sets: dict[str, set[str]] = {}
+        latest_child_mtime_by_parent: dict[str, int] = {}
         for row in rows:
             cid, title, preview, _steps, _mtime, status, _proj, parent_id, nfi, killed, _uinput = row
             cid_s = str(cid or "").strip()
@@ -540,6 +543,10 @@ class AntigravityScanner:
             killed_b = bool(killed)
             child_state_map[cid_s] = (str(status or ""), nfi_b, killed_b)
             effective_parent = str(parent_id or parent_map.get(cid_s) or "").strip()
+            if effective_parent:
+                child_mtime_ms = parse_timestamp_ms(_mtime)
+                if child_mtime_ms > latest_child_mtime_by_parent.get(effective_parent, 0):
+                    latest_child_mtime_by_parent[effective_parent] = child_mtime_ms
             if effective_parent and not killed_b and (status == _ACTIVE_RUN_STATUS or nfi_b):
                 running_children_sets.setdefault(effective_parent, set()).add(cid_s)
         for arow in active_rows:
@@ -555,6 +562,7 @@ class AntigravityScanner:
                 running_children_sets.setdefault(effective_parent, set()).add(acid_s)
 
         results: list[dict[str, Any]] = []
+        seen_running: dict[str, int] = {}
         for row in rows:
             cid, title, preview, step_count, last_mod, status, project_id, parent_id, not_fully_idle, killed, last_user_in = row
             cid_s = str(cid or "").strip()
@@ -576,8 +584,13 @@ class AntigravityScanner:
 
             pending_details = tinfo.get("pendingTaskDetails") or []
             pending_count = len(pending_details)
-            last_activity_ms = max(updated_ms, int(tinfo.get("mtimeMs") or 0))
-            stale_for_sec = max(0, (now - last_activity_ms) // 1000) if last_activity_ms > 0 else 0
+            last_activity_ms = max(
+                updated_ms,
+                started_ms,
+                int(tinfo.get("mtimeMs") or 0),
+                latest_child_mtime_by_parent.get(cid_s, 0),
+            )
+            raw_idle_sec = max(0, (now - last_activity_ms) // 1000) if last_activity_ms > 0 else 0
             parent_not_fully_idle = bool(not_fully_idle)
             active_sub_ids = set(running_children_sets.get(cid_s, set()))
             for scid in tinfo.get("pendingSubagents") or []:
@@ -588,18 +601,32 @@ class AntigravityScanner:
                     if c_status != _ACTIVE_RUN_STATUS and not c_nfi and not parent_not_fully_idle:
                         continue
                     active_sub_ids.add(scid)
-                elif parent_not_fully_idle or stale_for_sec < 60:
+                elif parent_not_fully_idle or raw_idle_sec < 60:
                     active_sub_ids.add(scid)
             sub_count = len(active_sub_ids)
+
+            if is_running:
+                if cid_s in self._running_since:
+                    running_since = self._running_since[cid_s]
+                elif self._has_baseline:
+                    # 从非 running 态刚唤醒切入 running 时重置计时，避免把前置等待时长算进 stale
+                    running_since = now
+                else:
+                    # 冷启动首扫保留已观测活动时间，确保单次 scan 仍能识别已卡死会话
+                    running_since = last_activity_ms or now
+                effective_activity_ms = max(last_activity_ms, running_since)
+            else:
+                running_since = 0
+                effective_activity_ms = last_activity_ms
+            stale_for_sec = max(0, (now - effective_activity_ms) // 1000) if effective_activity_ms > 0 else 0
 
             wait_obj: dict[str, Any] | None = None
             if killed:
                 norm_state = "cancelled"
-            elif is_running:
-                if stale_seconds > 0 and stale_for_sec >= stale_seconds:
-                    norm_state = "stale"
-                else:
-                    norm_state = "running"
+            elif is_running and (stale_seconds <= 0 or stale_for_sec < stale_seconds):
+                norm_state = "running"
+            elif is_running and pending_count == 0 and sub_count == 0:
+                norm_state = "stale"
             elif pending_count > 0:
                 # 优先展示 chat_wait / night_queue / expctl
                 ranked = sorted(
@@ -634,6 +661,9 @@ class AntigravityScanner:
             else:
                 norm_state = "idle"
 
+            if norm_state in ("running", "stale"):
+                seen_running[cid_s] = running_since
+
             dur_sec = max(0, (now - started_ms) // 1000) if (started_ms > 0 and norm_state not in ("idle", "cancelled")) else (
                 max(0, (updated_ms - started_ms) // 1000) if (started_ms > 0 and updated_ms >= started_ms) else 0
             )
@@ -660,6 +690,8 @@ class AntigravityScanner:
             if len(results) >= limit:
                 break
 
+        self._running_since = seen_running
+        self._has_baseline = True
         return results
 
 
