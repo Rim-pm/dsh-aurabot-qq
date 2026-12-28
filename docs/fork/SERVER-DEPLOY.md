@@ -4,6 +4,23 @@
 
 ---
 
+## 现行生产形态：统一容器栈（推荐）
+
+> **现行说明（2026-12）**：生产环境已从早期的「宿主机 `systemd --user` 散装 + 单容器 SnowLuma」升级为**统一可移植 Docker Compose 容器栈**（运行态外置在 `/srv/txc-stack/`，零密钥入库，由独立控制面仓库统一编排与巡检）。下方第一至八节保留作为历史裸机 `systemd` 部署参考。
+
+- **拓扑与网络隔离**：
+  - 核心服务（`rimbot-dsh`、`snowluma`、`magpie` 以及配套的监控/通知/隧道组件）与 Tailscale Sidecar 共用同一个锚点容器网络命名空间，所有应用端口均不直接暴露公网；
+  - 移动/桌面客户端统一经固定的 Tailnet 逻辑域名（HTTPS Serve）接入；可选叠加宿主机原生 WireGuard + 仅绑定私网接口的 Nginx HTTPS 反代作为内网秒连双通道；
+  - 宿主机 `systemd` 仅负责底座层（Docker Engine、可选 WireGuard / Nginx 与只读脱敏状态导出），不再直接托管 `rimbot-dsh.service` 或 `magpie.service`。
+- **两条标准发布流（均不动 SnowLuma 与 Magpie，QQ 全程不断线）**：
+  1. **纯扩展改动（`extensions/<id>/*`）**：本机跑通 `npm run sync-ext -- <id>` 与 `npm run check` 并合入 `origin/main` 后，经控制面热同步至 `/srv/txc-stack/data/dsh/plugins-data/aurabot/modules/<id>/`（保持属主 `1000:1000`），仅重启 `rimbot-dsh` 容器。
+  2. **内核 / 前端改动（`src/*`、`client/*`、`package.json`）**：走 PR + CI 合入 `origin/main` 后，在控制面仓更新 `rimbot-dsh` Dockerfile 的 `RIMBOT_COMMIT`，在本机按需唤醒 WSL2 构建镜像并以 `docker save | gzip` 二进制流直推云主机（不在小容量云盘上直接执行 `docker build`，日常无需保持 WSL2 常驻），最后仅重建 `rimbot-dsh` 容器。
+- **控制面运维与可选内网模型桥接**：
+  - 体检、启停、热备/加密整包迁移与免登控制台入口全部收敛在独立控制面脚本（零明文密钥接触）；
+  - 若上游模型位于仅本机可达的校内/私网，可通过本机轻量桥接 + Tailnet HTTPS 暴露给容器栈，并在容器侧叠加**短超时（如 3s 建连）、半开熔断器（快速返回 OpenAI 兼容 `503`）以及 `/v1/models` 离线缓存**，确保本机休眠或离网时不会拖垮网关或清空模型列表。
+
+---
+
 ## 一、分层架构与端口收敛
 
 ```text

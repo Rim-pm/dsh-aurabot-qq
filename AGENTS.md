@@ -5,9 +5,12 @@
 
 ## 环境分工与运行边界（必读）
 
-- **本机（Windows）= 开发 / 测试 / 发版工作站（非运行宿主）**：负责改代码、跑测试、合上游、开 PR、发版部署；禁止在本机拉起生产 QQ / SnowLuma、禁止在未确认离线态下启 `dsh web`（防止与线上抢号或污染会话）、禁止在本机重新登录或吊销已迁去服务器的共享模型 provider（如 `trae-cn`，会顶掉远端 `refresh` 令牌）。
-- **生产服务器（Linux）= 只读代码部署宿主**：Docker SnowLuma + Magpie + DSH `web` profile & Aurabot（架构与运维见 `docs/fork/SERVER-DEPLOY.md`）；禁止直接 SSH 上服务器手工修改 `/opt/rimbot/app` 代码；目标主机、路径与代理端口只写在本机 `.local/rimbot.json`（已 gitignore），严禁写进仓库。
-- **单向发布流**：本机改代码 → `npm run check` → 推 GitHub `origin` → `npm run deploy`（前置检查 → SSH 增量推送 → 远端记录 `refs/deploy/prev` 并切换提交 → `npm run sync-ext` + `sync-ext:check` → 重启 `rimbot-dsh.service` → 健康自检）。该流程不动 Docker SnowLuma 与 Magpie，**QQ 全程不断线**；回滚用 `npm run deploy -- --rollback`。
+- **本机（Windows）= 开发 / 测试 / 发版工作站（非运行宿主）**：负责改代码、跑测试、合上游、开 PR、按需构建容器镜像；禁止在本机拉起生产 QQ / SnowLuma、禁止在未确认离线态下启 `dsh web`（防止与线上抢号或污染会话）、禁止在本机重新登录或吊销已迁去服务器的共享模型 provider 登录态（会顶掉远端 `refresh` 令牌）。
+- **生产服务器（Linux）= 统一容器栈宿主**：现行生产形态为统一可移植容器栈（Docker Compose：`rimbot-dsh` + `snowluma` + `magpie` + Tailscale Sidecar；运行态数据位于容器宿主机 `/srv/txc-stack/data/dsh/`，由独立控制面仓统一编排、体检与运维；架构见 `docs/fork/SERVER-DEPLOY.md`）。禁止直接 SSH 上服务器手工修改容器内代码，也不要对容器栈宿主执行旧的宿主机 `systemd` 发版脚本；目标主机、路径与代理端口只写在本机私有配置（已 gitignore），严禁写进仓库。
+- **现行容器栈发布流（QQ 全程不断线）**：
+  - **纯扩展迭代（`extensions/<id>/*`）**：本机 `npm run sync-ext -- <id>` + `npm run check` → 推 `origin/main` → 经控制面将扩展目录热同步至运行态 `/srv/txc-stack/data/dsh/plugins-data/aurabot/modules/<id>/`（保持属主 `1000:1000`）→ 仅重启 `rimbot-dsh` 容器并做健康自检。
+  - **内核/前端迭代（`src/*`、`client/*`、`package.json`）**：走分支 + PR + CI 合入 `origin/main` → 在控制面仓更新 `rimbot-dsh` Dockerfile 的 `RIMBOT_COMMIT` → 本机按需唤醒 WSL2 构建镜像并二进制直推云主机（不在云主机系统盘直接 `docker build`，日常无需常驻 WSL2）→ 仅重建 `rimbot-dsh` 容器；回滚即切回旧 `RIMBOT_COMMIT` 或旧镜像标签。
+  - *注：旧 `npm run deploy`（直接 SSH 推送 `/opt/rimbot/app` 并重启宿主机 `rimbot-dsh.service`）仅适用于历史宿主机 `systemd` 部署。*
 - **按需 SSH 反向代理规范**：国内服务器访问受限站点时，可用 `npm run server:proxy`（`ssh -R`）临时借道本机代理，但必须遵守三条红线：
   1. 远端只绑 `127.0.0.1`，严禁开 `GatewayPorts` 暴露给公网；
   2. 仅对单条命令临时注入 `HTTP_PROXY`/`HTTPS_PROXY`，严禁写入服务器全局 `/etc/environment`、`.bashrc` 或 `systemd` 服务环境；
@@ -98,9 +101,9 @@ git push origin main
 
 - **交仓 / 走流程合入**：先在本地跑通检查（代码改动跑 `npm run check`，纯文档跑 `npm run lint`）→ 按上方规则自动选路：符合直推豁免则直推 `origin/main`（默认不触发 `PR Check`）；否则切分支提 PR，确认对应最新 `HEAD` 的 `PR Check` 实际运行且通过（严禁 `Checks (0)` 合入）后用 merge commit 合入 `main` 并切回 `main` 拉最新。
 - **走 PR 合入**：无视直推豁免，一律切分支 → 本地 `npm run check` → 开 PR → 确认最新 `HEAD` 的 `PR Check` 实际运行且全绿 → merge commit 合入 `main` → 切回 `main` 拉最新。
-- **发版 / 上线**：对已推到 `origin/main` 的提交执行 `npm run deploy`，完成后做只读状态/日志核对。
+- **发版 / 上线**：对已推到 `origin/main` 的提交按改动类型走独立控制面发版（纯扩展热同步至运行态 `modules/<id>/` 并仅重启 `rimbot-dsh` 容器；内核/前端更新 Dockerfile `RIMBOT_COMMIT` → 本机按需唤醒 WSL2 构建并直推镜像 → 仅重建 `rimbot-dsh` 容器），完成后通过控制面体检脚本做只读健康与日志核对。（旧宿主机 `systemd` 环境才使用 `npm run deploy`。）
 - **收尾发版 / 合入并上线**（或 **走 PR 上线**）：先执行「交仓」（说「走 PR 上线」时强制走 PR 合入），完成后紧接着执行「发版 / 上线」。
-- **回滚**：执行 `npm run deploy -- --rollback` 并核对服务状态。
+- **回滚**：容器栈环境切回上一版本镜像标签 / `RIMBOT_COMMIT`（或恢复对应模块备份目录）并仅重启/重建 `rimbot-dsh`；旧宿主机 `systemd` 环境执行 `npm run deploy -- --rollback`。
 
 ## fork 与上游的有意差异（改到这些地方先看这里）
 
@@ -114,8 +117,8 @@ git push origin main
 ## 别做的事
 
 - 不要把本机或服务器私密信息写进仓库：QQ 号、token、服务器 IP / SSH 主机别名、代理端口、`.local/rimbot.json`、`~/.dsh/plugins-data/` 的内容、`TESTLOG.md` 都只在本地。
-- 不要在本机启动生产 QQ / SnowLuma，也不要在未确认离线态下启动 `dsh web` 或操作已迁往服务器的共享模型 provider（如 `trae-cn`）。
-- 不要直接 SSH 上服务器手工修改 `/opt/rimbot/app` 代码（应急查看只读状态用 `npm run deploy -- --status`）。
+- 不要在本机启动生产 QQ / SnowLuma，也不要在未确认离线态下启动 `dsh web` 或操作已迁往服务器的共享模型 provider 登录态。
+- 不要直接 SSH 上服务器手工修改容器内代码或 `/opt/rimbot/app`（也不要对统一容器栈宿主运行旧 `systemd` 的 `npm run deploy`；日常只读巡检统一走独立控制面体检脚本）。
 - 不要把 `npm run server:proxy` 的临时代理端口写入服务器全局环境、shell 启动脚本或 `systemd` 服务配置。
 - 不要为了让测试变绿而放宽断言或跳过用例；flake 就单独跑一遍确认。
 - 不要顺手 `git push --force` 到 `main`，也不要在没要求时改版本号。
