@@ -24,7 +24,7 @@
 - 扩展在 `extensions/*`（自带 `panel.js`，路由挂 `/ext/<name>/*`）。
 - 文档分层：`docs/` 根目录保持上游文档；本 fork 现行设计/契约放 `docs/fork/`，已完成的历史施工方案与 followup 归档在 `docs/fork/archive/`，索引见 `docs/fork/README.md`。
 - 测试在 `test/*.test.js` 与 `extensions/**/*.test.mjs`，用 Node 内置 `node --test`。
-- **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，实际加载的是各自宿主机 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。本机改完扩展跑 `npm run sync-ext -- <id>` 供本地校验；推向生产时 `npm run deploy` 会在服务器上自动执行 `npm run sync-ext` 与 `sync-ext:check`。
+- **扩展有两份代码**：仓库 `extensions/<id>/` 是源码，实际加载的是各自宿主机 `~/.dsh/plugins-data/aurabot/modules/<id>/` 的用户副本。本机改完扩展跑 `npm run sync-ext -- <id>` 供本地校验；生产容器栈通过独立控制面将扩展目录热同步至运行态 `/srv/txc-stack/data/dsh/plugins-data/aurabot/modules/<id>/`（仅旧宿主机 `systemd` 模式由 `npm run deploy` 在远端自动执行 `sync-ext` 与 `sync-ext:check`）。
 
 ## 命令
 
@@ -35,7 +35,7 @@ npm run sync-ext          # 把仓库扩展同步到本机校验副本（改过 
 npm run sync-ext:check    # 只比较不写盘：运行副本落后仓库就非零退出（没装的扩展跳过）
 npm run check             # lint + sync-ext:check + test
 npm run start             # 仅限本机离线预览 UI/接口（确认 enabled: false 且 snowluma.autoStart: false）
-npm run deploy            # 单向发版到生产服务器（支持 --status / --dry-run / --rollback）
+npm run deploy            # 仅限旧宿主机 systemd 单向发版（容器栈宿主已在 deploy.mode 拦截）
 npm run server:proxy      # 按需建立 SSH 反向代理让服务器临时访问受限站点（支持 --dry-run / 单条命令）
 ```
 

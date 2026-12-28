@@ -15,7 +15,9 @@ import {
 const REPO = fileURLToPath(new URL('../', import.meta.url))
 
 function printHelp() {
-  console.log(`用法：
+  console.log(`注意：本脚本仅适用于历史宿主机 systemd 部署；统一容器栈宿主请改用独立控制面仓。
+
+用法：
   npm run deploy                              发布当前已推送到 origin/main 的提交到远端服务器
   npm run deploy -- --status                  只读查看远端代码版本、扩展同步与服务状态
   npm run deploy -- --dry-run                 演练发前检查与将执行的远端步骤（不推不重启）
@@ -29,6 +31,7 @@ function printHelp() {
   --allow-unpushed      允许部署尚未推送到 origin/<branch> 的提交（仅应急用）
   --skip-lint           跳过本地 npm run lint 检查
   --no-restart          只更新代码与扩展，不重启服务
+  --legacy-systemd      忽略 deploy.mode=container-stack 护栏，强制按旧宿主机 systemd 模式执行
   -h, --help            显示本帮助`)
 }
 
@@ -234,6 +237,11 @@ function main() {
   })
   if (!config.sshHost) {
     throw new Error('未配置 deploy.sshHost：请在 .local/rimbot.json 中设置 deploy.sshHost，或传入 --host / 环境变量 RIMBOT_DEPLOY_HOST')
+  }
+  if (config.mode === 'container-stack' && !opts.legacySystemd) {
+    throw new Error(
+      `目标 ${config.sshHost} 已标记为统一容器栈模式（deploy.mode = container-stack），已拦截旧宿主机 systemd 发版脚本。请改用独立控制面仓执行发版与体检（见 docs/fork/SERVER-DEPLOY.md）；若确需针对历史裸机执行，请显式传入 --legacy-systemd`
+    )
   }
 
   if (opts.status) {

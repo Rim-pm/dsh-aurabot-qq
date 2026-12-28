@@ -4,7 +4,7 @@
 
 ---
 
-## 一、七个独立社区化扩展（`extensions/*`）
+## 一、九个独立社区化扩展（`extensions/*`）
 
 | 扩展 | 定位 | 独立运行目录 | 备注 |
 |---|---|---|---|
@@ -15,6 +15,8 @@
 | `extensions/muse-notify` | Muse 提醒（v1.0.0） | `modules/muse-notify` | 通过本机回环 SSE 消费 Muse 打卡与定时子任务提醒，琳口吻私聊推送，支持自然语言与 `/提醒` 控制 |
 | `extensions/mobile-console` | 手机控制台（v1.0.0） | `modules/mobile-console` | `/aurabot/api/ext/mobile-console/*` Bearer 开放接口网关、反代限流、缩略图缓存与扩展命名空间注册 |
 | `extensions/archive` | 长期归档（v1.0.0） | `modules/archive` | 内容寻址去重归档、GFS 快照淘汰、按日期导出，以及服务器轻盘 `serverOnly` + 家用电脑 `pull.mjs` 增量拉取 |
+| `extensions/rim-tavern` | 琳 · 酒馆人格外挂（v0.1.0） | `modules/rim-tavern` | 按需世界书、私聊/群聊面具、动态微动作硬守卫与中文冷笑话灵感脑，非侵入增强 `rim` 人格 |
+| `extensions/agy-console` | Antigravity 会话控制台（v1.0.0） | `modules/agy-console` | 10 态会话监控、本机零 Token 上报器、三端盯守提醒，反向挂载到 `mobile-console` |
 
 - 仓库内 `extensions/<id>/` 是源码，运行副本在 `~/.dsh/plugins-data/aurabot/modules/<id>/`，改后需执行 `npm run sync-ext -- <id>`。
 - 本 fork 的 B 站写权限（`biliSign` / `biliAvatar` / `biliComment`）及弹幕发送（`src/bili/danmaku.js`、`src/modules/bili/danmaku.js`）均已彻底裁剪；`src/modules/video-understand/bili.js` 保留纯只读 B 站辅助。
@@ -59,7 +61,7 @@
 
 ## 六、核内补丁台账（5 组常驻差量）
 
-当前 6 大业务/工具能力已全部外移至 `extensions/*`；留存在 `src/` 与 `client/` 内的定制改动收拢为以下 5 组清晰主题。日常同步上游直接通过 `git merge` 做三方合并；未来若上游发生大版本重构，可按本台账逐组审计、重放或裁剪：
+当前主要业务与外围控制台能力已全部外移至 `extensions/*`（共 9 个独立扩展）；留存在 `src/` 与 `client/` 内的定制改动收拢为以下 5 组清晰主题。日常同步上游直接通过 `git merge` 做三方合并；未来若上游发生大版本重构，可按本台账逐组审计、重放或裁剪：
 
 | 补丁组 | 涉及文件 | 作用与保留原因 |
 |---|---|---|

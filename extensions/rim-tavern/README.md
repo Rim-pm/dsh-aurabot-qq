@@ -27,4 +27,4 @@ npm run sync-ext -- rim-tavern
 node --test extensions/rim-tavern/index.test.mjs
 ```
 
-> **部署提示**：扩展修改通过 `npm run sync-ext`（或发版 `npm run deploy`）自动同步；而 `personas/rim.md` 首次运行后会复制到 `~/.dsh/plugins-data/aurabot/personas/rim.md` 并以数据目录副本为准，上线时记得把新的 `personas/rim.md` 同步到生产数据目录（或在面板「人格」页更新覆盖）。
+> **部署提示**：扩展改动在本地用 `npm run sync-ext -- rim-tavern` 校验，生产容器栈通过控制面热同步至运行态 `modules/rim-tavern/` 并仅重启 `rimbot-dsh` 容器（旧宿主机 `systemd` 模式才会走 `npm run deploy`）。而 `personas/rim.md` 首次运行后会复制到 `~/.dsh/plugins-data/aurabot/personas/rim.md` 并以数据目录副本为准，上线时记得把新的 `personas/rim.md` 同步到生产数据目录 `aurabot/personas/rim.md`（或在面板「人格」页更新覆盖）。

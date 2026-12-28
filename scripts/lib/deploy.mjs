@@ -4,8 +4,11 @@ import { fileURLToPath } from 'node:url'
 
 const DEFAULT_CONFIG_PATH = fileURLToPath(new URL('../../.local/rimbot.json', import.meta.url))
 
+const VALID_DEPLOY_MODES = new Set(['systemd', 'container-stack'])
+
 export const DEFAULT_DEPLOY_CONFIG = Object.freeze({
   sshHost: '',
+  mode: 'systemd',
   appDir: '/opt/rimbot/app',
   service: 'rimbot-dsh.service',
   branch: 'main',
@@ -65,6 +68,7 @@ export function loadDeployConfig({ configPath = DEFAULT_CONFIG_PATH, env = proce
 
   const envCfg = {}
   if (env.RIMBOT_DEPLOY_HOST) envCfg.sshHost = env.RIMBOT_DEPLOY_HOST
+  if (env.RIMBOT_DEPLOY_MODE) envCfg.mode = env.RIMBOT_DEPLOY_MODE
   if (env.RIMBOT_DEPLOY_DIR) envCfg.appDir = env.RIMBOT_DEPLOY_DIR
   if (env.RIMBOT_DEPLOY_SERVICE) envCfg.service = env.RIMBOT_DEPLOY_SERVICE
   if (env.RIMBOT_DEPLOY_BRANCH) envCfg.branch = env.RIMBOT_DEPLOY_BRANCH
@@ -95,10 +99,15 @@ export function loadDeployConfig({ configPath = DEFAULT_CONFIG_PATH, env = proce
   }
 
   merged.sshHost = String(merged.sshHost || '').trim()
+  merged.mode = String(merged.mode || 'systemd').trim().toLowerCase()
   merged.appDir = String(merged.appDir || '').trim()
   merged.service = String(merged.service || '').trim()
   merged.branch = String(merged.branch || '').trim()
   merged.remoteRef = String(merged.remoteRef || '').trim()
+
+  if (!VALID_DEPLOY_MODES.has(merged.mode)) {
+    throw new Error(`deploy.mode 仅支持 systemd 或 container-stack，当前为：${merged.mode}`)
+  }
 
   if (!merged.appDir.startsWith('/')) {
     throw new Error(`appDir 必须是绝对 POSIX 路径（以 / 开头），当前为：${merged.appDir}`)
@@ -144,6 +153,7 @@ export function parseDeployArgs(argv = []) {
     allowBranch: false,
     skipLint: false,
     restart: true,
+    legacySystemd: false,
     help: false
   }
 
@@ -165,6 +175,8 @@ export function parseDeployArgs(argv = []) {
       opts.skipLint = true
     } else if (arg === '--no-restart') {
       opts.restart = false
+    } else if (arg === '--legacy-systemd') {
+      opts.legacySystemd = true
     } else if (arg === '--ref') {
       opts.ref = readArgValue(argv, i, '--ref')
       i++
