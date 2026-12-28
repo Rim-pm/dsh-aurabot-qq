@@ -86,3 +86,13 @@ test('检查不通过时不下载、不安装，V1 保持原样', async (t) => {
   assert.match(result.message, /stray\.bin/)
   assert.deepEqual(phases, ['check'])
 })
+
+test('升级预检只检查目标版本的目录', async t => {
+  const { base, env } = home(t)
+  for (const phase of ['canvas', 'dive', 'echo']) {
+    assert.ok((await preflightV2(env, '2.0.0-' + phase + '.1')).ok)
+    mkdirSync(join(base, phase))
+    writeFileSync(join(base, phase, 'notes.txt'), 'keep')
+    assert.equal((await preflightV2(env, '2.0.0-' + phase + '.1')).ok, false)
+  }
+})

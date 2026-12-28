@@ -39,8 +39,12 @@ export function normalizeRatios(input) {
 
 function round2(n) { return Math.round(n * 100) / 100 }
 
-/** 把一份 patch 文本里每个 compaction-basic 的 thresholdRatio / retainRatio 换成给定值（幂等） */
-export function tunePatchText(text, ratios) {
+/**
+ * 把一份 patch 文本里每个 compaction-basic 的 thresholdRatio / retainRatio 换成给定值（幂等）。
+ * DSH 0.4 起默认不再保留原文，只引用它认得的来源，QQ 消息会整段丢掉；要加 retainTail: true 才按 retainRatio 留。
+ * 旧版不认这个键（会拒绝加载），所以由调用方按宿主能力传 retainTail：true 补上，false 去掉，不传就不动。
+ */
+export function tunePatchText(text, ratios, { retainTail } = {}) {
   const { thresholdRatio, retainRatio } = normalizeRatios(ratios)
   const lines = String(text).split('\n')
   let changed = false
@@ -57,6 +61,9 @@ export function tunePatchText(text, ratios) {
       } else if (/^\s*retainRatio:/.test(lines[j])) {
         const next = lines[j].replace(/(retainRatio:\s*)(-?[\d.]+)/, `$1${retainRatio}`)
         if (next !== lines[j]) { lines[j] = next; changed = true }
+        const has = /^\s*retainTail:/.test(lines[j + 1] || '')
+        if (retainTail === true && !has) { lines.splice(j + 1, 0, lines[j].match(/^\s*/)[0] + 'retainTail: true'); changed = true }
+        if (retainTail === false && has) { lines.splice(j + 1, 1); changed = true }
       }
     }
   }
@@ -69,7 +76,7 @@ export function defaultPatchFile(moduleUrl = import.meta.url) {
 }
 
 /** 把配置写进 patch 文件。返回 { ok, changed, blocks, error }，失败只报不抛（插件照常跑） */
-export function applyCompactionConfig(config, { file = defaultPatchFile() } = {}) {
+export function applyCompactionConfig(config, { file = defaultPatchFile(), retainTail } = {}) {
   const ratios = normalizeRatios(config)
   let before
   try {
@@ -77,7 +84,7 @@ export function applyCompactionConfig(config, { file = defaultPatchFile() } = {}
   } catch (error) {
     return { ok: false, changed: false, blocks: 0, ...ratios, error: '读不到 ' + file + '：' + error.message }
   }
-  const tuned = tunePatchText(before, ratios)
+  const tuned = tunePatchText(before, ratios, { retainTail })
   if (!tuned.changed) return { ok: true, changed: false, blocks: tuned.blocks, ...ratios }
   const tmp = file + '.tmp-' + process.pid
   try {
