@@ -1,3 +1,4 @@
+import { workspacePath } from '../core/workspace-path.js'
 import { createArtworkDelivery, artworkMessageId, artworkSegmentsIntact } from './artwork-delivery.js'
 import { resolveReplyTargets } from './reply-targets.js'
 import { identityNote, flatHistory, requestIdentity } from './identity.js'
@@ -839,7 +840,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     mkdirSync(dir, { recursive: true })
     grantOwner(dir, log) // 不等它：模型回话要好几秒，够它先做完，这里多等一拍会让并发建会话的判断错位
     const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase()
-    let ws = reg.list().find((w) => norm(w.path) === norm(dir))
+    let ws = reg.list().find((w) => norm(workspacePath(reg, w)) === norm(dir))
     if (!ws) {
       ws = await reg.create(dir, WORKSPACE_TITLE)
       log.info('建好了工作区「' + WORKSPACE_TITLE + '」：' + dir)
@@ -4302,7 +4303,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
     // 专用工作区里其他零散的会话（比如手动点「新会话」留下的空白会话）也一起归档
     try {
       const norm = (p) => String(p || '').replace(/[\\/]+$/, '').toLowerCase()
-      const ws = (reg?.list?.() || []).find((w) => norm(w.path) === norm(workspaceDirOf(getConfig())))
+      const ws = (reg?.list?.() || []).find((w) => norm(workspacePath(reg, w)) === norm(workspaceDirOf(getConfig())))
       for (const sid of ws?.sessionIds || []) {
         if ((reg.archivedSessionIds || []).includes(sid)) continue
         Promise.resolve(reg.archiveSession(sid)).catch(() => {})

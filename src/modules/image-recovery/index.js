@@ -126,15 +126,18 @@ function inputRecovery(api, query) {
     return run
   }
   // Await recovery before the failed turn releases QQ's queued messages.
-  const offRequest = api.dsh.on('agent/request-error', async (info, next) => {
+  const onFailure = async (info, next) => {
     const action = await next()
     const session = info.agent?.session
-    if (session && action?.kind !== 'retry') {
-      const failure = { type: 'turn/end', seq: session.seq, data: { turn: info.turn, reason: { kind: 'error', error: info.failure } } }
+    // DSH 0.4 的 agent/request-finish 每次请求结束都会来，失败信息在 reason.failure；旧版在 failure。
+    const cause = info.failure || (info.reason?.kind === 'error' ? info.reason.failure : null)
+    if (session && cause && action?.kind !== 'retry') {
+      const failure = { type: 'turn/end', seq: session.seq, data: { turn: info.turn, reason: { kind: 'error', error: cause } } }
       if (isInputRejection(failure)) await schedule(session, failure)
     }
     return action
-  }, { global: true })
+  }
+  const offRequests = ['agent/request-error', 'agent/request-finish'].map((name) => api.dsh.on(name, onFailure, { global: true }))
   const offEvent = api.dsh.on('session/event',(session, event) => {
     if (isInputRejection(event)) schedule(session, event)
   })
@@ -144,7 +147,7 @@ function inputRecovery(api, query) {
     if (info.agent?.session) await schedule(info.agent.session)
     return next()
   }, { global: true })
-  api.onDispose(() => { stopped = true; offRequest(); offEvent(); offPrepare() })
+  api.onDispose(() => { stopped = true; for (const off of offRequests) off(); offEvent(); offPrepare() })
   for (const entry of Object.values(api.core.hub.sessions())) {
     const session = api.dsh.sessions.get(entry.sessionId)
     if (session) schedule(session)
