@@ -55,6 +55,7 @@ import { createModules, API_VERSION } from './core/modules.js'
 import { createCommunity, REGISTRY_URL, GITEE_MIRROR } from './core/community.js'
 import { createApprovalRelay } from './security/approval.js'
 import { createNoticeRelay, normalizeWorkspace } from './features/notice.js'
+import { workspacePath } from './core/workspace-path.js'
 import { captureSystemPrompt } from './security/leak-guard.js'
 import { applyPendingRestore, cancelRestore, createBackup, listBackups, pendingModules, pendingRestore, setPendingModules, stageReceivedBackup, stageRestore } from './core/backup.js'
 import { pushBackup, listWebdavBackups, downloadWebdavBackup } from './core/backup-push.js'
@@ -68,7 +69,13 @@ import { createOutboundPolicy } from './chat/outbound-policy.js'
 import { createPurposePolicy, createSharedBudget } from './features/proactive-policy.js'
 
 export const name = 'aurabot'
-export const inject = ['agents', 'sessions', 'webServer', 'timer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
+export const inject = ['agents', 'sessions', 'webServer', 'workspaceRegistry', 'attachments', 'systemPrompt', 'llm']
+
+function interval(fn, ms) {
+  const handle = setInterval(fn, ms)
+  handle.unref?.()
+  return () => clearInterval(handle)
+}
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PKG = (() => {
@@ -186,7 +193,8 @@ export function apply(ctx) {
   // 会话压缩线的落地状态：patch 在 DSH 启动时读一次，改完要重启才生效，面板据此提示
   let compactionState = { ok: true, changed: false, error: '' }
   const syncCompaction = () => {
-    const result = applyCompactionConfig(cfg.model)
+    // 有 environments 的就是 DSH 0.4 以后的宿主
+    const result = applyCompactionConfig(cfg.model, { retainTail: Boolean(ctx.workspaceRegistry?.environments) })
     compactionState = { ok: result.ok !== false, changed: Boolean(result.changed), error: result.error || '', ...normalizeRatios(cfg.model) }
     if (result.error) log.warn('会话压缩阈值没写进 patch：' + result.error)
     else if (result.changed) log.info(`会话压缩阈值已写进 patch（${compactionState.thresholdRatio} / 保留 ${compactionState.retainRatio}），重启 DSH 后生效`)
@@ -458,7 +466,7 @@ export function apply(ctx) {
     }
   }
   // 连接后漏掉的、或补发中途又断网的，定时再试；没连接时直接返回。
-  ctx.effect(() => ctx.interval(() => { flushOutbox().catch(() => {}) }, 10_000), 'aurabot: 补发队列')
+  ctx.effect(() => interval(() => { flushOutbox().catch(() => {}) }, 10_000), 'aurabot: 补发队列')
 
   /** 预热阶段变化时记一条 info（同一阶段不重复刷）。 */
   function setWarmupPhase (phase, label) {
@@ -496,7 +504,7 @@ export function apply(ctx) {
       warmupProbing = false
     }
   }
-  ctx.effect(() => ctx.interval(() => { probeWarmup().catch(() => {}) }, 2000), 'aurabot: 网关预热探测')
+  ctx.effect(() => interval(() => { probeWarmup().catch(() => {}) }, 2000), 'aurabot: 网关预热探测')
   const groupRoles = createGroupRoles({ onebot, getConfig, log: logger.child('chat') })
   const local = createLocal({ getConfig, log: logger })
   const mutes = createMutes()
@@ -1261,7 +1269,7 @@ export function apply(ctx) {
     const sid = String(sessionId || '')
     if (!sid) return ''
     const hit = workspaceList().find((w) => (w?.sessionIds || []).some((x) => String(x) === sid))
-    return hit ? String(hit.path || '') : ''
+    return hit ? workspacePath(ctx.workspaceRegistry, hit) : ''
   }
   // 上一次往私人会话推提醒的时间：10 秒内不再推，避免连着进来几批时刷屏
   let lastNoticePush = 0
@@ -1419,7 +1427,7 @@ export function apply(ctx) {
     }
   }
   const safe = (fn, label) => () => { Promise.resolve().then(fn).catch((error) => log.warn(`${label}出错：`, error.message)) }
-  ctx.effect(() => ctx.interval(safe(watchdog, '看门狗'), 30_000), 'aurabot: 看门狗')
+  ctx.effect(() => interval(safe(watchdog, '看门狗'), 30_000), 'aurabot: 看门狗')
   const firstWatch = setTimeout(safe(watchdog, '看门狗'), 3000)
   firstWatch.unref?.()
   ctx.effect(() => () => {
@@ -1693,7 +1701,7 @@ export function apply(ctx) {
     const c = loadConfig()
     const n = c.notice || {}
     const workspaces = workspaceList().map((w) => {
-      const path = String(w?.path || '')
+      const path = workspacePath(ctx.workspaceRegistry, w)
       const key = normalizeWorkspace(path)
       const o = n.workspaces?.[key] || {}
       return {

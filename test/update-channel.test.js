@@ -4,7 +4,7 @@ import { compareVersions, createUpdateChecker } from '../src/core/update.js'
 
 const pkg = { name: 'dsh-aurabot-qq', version: '1.3.2', repository: 'https://github.com/aureth-labs/dsh-aurabot-qq' }
 const latest = '2.0.0-beta.30'
-const manifest = 'https://raw.githubusercontent.com/aureth-labs/dsh-aurabot/v2/package.json'
+const manifest = 'https://github.com/aureth-labs/dsh-aurabot/releases/download/v2-development/latest.json'
 const asset = 'https://github.com/aureth-labs/dsh-aurabot/releases/download/v' + latest + '/aurabot-' + latest + '.tgz'
 const archive = () => new Response(new Uint8Array([31, 139, 8]), { status: 206 })
 const valid = (url) => url.endsWith('.tgz') ? archive() : Response.json({ name: pkg.name, version: latest })
@@ -33,7 +33,8 @@ test('V1 正式版能看到 V2 预览版，清单和可安装包均来自指定�
   assert.equal(r.autoPrompt, false)
   assert.equal(r.latest, latest)
   assert.equal(r.installUrl, 'https://gh-proxy.com/' + asset)
-  assert.deepEqual(calls, ['https://gh-proxy.com/' + manifest, r.installUrl])
+  assert.match(calls[0], /\?t=\d+$/)
+  assert.deepEqual([calls[0].split('?')[0], ...calls.slice(1)], ['https://gh-proxy.com/' + manifest, r.installUrl])
 })
 
 test('V2 始终允许手动升级，只有从 2.0.1 起的正式版会主动弹窗', async () => {
@@ -124,4 +125,17 @@ test('多个镜像清单有缓存差异时只安装最高版本', async () => {
   assert.equal(result.latest, latest)
   assert.equal(result.mirror, 'https://ghfast.top/')
   assert.equal((await check({ confirmedMirror: 'https://gh-proxy.com/' })).ok, false)
+})
+
+test('旧镜像的 Beta 和 Canvas 不能盖过 Dive，Dive 后可识别 E 系列', async () => {
+  const versions = ['2.0.0-beta.67', '2.0.0-canvas.8', '2.0.0-dive.1', '2.0.0-echo.1']
+  for (let i = 1; i < versions.length; i++) {
+    const check = createUpdateChecker({
+      pkg, settings: () => ({ proxies: ['ghproxy', 'ghfast'] }),
+      fetchImpl: async url => url.endsWith('.tgz') ? archive() : Response.json({
+        name: pkg.name, version: versions[url.startsWith('https://ghfast.top/') ? i : i - 1],
+      }),
+    })
+    assert.equal((await check()).latest, versions[i])
+  }
 })
