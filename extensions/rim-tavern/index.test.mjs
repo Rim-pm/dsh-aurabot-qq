@@ -9,6 +9,7 @@ import { join } from 'node:path'
 
 process.env.AURABOT_DATA_DIR = mkdtempSync(join(tmpdir(), 'aurabot-rim-tavern-'))
 
+const { BUNDLED_JOKES } = await import('./lib/jokes-data.mjs')
 const { parsePersona } = await import('../../src/persona/personas.js')
 const mod = (await import('./index.mjs')).default
 const { sanitizeReplyActions, isSensitiveOrCrisis, shouldAllowAction, MICRO_ACTIONS } = await import('./lib/actions.mjs')
@@ -311,4 +312,29 @@ test('日常高频话题关键词可命中冷笑话候选，且静聊与危机�
   const envBlocked = createMockApi({ personaId: 'rim', initialSettings: { actionRate: 0, jokeCooldownTurns: 4 } })
   const quiet = await envBlocked.runPrompt('刚开完组会好崩溃撑不住了，只想安静说两句话')
   assert.equal(quiet.some((b) => b.text.includes('灵感备忘')), false)
+})
+
+test('私聊熟络反差、不催睡说教硬禁令、统一称呼「你」与晚安不触发冷笑话', async () => {
+  const raw = readFileSync(new URL('../../personas/rim.md', import.meta.url), 'utf8')
+  assert.match(raw, /彻底禁止/)
+  assert.match(raw, /严禁根据对方发的表情包角色外观去臆测对方的性别/)
+  assert.match(raw, /稳定统一用「你」/)
+
+  const env = createMockApi({ personaId: 'rim', initialSettings: { actionRate: 0, jokeCooldownTurns: 4 } })
+  const privRule = env.rules[0]('private')
+  assert.match(privRule, /更松弛、软乎/)
+  assert.match(privRule, /彻底禁止再催睡觉/)
+  assert.match(privRule, /严禁根据表情包外观臆测对方性别/)
+  assert.match(privRule, /稳定统一用「你」/)
+
+  const groupRule = env.rules[0]('social')
+  assert.match(groupRule, /礼貌带点冷清/)
+
+  // 词库保持 55 条且不再含生硬的「您」
+  assert.equal(BUNDLED_JOKES.length, 55)
+  assert.equal(BUNDLED_JOKES.some((j) => String(j.setup || '').includes('您') || String(j.punchline || '').includes('您')), false)
+
+  // 「晚安」直接收尾，不应再触发棉被冷笑话候选
+  const gn = await env.runPrompt('晚安', { chatId: 'private:gn-check' })
+  assert.equal(gn.some((b) => b.text.includes('灵感备忘')), false)
 })
