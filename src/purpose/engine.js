@@ -1189,6 +1189,10 @@ export function applyPersonaOverrides(config, persona = null) {
     : 0;
   return out;
 }
+const MEDIA_PLACEHOLDER_BODY = '动画表情|图片|语音|视频|表情|表情包|文件|定位|合并转发|聊天记录|戳一戳|名片|小程序|音乐|红包|转账|窗口抖动|商城表情|超级表情';
+const MEDIA_PLACEHOLDER_RE = new RegExp(`\\[(?:${MEDIA_PLACEHOLDER_BODY})\\]`, 'g');
+const MEDIA_PLACEHOLDER_NAME_RE = new RegExp(`^(?:${MEDIA_PLACEHOLDER_BODY})$`);
+
 function cleanTopic(text, max = 24) {
   const s = String(text ?? '')
     .replace(/^[《「【\[\s]+|[》」】\]\s]+$/g, '')
@@ -1203,7 +1207,8 @@ function cleanTopic(text, max = 24) {
 /** 从一句话/标题里抽一个可复述的「那件事」——模板里要用它，不能只写「那个东西」。 */
 export function extractTopic(text, title = '') {
   if (title) return cleanTopic(title);
-  const raw = String(text ?? '');
+  const raw = String(text ?? '').replace(MEDIA_PLACEHOLDER_RE, ' ').trim();
+  if (!raw) return '';
   const quoted = /《([^》]{2,30})》|「([^」]{2,30})」|【([^】]{2,30})】/.exec(raw);
   if (quoted) return cleanTopic(quoted[1] || quoted[2] || quoted[3]);
   const afterDemonstrative = /(?:那个|这个|一个|这款|那款|一部|一款)([^\s，。！？；、,.!?;]{2,18})/.exec(raw);
@@ -1631,7 +1636,7 @@ function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster
     const convKey = String(event.material?.meta?.key ?? '');
     const isPrivate = convKey.startsWith('private:');
     const strippedText = ownerText
-      .replace(/\[(?:动画表情|图片|语音|视频|表情|表情包|文件|定位|合并转发|聊天记录|戳一戳|名片|小程序|音乐|红包|转账|窗口抖动|商城表情|超级表情)\]/g, '')
+      .replace(MEDIA_PLACEHOLDER_RE, '')
       .replace(/^(?:\[[^\]]{1,8}\]\s*)+$/, '')
       .trim();
     const looksPlan = PLAN_RE.test(strippedText) || QUESTION_RE.test(strippedText);
@@ -1641,7 +1646,8 @@ function hypothesesForEvent(event, { drives, now, lastMasterAt, hoursSinceMaster
       || /^(?:(?:嗯+|好+|行|好的|回(?:到)?寝室了)[，,、\s]*)*(?:准备|先|是得|得|要)?(?:去)?(?:睡|睡觉|休息|晚安)(?:了|啦|呀|啊|咯|喔)?(?:[，,、\s]*晚安+)?[~～!！。. ]*$/.test(strippedText);
     const meaningful = Boolean(strippedText)
       && (strippedText.length >= 6 || looksPlan)
-      && !trivialAckOrClose;
+      && !trivialAckOrClose
+      && !MEDIA_PLACEHOLDER_NAME_RE.test(objectName);
     // 群聊里主人说的话不是「主动私聊找主人」的素材：那是群聊回合该处理的事。
     if (!isPrivate) return out;
     if (!meaningful) return out;
@@ -1866,6 +1872,7 @@ export function applyGoalFeedback(goals, materials, now = Date.now(), statsOut =
 export function pruneGoals(goals, now = Date.now()) {
   const sorted = (Array.isArray(goals) ? goals : [])
     .filter((g) => g && g.intent && g.status !== 'expired')
+    .filter((g) => !(g.owner === 'owner' && MEDIA_PLACEHOLDER_NAME_RE.test(String(g.object?.name || '').trim())))
     .filter((g) => !g.expiresAt || g.expiresAt > now || (g.attempts > 0 && now - (g.lastActionAt || 0) < 14 * DAY))
     .sort((a, b) => (b.confidence * b.value) - (a.confidence * a.value));
   // 每个需要最多留 5 个：记忆卡里 8 条「和主人有关」的记忆不该把候选全挤成 connect。

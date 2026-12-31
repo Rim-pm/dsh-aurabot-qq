@@ -294,7 +294,26 @@ test('归属过滤：纯媒体/表情占位与临睡短应答不生成主人目�
     goals: [], observations: [], now, lastMasterAt: now - 3600_000,
     roleName: '琳', persona: { hasText: false, traits: [], text: '', bias: {} },
   })
-  assert.equal(kept.goals.filter((g) => g.owner === 'owner').length, 2, '带正文的媒体消息与正事计划应保留')
+  const ownerKept = kept.goals.filter((g) => g.owner === 'owner')
+  assert.equal(ownerKept.length, 2, '带正文的媒体消息与正事计划应保留')
+  assert.equal(ownerKept.some((g) => g.object.name.includes('图片')), false, '话题提取应先剥离媒体占位标签')
+
+  // 历史已持久化的「动画表情」噪声目标应在 pruneGoals 时立即清理
+  const pruned = engine.pruneGoals([
+    {
+      id: 'legacy-noise', owner: 'owner', domain: 'connect',
+      object: { type: 'topic', name: '动画表情' },
+      intent: '想接上主人说的「动画表情」',
+      confidence: 0.78, value: 0.6, status: 'hypothesis', expiresAt: now + 86400_000,
+    },
+    {
+      id: 'real-goal', owner: 'owner', domain: 'care',
+      object: { type: 'plan', name: '明天去复查' },
+      intent: '想知道主人「明天去复查」后来怎么样',
+      confidence: 0.78, value: 0.6, status: 'hypothesis', expiresAt: now + 86400_000,
+    },
+  ], now)
+  assert.deepEqual(pruned.map((g) => g.id), ['real-goal'])
 })
 
 // ---------- 回执反馈（引擎纯逻辑） ----------
