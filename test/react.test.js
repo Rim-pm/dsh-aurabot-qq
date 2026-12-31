@@ -107,3 +107,35 @@ test('网关出错不影响主流程', async (t) => {
   assert.equal(s.reacts().length, 1)
   assert.ok(s.logs.some((l) => l.includes('贴表情失败')), s.logs.join('\n'))
 })
+
+test('网关明确不支持私聊贴表情后，后续私聊自动跳过且不影响群聊', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aurabot-react-priv-'))
+  const old = process.env.AURABOT_DATA_DIR
+  process.env.AURABOT_DATA_DIR = dir
+  const calls = []
+  const cfg = normalize({ enabled: true, dryRun: false, workspaceDir: dir, ...ON })
+  const hub = createHub({
+    dsh: {},
+    getConfig: () => cfg,
+    log: { info() {}, warn() {}, debug() {}, error() {} },
+    onebot: {
+      async call(action, params) {
+        calls.push({ action, params })
+        if (params.message_id.startsWith('p')) throw new Error('emoji reactions are not supported on private messages')
+        return {}
+      },
+    },
+  })
+  t.after(() => {
+    hub.dispose()
+    if (old === undefined) delete process.env.AURABOT_DATA_DIR
+    else process.env.AURABOT_DATA_DIR = old
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  await hub.maybeReact({ chatId: 'private:1', messageId: 'p1' })
+  await hub.maybeReact({ chatId: 'private:1', messageId: 'p2' })
+  await hub.maybeReact({ chatId: 'group:100', messageId: 'g1' })
+  const reacts = calls.filter((c) => c.action === 'set_msg_emoji_like')
+  assert.deepEqual(reacts.map((c) => c.params.message_id), ['p1', 'g1'])
+})

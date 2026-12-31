@@ -29,10 +29,17 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
     return parts.join('\n')
   })
 
+  const morningEnabled = () => api.settings()?.morningOn !== false
+
   // ---------- 2. 规则：什么时候自然地带一句 ----------
   api.rule((kind) => {
     if (kind === 'private') {
       if (!service.ownerCache()) return ['主人问天气时，用 weather_now 查一下再答，别瞎猜。']
+      if (!morningEnabled()) {
+        return [
+          '你手机上有天气（在【你手机上的天气】里）。只有在主人主动问天气，或明显聊到出门、下雨、变天降温时才顺口答一句；主人日常说「早」时不要主动播报穿衣或带伞清单；问别的城市或未来几天用 weather_now 查，别用天气预报的腔调、别列条目。',
+        ]
+      }
       return [
         '你手机上有天气（在【你手机上的天气】里）。主人说早、早安、早上好，或者聊到出门、下雨、穿衣服、冷热的时候，自然地带一句要不要带伞、穿几件（他特意要的）；如果问别的城市或未来几天，用 weather_now 查；像随口说的，别用天气预报的腔调、别列条目、也别每句都提。',
       ]
@@ -42,6 +49,7 @@ export function registerWeatherHandlers({ api, service, scheduler }) {
 
   // ---------- 2.5 他说「早」的那一轮，直接提醒一句，别让小模型偷懒 ----------
   api.on('prompt', (content, info) => {
+    if (!morningEnabled()) return
     const chat = info && info.chat
     if (!chat || chat.kind !== 'private' || !api.isOwner(chat.userId)) return
     if (!service.ownerCache()) return

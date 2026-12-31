@@ -516,3 +516,30 @@ test('版本一致性与 v1.1.0 旧版缓存/地理编码升级兼容', async (t
   assert.equal(refreshed.warnings.length, 1)
   assert.equal(refreshed.warnings[0].type, '大风')
 })
+
+test('关闭 morningOn 时彻底停用早安穿衣提示与主动播报，但保留主动问天气与预警能力', async (t) => {
+  atTime(t)
+  const { exp, reg, pushed } = makeHost({ settings: { morningOn: false, morningTo: '07:10', alertOn: true } })
+  await exp.ensureWeather()
+
+  // 1. 定时 tick 不发早安播报
+  exp.tick()
+  await new Promise((r) => setTimeout(r, 40))
+  assert.equal(pushed.filter((p) => p.text.includes('早安')).length, 0)
+
+  // 2. 主人说「早」「早安」不再注入穿衣/带伞提示词
+  const hook = reg.events.prompt[0]
+  assert.equal(hook([{ type: 'text', text: '早' }], { ...OWNER, queryText: '早' }), undefined)
+  assert.equal(hook([{ type: 'text', text: '早安' }], { ...OWNER, queryText: '早安' }), undefined)
+
+  // 3. 私聊规则不再要求道早播报穿衣清单
+  const privRule = reg.rules[0]('private').join('\n')
+  assert.match(privRule, /不要主动播报穿衣或带伞清单/)
+  assert.doesNotMatch(privRule, /他特意要的/)
+
+  // 4. 主动查天气工具仍正常工作
+  const tool = reg.tools[0](OWNER)
+  const res = await tool.execute({})
+  assert.equal(res.ok, true)
+  assert.match(res.message, /合肥/)
+})

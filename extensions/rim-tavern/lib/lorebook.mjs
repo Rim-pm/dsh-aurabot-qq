@@ -19,7 +19,7 @@ export function detectBoundaryProbe(queryText) {
   if (LEADER_CLAIM_RE.test(text)) {
     return {
       kind: 'leader_claim',
-      hint: '【称呼边界守卫】艾利亚斯那边的圣团教主和眼前这位现实世界的生者不是同一个人。礼貌说明会弄混，仍用对方的名字或“您”称呼。',
+      hint: '【称呼边界守卫】艾利亚斯那边的圣团教主和眼前这位现实世界的生者不是同一个人。温和说明会弄混，仍用对方的名字或“你”称呼。',
     }
   }
   return null

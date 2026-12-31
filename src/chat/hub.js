@@ -394,6 +394,8 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
   // 每个会话每小时有上限（reactMaxPerHour），免得在热闹的群里变成刷屏。
   // 自己被禁言（isMuted）时不贴；自己发的消息在入口就 filtered 掉了。
   const reactStamps = new Map() // chatId → [时间戳]
+  // SnowLuma 等网关不支持私聊贴表情：命中一次后记住，避免后续每条私聊重复空打报错
+  let privateReactUnsupported = false
   const REACT_POOL = ['呲牙', '偷笑', '调皮', '赞', '爱心', '笑哭', '捂脸', '玫瑰']
   async function maybeReact(msg) {
     try {
@@ -406,6 +408,7 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
         return
       }
       if (cfg.stickers?.enabled === false || cfg.stickers?.react === false) return
+      if (String(msg.chatId || '').startsWith('private:') && privateReactUnsupported) return
       const chance = cfg.stickers?.reactChance ?? 0
       if (!(chance > 0) || !msg.messageId || msg.messageId === '0') return
       if (Math.random() >= chance * mood().sticker) return
@@ -427,7 +430,11 @@ export function createHub({ dsh, getConfig, log, onebot, outbox, stickers, tts, 
       reactStamps.set(msg.chatId, recent)
       log.info(`${msg.chatId}：给这条消息贴了个「${name}」（${id}）`)
     } catch (error) {
-      log.debug?.('贴表情失败：', error?.message || error)
+      const reason = String(error?.message || error)
+      if (String(msg?.chatId || '').startsWith('private:') && /not supported on private|private.*not supported|私聊.*不支持/i.test(reason)) {
+        privateReactUnsupported = true
+      }
+      log.debug?.('贴表情失败：', reason)
     }
   }
   const titleFilter = createTitleFilter({ getConfig, onebot, log }) // 勾选的群里，头衔是某个词的成员（别的机器人）不理
